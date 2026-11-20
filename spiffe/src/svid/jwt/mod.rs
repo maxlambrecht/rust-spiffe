@@ -3,7 +3,7 @@
 //! [`JwtSvid::parse_insecure`] and [`JwtSvid::from_workload_api_token`] parse
 //! tokens for structured access. For token authentication, use the trusted
 //! Workload API endpoint's validation RPC or enable a JWT verification backend
-//! (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`) for
+//! (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`, or `jwt-verify-openssl`) for
 //! `JwtSvid::parse_and_validate`.
 //!
 //! ## Verification modes
@@ -61,15 +61,15 @@ use crate::spiffe_id::{SpiffeId, SpiffeIdError, TrustDomain};
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 use crate::JsonError;
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 use crate::bundle::jwt::{JwtAuthority, JwtBundle};
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 use crate::bundle::BundleSource;
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 use jsonwebtoken::{DecodingKey, Validation};
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 mod authority;
 
 mod claims;
@@ -77,7 +77,7 @@ mod claims;
 use claims::ClaimSet;
 pub use claims::JwtClaimError;
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 mod verification;
 
 #[cfg(any(
@@ -92,7 +92,7 @@ mod temporal;
 ///
 /// Verification reports the first failure encountered. A token may have other
 /// problems, and the order of validation checks is unspecified.
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum JwtVerificationErrorKind {
@@ -116,14 +116,14 @@ pub enum JwtVerificationErrorKind {
 /// [`std::error::Error::source`] returns that error's source. The underlying
 /// error type is not part of this crate's public API and may change between
 /// releases.
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 #[derive(Debug, Error)]
 #[error(transparent)]
 pub struct JwtVerificationError {
     source: jsonwebtoken::errors::Error,
 }
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
 impl JwtVerificationError {
     const fn new(source: jsonwebtoken::errors::Error) -> Self {
         Self { source }
@@ -225,7 +225,9 @@ impl std::error::Error for JwtSvidJsonError {}
 /// ES512 (P-521) JWT-SVIDs can be parsed, but cannot currently be verified by
 /// [`JwtSvid::parse_and_validate`]. With either `jwt-verify-rust-crypto` or
 /// `jwt-verify-aws-lc-rs` enabled, verification returns
-/// [`JwtSvidError::BackendUnsupportedAlgorithm`] for ES512 tokens.
+/// [`JwtSvidError::BackendUnsupportedAlgorithm`] for ES512 tokens. With
+/// `jwt-verify-openssl`, ES512 support depends on the installed
+/// `jsonwebtoken::crypto::CryptoProvider`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum JwtAlg {
@@ -265,7 +267,7 @@ impl JwtAlg {
         })
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     const fn to_jsonwebtoken(self) -> Option<jsonwebtoken::Algorithm> {
         match self {
             Self::RS256 => Some(jsonwebtoken::Algorithm::RS256),
@@ -371,7 +373,7 @@ pub enum JwtSvidError {
     /// The offline JOSE header contains unsupported fields or invalid field types.
     ///
     /// The error holds no text from the token. See [`JwtSvidJsonError`].
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("invalid JWT-SVID JOSE header")]
     InvalidJoseHeader(#[source] JwtSvidJsonError),
 
@@ -436,7 +438,7 @@ pub enum JwtSvidError {
     BundleSourceError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 
     /// Offline verification backend is not enabled.
-    #[error("jwt offline verification not enabled (enable feature: jwt-verify-rust-crypto or jwt-verify-aws-lc-rs)")]
+    #[error("jwt offline verification not enabled (enable feature: jwt-verify-rust-crypto, jwt-verify-aws-lc-rs, or jwt-verify-openssl)")]
     JwtVerifyNotEnabled,
 
     /// Offline verification cannot run because its JWT library has more than
@@ -455,17 +457,17 @@ pub enum JwtSvidError {
     AmbiguousCryptoProvider,
 
     /// The authority JWK JSON could not be parsed.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("cannot parse authority JWK JSON: {0}")]
     InvalidAuthorityJwk(#[source] JsonError),
 
     /// A required JWK field is absent, incorrectly typed, unsupported, or inconsistent.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("invalid authority JWK metadata: {0}")]
     InvalidAuthorityMetadata(&'static str),
 
     /// The selected authority explicitly restricts verification to another algorithm.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("authority JWK algorithm {authority:?} does not match token algorithm {token:?}")]
     #[non_exhaustive]
     AuthorityAlgorithmMismatch {
@@ -476,37 +478,37 @@ pub enum JwtSvidError {
     },
 
     /// The explicit JWK purpose does not authorize JWT signature verification.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("authority JWK purpose does not authorize JWT verification")]
     UnsupportedAuthorityPurpose,
 
     /// The explicit JWK operations do not include verification permission.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("authority JWK key_ops does not permit verification")]
     AuthorityVerificationNotPermitted,
 
     /// The declared EC curve does not match the token's verification algorithm.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("authority JWK curve does not match token algorithm {0:?}")]
     AuthorityCurveMismatch(JwtAlg),
 
     /// A public component has invalid encoding or shape; no component bytes are included.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("invalid authority JWK public component: {0}")]
     InvalidAuthorityKeyComponent(&'static str),
 
     /// An RSA component contains unnecessary leading zero octets.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("noncanonical authority RSA component: {0}")]
     NonCanonicalRsaComponent(&'static str),
 
     /// The significant RSA modulus size is below the 2048-bit minimum.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("authority RSA modulus is too weak: {0} bits (minimum 2048)")]
     WeakRsaAuthority(usize),
 
     /// Offline JWT verification failed.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     #[error("cannot decode token")]
     InvalidToken(#[source] JwtVerificationError),
 }
@@ -528,7 +530,7 @@ impl fmt::Debug for JwtSvidError {
             Self::InvalidJwtFormat => f.write_str("InvalidJwtFormat"),
             Self::InvalidBase64 => f.write_str("InvalidBase64"),
             Self::InvalidJson(inner) => f.debug_tuple("InvalidJson").field(inner).finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::InvalidJoseHeader(inner) => {
                 f.debug_tuple("InvalidJoseHeader").field(inner).finish()
             }
@@ -553,44 +555,44 @@ impl fmt::Debug for JwtSvidError {
             Self::JwtVerifyNotEnabled => f.write_str("JwtVerifyNotEnabled"),
             #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
             Self::AmbiguousCryptoProvider => f.write_str("AmbiguousCryptoProvider"),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::InvalidAuthorityJwk(inner) => {
                 f.debug_tuple("InvalidAuthorityJwk").field(inner).finish()
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::InvalidAuthorityMetadata(field) => f
                 .debug_tuple("InvalidAuthorityMetadata")
                 .field(field)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::AuthorityAlgorithmMismatch { authority, token } => f
                 .debug_struct("AuthorityAlgorithmMismatch")
                 .field("authority", authority)
                 .field("token", token)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::UnsupportedAuthorityPurpose => f.write_str("UnsupportedAuthorityPurpose"),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::AuthorityVerificationNotPermitted => {
                 f.write_str("AuthorityVerificationNotPermitted")
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::AuthorityCurveMismatch(alg) => {
                 f.debug_tuple("AuthorityCurveMismatch").field(alg).finish()
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::InvalidAuthorityKeyComponent(component) => f
                 .debug_tuple("InvalidAuthorityKeyComponent")
                 .field(component)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::NonCanonicalRsaComponent(component) => f
                 .debug_tuple("NonCanonicalRsaComponent")
                 .field(component)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::WeakRsaAuthority(bits) => f.debug_tuple("WeakRsaAuthority").field(bits).finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
             Self::InvalidToken(inner) => f.debug_tuple("InvalidToken").field(inner).finish(),
         }
     }
@@ -868,7 +870,7 @@ impl JwtSvid {
     /// - validates expiration (`exp`) and a present not-before claim (`nbf`),
     /// - rejects unsupported JOSE header fields and semantics.
     ///
-    /// Requires a JWT verification backend feature (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`).
+    /// Requires a JWT verification backend feature (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`, or `jwt-verify-openssl`).
     ///
     /// ## Validation Policy
     ///
@@ -934,7 +936,7 @@ impl JwtSvid {
     /// - the bundle source returns an error while fetching bundles,
     /// - the build enables a second crypto backend of the JWT library through
     ///   another crate ([`JwtSvidError::AmbiguousCryptoProvider`]).
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     pub fn parse_and_validate<B, T>(
         token: &str,
         bundle_source: &B,
@@ -953,7 +955,7 @@ impl JwtSvid {
         )
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     fn parse_and_validate_with_clock<B, T>(
         token: &str,
         bundle_source: &B,
@@ -1103,7 +1105,7 @@ impl JwtSvid {
         Ok(())
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
     fn find_jwt_authority<B>(
         bundle_source: &B,
         trust_domain: &TrustDomain,
