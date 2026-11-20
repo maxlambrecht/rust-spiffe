@@ -234,6 +234,7 @@ No feature is on by default. Each row includes the features it names.
 | `x509-verify` | `svid::x509::verify_chain`. Includes `x509`; adds `rustls-webpki` with no crypto backend |
 | `jwt-verify-rust-crypto` | `JwtSvid::parse_and_validate` with the RustCrypto backend. Includes `jwt` |
 | `jwt-verify-aws-lc-rs` | The same with `aws-lc-rs`, which needs a C compiler |
+| `jwt-verify-openssl` | The same with the process-default provider: no backend is compiled in, the embedder installs one (e.g. OpenSSL-backed) before first use |
 | `logging` | Diagnostics through [`log`](https://crates.io/crates/log) |
 | `tracing` | Diagnostics through [`tracing`](https://crates.io/crates/tracing). Includes `logging`; with both, events go through `tracing` only |
 | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
