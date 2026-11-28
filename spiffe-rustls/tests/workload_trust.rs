@@ -8,6 +8,9 @@ mod probes {
     mod path_rotation {
         include!("support/integrated_path_rotation.rs");
     }
+    mod resumption_defaults {
+        include!("support/resumption_defaults.rs");
+    }
     use futures::Stream;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
     use std::{
@@ -307,11 +310,7 @@ mod probes {
                 .unwrap(),
         )
     }
-    #[expect(
-        clippy::unwrap_in_result,
-        clippy::panic_in_result_fn,
-        reason = "in-memory test I/O and fixed fixture name are infallible; protocol failures are returned"
-    )]
+    #[expect(clippy::unwrap_in_result, reason = "fixed fixture name is valid")]
     fn handshake(
         client: Arc<rustls::ClientConfig>,
         server: Arc<rustls::ServerConfig>,
@@ -319,6 +318,18 @@ mod probes {
         let mut c =
             rustls::ClientConnection::new(client, ServerName::try_from("example.org").unwrap())?;
         let mut s = rustls::ServerConnection::new(server)?;
+        drive_handshake(&mut c, &mut s)?;
+        Ok((c, s))
+    }
+    #[expect(
+        clippy::unwrap_in_result,
+        clippy::panic_in_result_fn,
+        reason = "in-memory test I/O is infallible; protocol failures are returned"
+    )]
+    fn drive_handshake(
+        c: &mut rustls::ClientConnection,
+        s: &mut rustls::ServerConnection,
+    ) -> Result<(), rustls::Error> {
         for _ in 0..32 {
             let mut bytes = Vec::new();
             c.write_tls(&mut bytes).unwrap();
@@ -332,8 +343,9 @@ mod probes {
                 c.read_tls(&mut Cursor::new(bytes)).unwrap();
                 c.process_new_packets()?;
             }
-            if !c.is_handshaking() && !s.is_handshaking() {
-                return Ok((c, s));
+            // Deliver any post-handshake records, including TLS 1.3 tickets.
+            if !c.is_handshaking() && !s.is_handshaking() && !c.wants_write() && !s.wants_write() {
+                return Ok(());
             }
         }
         panic!("TLS handshake made no progress");
