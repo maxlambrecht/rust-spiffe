@@ -2170,12 +2170,17 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "futures",
+ "prost",
  "rustls",
  "spiffe",
  "spiffe-rustls",
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tonic",
+ "tonic-prost",
+ "tower",
 ]
 
 [[package]]
