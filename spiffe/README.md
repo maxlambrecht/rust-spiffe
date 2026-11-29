@@ -620,11 +620,8 @@ Enables **offline JWT-SVID verification** using **AWS-LC** via `aws-lc-rs`.
 
 Header, temporal, audience, and trust-domain policies are the same as
 `jwt-verify-rust-crypto`. Both backends enforce the same trusted JWK metadata,
-EC curve, canonical RSA encoding, and 2048-bit minimum policies. Cryptographic
-key validity and capacity limits remain backend-specific: with the locked
-dependencies, RustCrypto accepts RSA moduli up to 4096 bits and AWS-LC up to
-8192 bits. A valid 5120-bit authority is therefore accepted by AWS-LC and
-rejected by RustCrypto.
+EC curve, canonical RSA encoding, and 2048-bit minimum policies. Both backends
+verify RSA signatures up to the token signature limit of 8192 bits.
 
 ---
 

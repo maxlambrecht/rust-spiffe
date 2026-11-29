@@ -8,6 +8,7 @@
 
 ### Changed
 
+- The `jwt-verify-rust-crypto` backend now accepts RSA authorities larger than 4096 bits, up to the existing 8192-bit token signature limit, matching `jwt-verify-aws-lc-rs`.
 - Without `.endpoint(...)` or `.client_factory(...)`, source `build()` now reads and validates `SPIFFE_ENDPOINT_SOCKET` once, before any connection attempt. An unset, non-Unicode, or invalid value returns `Source(MissingEndpointSocket)`, `Source(NotUnicodeEndpointSocket(_))`, or `Source(Endpoint(_))` immediately instead of retrying until a timeout. A valid endpoint whose agent or socket is not yet available is still retried. The resolved endpoint is reused for the life of the source, including steady-state reconnects and `JwtSource`'s lazily created JWT-SVID client; later changes to the variable are not read. This supersedes the 0.19.0 note that environment discovery retains retries. Custom factories and `WorkloadApiClient::connect_env()` are unchanged.
 - A `NoIdentityIssued` error read from an open material stream is now recorded as `MetricsErrorKind::NoIdentityIssued` instead of `StreamError`, during initial synchronization and steady state. SPIRE reports this status when opening the stream, so this mainly affects other Workload API implementations.
 - The per-attempt "no identity issued" backoff log messages during initial synchronization and steady state are now `debug`. The rate-limited warning emitted when the stream cannot be opened is unchanged.
@@ -29,7 +30,8 @@
 
 ### Security
 
-- JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes or signature segments over 1,366 encoded bytes before decoding, copying the token, or looking up a bundle. The signature limit accommodates 8,192-bit RSA keys supported by AWS-LC. Header and claims size limits are unchanged.
+- Upgraded to `jsonwebtoken` 12, removing the `jwt-verify-rust-crypto` dependency path affected by [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+- JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes or signature segments over 1,366 encoded bytes before decoding, copying the token, or looking up a bundle. The signature limit accommodates 8,192-bit RSA keys. Header and claims size limits are unchanged.
 
 ## [0.19.0] - 2026-10-28
 

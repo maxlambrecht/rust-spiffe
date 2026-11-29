@@ -410,8 +410,7 @@ mod tests {
                         row.name
                     );
                 } else {
-                    let expected = row.bits <= 4096 || cfg!(feature = "jwt-verify-aws-lc-rs");
-                    assert_eq!(result.is_ok(), expected, "{}", row.name);
+                    assert!(result.is_ok(), "{}: {result:?}", row.name);
                 }
             }
         }
@@ -430,12 +429,7 @@ mod tests {
             );
             JwtSvid::parse_insecure(&row.token).unwrap();
 
-            let result = verify(&row, &row.jwk);
-            if cfg!(feature = "jwt-verify-aws-lc-rs") {
-                result.unwrap();
-            } else {
-                assert!(matches!(result, Err(JwtSvidError::InvalidToken(_))));
-            }
+            verify(&row, &row.jwk).unwrap();
         }
 
         #[test]
