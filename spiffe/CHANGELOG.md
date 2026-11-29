@@ -32,6 +32,7 @@
 ### Security
 
 - Upgraded to `jsonwebtoken` 12, removing the `jwt-verify-rust-crypto` dependency path affected by [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+- Offline JWT-SVID verification requires `aud` in `jsonwebtoken` and independently checks for an exact, case-sensitive audience match after signature verification.
 - JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes or signature segments over 1,366 encoded bytes before decoding, copying the token, or looking up a bundle. The signature limit accommodates 8,192-bit RSA keys. Header and claims size limits are unchanged.
 
 ## [0.19.0] - 2026-10-28

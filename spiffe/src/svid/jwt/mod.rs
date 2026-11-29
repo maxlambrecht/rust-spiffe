@@ -450,7 +450,8 @@ impl JwtSvid {
     /// - **Not before (`nbf`)**: Optional; when present, requires `now >= nbf`
     /// - **JOSE header**: Only `alg`, required `kid`, and optional `typ` are allowed.
     ///   Present `typ` must be the string `JWT` or `JOSE`; null and duplicates reject
-    /// - **Audience (`aud`)**: Must match one of the values in `expected_audience`
+    /// - **Audience (`aud`)**: At least one value must exactly match an
+    ///   `expected_audience` value, including case
     /// - **Required claims**: `sub`, `aud`, `exp` must be present and valid
     /// - **Algorithm**: Must be supported by the SPIFFE JWT-SVID profile and by
     ///   the configured offline verification backend
@@ -555,15 +556,14 @@ impl JwtSvid {
         )?;
 
         let mut validation = Validation::new(jw_alg);
-        // Structural Claims deserialization requires a valid integer exp.
-        // Keep the backend's required-exp and audience checks, but perform both
-        // temporal comparisons locally against the single captured clock.
+        validation.set_required_spec_claims(&["exp", "aud"]);
+        // Compare times locally against the single captured clock.
         validation.validate_exp = false;
         validation.validate_nbf = false;
         validation.leeway = 0;
 
-        let aud: Vec<&str> = expected_audience.iter().map(AsRef::as_ref).collect();
-        validation.set_audience(&aud);
+        let expected: Vec<&str> = expected_audience.iter().map(AsRef::as_ref).collect();
+        validation.set_audience(&expected);
 
         // Check the exact selected authority before backend conversion discards metadata.
         let jwk_json: serde_json::Value = serde_json::from_slice(jwt_authority.jwk_json())
@@ -578,6 +578,8 @@ impl JwtSvid {
         jsonwebtoken::decode::<Claims>(token, &dec_key, &validation)
             .map_err(|source| JwtSvidError::InvalidToken(JwtVerificationError::new(source)))?;
 
+        // Enforce the audience independently of the dependency's claim parsing.
+        verification::validate_audience(&expected, untrusted.audience())?;
         verification::validate_times(untrusted.expiry, not_before, now)?;
         Ok(untrusted)
     }

@@ -134,6 +134,67 @@ fn assert_kind(result: Result<JwtSvid, JwtSvidError>, kind: JwtVerificationError
 }
 
 #[test]
+fn jwt_signed_audience_and_claims_regression() {
+    let fixture = Fixture::es256();
+    // Sign raw JSON so duplicate keys and escaped spellings reach both parsers intact.
+    let verify = |claims: &str, expected: &[&str]| {
+        let payload = format!(r#"{{"sub":"spiffe://example.org/x",{claims}}}"#);
+        let token = fixture.sign(JwtAlg::ES256, HEADER, &payload);
+        JwtSvid::parse_and_validate_with_clock(&token, &fixture.bundles, expected, || {
+            UNIX_EPOCH + Duration::from_secs(u64::try_from(N).unwrap())
+        })
+    };
+    let verify_aud =
+        |aud: &str, expected: &[&str]| verify(&format!(r#""exp":2000000600,{aud}"#), expected);
+
+    let mut audiences = vec!["expected".to_owned()];
+    audiences.extend((0..32).map(|index| format!("other{index}")));
+    let oversized_aud = format!(r#""aud":{}"#, serde_json::to_string(&audiences).unwrap());
+    for aud in [
+        r#""aud":null"#,
+        r#""aud":1"#,
+        r#""aud":true"#,
+        r#""aud":{"expected":1}"#,
+        r#""aud":[]"#,
+        r#""aud":["other",1]"#,
+        r#""aud":["other",null]"#,
+        r#""aud":[["expected"]]"#,
+        r#""aud":"other","aud":"expected""#,
+        r#""aud":"expected","aud":"other""#,
+        r#""aud":"other","a\u0075d":"expected""#,
+        r#""a\u0075d":"expected","aud":"other""#,
+        r#""aud":"expected","aud":null"#,
+        r#""AUD":"expected","aud":"other""#,
+        r#""aud":"expected\u0000""#,
+        r#""aud":"Expected""#,
+        &oversized_aud,
+    ] {
+        assert!(verify_aud(aud, &["expected"]).is_err(), "accepted {aud}");
+    }
+
+    for claims in [
+        r#""exp":2000000600.5"#,
+        r#""exp":"2000000600""#,
+        r#""exp":-1"#,
+        r#""exp":2000000600,"exp":2000000601"#,
+        r#""exp":2000000600,"sub":"spiffe://foreign.org/x""#,
+        r#""exp":2000000600,"nbf":2000000001"#,
+        r#""exp":2000000600,"nbf":null"#,
+    ] {
+        let result = verify(&format!(r#""aud":"expected",{claims}"#), &["expected"]);
+        assert!(result.is_err(), "accepted {claims}");
+    }
+
+    verify_aud(r#""aud":"expected""#, &["expected"]).unwrap();
+    verify_aud(r#""aud":["other","expected"]"#, &["expected"]).unwrap();
+    assert_kind(
+        verify_aud(r#""aud":"other""#, &["expected"]),
+        JwtVerificationErrorKind::AudienceMismatch,
+    );
+    verify_aud(r#""aud":"expected""#, &[]).unwrap_err();
+}
+
+#[test]
 fn jwt_input_size_signature_boundary_before_bundle_lookup() {
     use std::cell::Cell;
     use std::convert::Infallible;
