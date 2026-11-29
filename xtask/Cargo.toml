@@ -13,4 +13,5 @@ workspace = true
 anyhow = "1"
 protox = "0.10.0"
 prost-build = "0.14"
+prost-types = "0.14"
 tonic-prost-build = "0.14"

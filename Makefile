@@ -57,6 +57,7 @@ DEFAULT_LANE := @default
   examples \
   audit deny release-check \
   lanes \
+  codegen-check secret-inventory \
   spiffe spire-api spiffe-rustls spiffe-rustls-tokio \
   spiffe-all-lanes rustls-all-lanes rustls-tokio-all-lanes \
   spiffe-ci-test spire-api-ci-test spiffe-rustls-ci-test spiffe-rustls-tokio-ci-test
@@ -102,6 +103,8 @@ help:
 	@echo "  make fuzz                Fuzz targets (see make/fuzz.mk)"
 	@echo "  make loom                Loom protocol models (see loom-tests/README.md)"
 	@echo "  make lanes               Print lane definitions"
+	@echo "  make codegen-check       Verify generated protobuf code is current"
+	@echo "  make secret-inventory    Verify proto secret classification"
 
 clean:
 	$(CARGO) clean
@@ -116,6 +119,27 @@ lock-check:
 	@test -f Cargo.lock || { echo "Error: committed workspace Cargo.lock is missing" >&2; exit 1; }
 	@git ls-files --error-unmatch -- Cargo.lock >/dev/null 2>&1 || { echo "Error: workspace Cargo.lock is not tracked by git" >&2; exit 1; }
 	$(CARGO) metadata $(LOCKED) --no-deps --format-version 1 >/dev/null
+
+# -----------------------------------------------------------------------------
+# Generated protobuf code
+# -----------------------------------------------------------------------------
+# The targets and checks are defined in xtask/src/codegen.rs. Both checks need the
+# spire-api-sdk submodule and leave committed files unchanged. Code generation
+# parses the protos with protox, not protoc, and Cargo.lock fixes the generator
+# versions.
+
+# Fails if a committed generated file differs from a fresh generation, which
+# includes the Debug suppression that the secret list requires. The output also
+# depends on rustfmt: CI pins its version in the codegen job of ci.yml. To use
+# the same toolchain, set RUSTUP_TOOLCHAIN to the one named there.
+codegen-check: lock-check
+	$(CARGO) run $(LOCKED) -p xtask -- verify codegen
+
+# Fails on an unclassified proto field that could declare a secret, or a secret
+# that xtask cannot redact. Reads only the protos: codegen-check verifies the
+# committed code. CI runs both.
+secret-inventory: lock-check
+	$(CARGO) run $(LOCKED) -p xtask -- verify secrets
 
 # -----------------------------------------------------------------------------
 # Feature lanes (comma-separated feature sets; no spaces)
@@ -326,7 +350,7 @@ doc-check:
 # -----------------------------------------------------------------------------
 # Local validation targets
 # -----------------------------------------------------------------------------
-ci: fmt-check lint spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
+ci: fmt-check lint secret-inventory codegen-check spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
 
 # -----------------------------------------------------------------------------
 # Per-crate targets (full lane sweeps)
