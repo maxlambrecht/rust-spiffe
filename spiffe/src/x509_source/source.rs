@@ -1,6 +1,6 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
-use super::errors::{MetricsErrorKind, X509SourceError};
-use super::limits::{select_svid, validate_limits_and_record_metric};
+use super::errors::{MetricsErrorKind, X509SourceError, X509UpdateRejection};
+use super::limits::{metric_kind_for_limit, select_svid, validate_limits};
 use super::metrics::MetricsRecorder;
 use super::supervisor::initial_sync_with_retry;
 use crate::bundle::BundleSource;
@@ -139,8 +139,10 @@ impl X509SourceUpdates {
 /// Live source of X.509 SVIDs and bundles from the SPIFFE Workload API.
 ///
 /// `X509Source` performs an initial sync before returning from [`X509Source::new`] or
-/// [`X509SourceBuilder::build`]. Updates are applied atomically and can be observed via
-/// [`X509Source::updated`].
+/// [`X509SourceBuilder::build`]. Updates are applied atomically and material changes are
+/// signaled via [`X509Source::updated`]. Rejected updates retain the current material and
+/// revision. Read [`X509Source::state`] to see the latest rejection and count since the
+/// last accepted response, including when the material revision stays the same.
 ///
 /// During initial sync, `InvalidArgument` from the client factory or the
 /// material stream RPC fails construction without retry. `Unimplemented`
@@ -173,7 +175,8 @@ pub struct X509Source {
 
 /// One coherent authoritative X.509 observation, including final state after closure.
 ///
-/// The revision changes on accepted material changes, withdrawal, and recovery. Closure
+/// The revision changes on accepted material changes, withdrawal, and recovery. Rejection
+/// diagnostics can change at the same revision and clear on any accepted response. Closure
 /// is separate: `context()` and `svid()` describe final permission, while source getters
 /// additionally reject closure. Previously acquired credentials remain caller-owned.
 #[derive(Clone, Debug)]
@@ -183,6 +186,8 @@ pub struct X509SourceState {
     expiry_unix: i64,
     revision: u64,
     withdrawal: Option<Arc<WorkloadApiError>>,
+    last_rejection: Option<X509UpdateRejection>,
+    consecutive_rejections: u64,
     closed: bool,
 }
 
@@ -198,6 +203,17 @@ impl X509SourceState {
     /// Permission error that withdrew this material RPC, if any.
     pub const fn withdrawal(&self) -> Option<&Arc<WorkloadApiError>> {
         self.withdrawal.as_ref()
+    }
+    /// Reason for the latest rejected response since the last accepted response, if any.
+    pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
+        self.last_rejection
+    }
+    /// Number of responses rejected since the last accepted response, saturating at `u64::MAX`.
+    ///
+    /// Transport failures and permission withdrawals leave this count unchanged. An accepted
+    /// response resets it to zero, including a re-delivery of unchanged material.
+    pub const fn consecutive_rejections(&self) -> u64 {
+        self.consecutive_rejections
     }
     /// Current permitted context, independent of local identity selectability and closure.
     ///
@@ -236,7 +252,7 @@ impl X509SourceState {
 type Snapshot = X509SourceState;
 
 pub(super) struct Inner {
-    // Atomically replaced context, cached selection, permission, and revision.
+    // Atomically replaced context, cached selection, permission, revision, and rejection.
     snapshot: ArcSwap<Snapshot>,
 
     // Policy for selecting an SVID when multiple are present.
@@ -363,6 +379,8 @@ impl X509Source {
     /// notification, and neither do re-deliveries of unchanged material (e.g. on reconnect
     /// after a dropped stream or agent restart). A byte-identical valid response following
     /// withdrawal restores permission and advances the sequence.
+    /// Observe rejection diagnostics through [`Self::state`]. Diagnostic changes alone leave
+    /// this sequence unchanged.
     ///
     /// # Examples
     ///
@@ -683,6 +701,8 @@ impl X509Source {
             selected: Some(selected_svid),
             revision: 0,
             withdrawal: None,
+            last_rejection: None,
+            consecutive_rejections: 0,
             closed: false,
         });
 
@@ -752,6 +772,8 @@ impl X509Source {
             expiry_unix: selected_svid_expires_at_unix,
             revision: 0,
             withdrawal: None,
+            last_rejection: None,
+            consecutive_rejections: 0,
             closed: false,
         });
 
@@ -811,7 +833,7 @@ impl Drop for SupervisorTerminationGuard {
 pub(super) enum ApplyUpdateResult {
     /// The incoming context differed and was stored, notified, and recorded.
     Applied,
-    /// The incoming context matched the held material; nothing was stored or notified.
+    /// The incoming context matched the held material; no material notification was sent.
     Unchanged,
 }
 
@@ -837,14 +859,19 @@ impl Inner {
         &self,
         new_ctx: Arc<X509Context>,
     ) -> Result<ApplyUpdateResult, X509SourceError> {
-        if let Err(e) =
-            validate_limits_and_record_metric(&new_ctx, self.limits, self.metrics.as_deref())
-        {
+        if let Err(e) = validate_limits(&new_ctx, self.limits) {
+            if let X509SourceError::ResourceLimitExceeded { kind, .. } = &e {
+                self.publish_rejection(X509UpdateRejection::ResourceLimitExceeded { kind: *kind });
+                self.record_error(metric_kind_for_limit(*kind));
+            }
             self.record_error(MetricsErrorKind::UpdateRejected);
             return Err(e);
         }
         // Empty mandatory SVID lists are rejected; an empty optional federation is removal.
         if new_ctx.svids().is_empty() {
+            self.publish_rejection(X509UpdateRejection::MissingRequiredField {
+                field: "X509SVIDResponse.svids",
+            });
             self.record_error(MetricsErrorKind::UpdateRejected);
             return Err(X509SourceError::Source(WorkloadApiError::EmptyResponse));
         }
@@ -854,6 +881,12 @@ impl Inner {
             && current.selected == selected
             && same_context_material(&current.ctx, &new_ctx)
         {
+            if current.last_rejection.is_some() {
+                let mut accepted = current.as_ref().clone();
+                accepted.last_rejection = None;
+                accepted.consecutive_rejections = 0;
+                self.snapshot.store(Arc::new(accepted));
+            }
             return Ok(ApplyUpdateResult::Unchanged);
         }
         self.snapshot.store(Arc::new(Snapshot {
@@ -862,11 +895,21 @@ impl Inner {
             selected,
             revision: current.revision + 1,
             withdrawal: None,
+            last_rejection: None,
+            consecutive_rejections: 0,
             closed: false,
         }));
         self.notify_update();
         self.record_update();
         Ok(ApplyUpdateResult::Applied)
+    }
+
+    pub(super) fn publish_rejection(&self, reason: X509UpdateRejection) {
+        let current = self.snapshot.load_full();
+        let mut rejected = current.as_ref().clone();
+        rejected.last_rejection = Some(reason);
+        rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
+        self.snapshot.store(Arc::new(rejected));
     }
 
     pub(super) fn withdraw(&self, error: &WorkloadApiError) {
@@ -2078,6 +2121,13 @@ mod tests {
         // Verify metrics recorded exactly once
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundles), 1);
         assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 1);
+        assert_eq!(
+            source.state().last_rejection(),
+            Some(X509UpdateRejection::ResourceLimitExceeded {
+                kind: super::super::errors::LimitKind::MaxBundles,
+            })
+        );
+        assert_eq!(source.state().consecutive_rejections(), 1);
         // Verify no other limit metrics were recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxSvids), 0);
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundleDerBytes), 0);

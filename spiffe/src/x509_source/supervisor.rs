@@ -1,5 +1,5 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
-use super::errors::{MetricsErrorKind, X509SourceError};
+use super::errors::{MetricsErrorKind, X509SourceError, X509UpdateRejection};
 use super::limits::validate_context;
 use super::metrics::MetricsRecorder;
 use crate::prelude::{debug, info, warn};
@@ -336,6 +336,23 @@ const fn stream_error_kind(error: &WorkloadApiError) -> MetricsErrorKind {
     }
 }
 
+/// Classifies response parser errors from `stream_x509_contexts` without retaining payload data.
+const fn response_rejection(error: &WorkloadApiError) -> Option<X509UpdateRejection> {
+    let reason = match error {
+        WorkloadApiError::MissingRequiredField { field } => {
+            X509UpdateRejection::MissingRequiredField { field }
+        }
+        WorkloadApiError::InvalidResponseField { field } => {
+            X509UpdateRejection::InvalidResponseField { field }
+        }
+        WorkloadApiError::X509Svid(_) => X509UpdateRejection::InvalidSvid,
+        WorkloadApiError::X509Bundle(_) => X509UpdateRejection::InvalidBundle,
+        WorkloadApiError::SpiffeId(_) => X509UpdateRejection::InvalidTrustDomain,
+        _ => return None,
+    };
+    Some(reason)
+}
+
 /// Result of processing a stream of updates.
 struct StreamResult {
     /// Whether the cancellation token was triggered.
@@ -526,6 +543,9 @@ impl Inner {
                     }
                 }
                 Some(Err(e)) => {
+                    if let Some(reason) = response_rejection(&e) {
+                        self.publish_rejection(reason);
+                    }
                     self.withdraw(&e);
                     warn!(
                         "Workload API stream error; reconnecting: id={}, error={}",
@@ -554,6 +574,7 @@ impl Inner {
 mod tests {
     use super::*;
     use crate::workload_api::pb::workload::{X509svid, X509svidRequest, X509svidResponse};
+    use crate::workload_api::startup_test_support::{server, watchdog, Step};
     use crate::{TrustDomain, X509Bundle, X509BundleSet, X509Source};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tonic::codegen::http;
@@ -570,6 +591,16 @@ mod tests {
         fn record_reconnect(&self) {}
         fn record_error(&self, kind: MetricsErrorKind) {
             self.0.lock().unwrap().push(kind);
+        }
+    }
+
+    struct ErrorEvents(tokio::sync::mpsc::UnboundedSender<MetricsErrorKind>);
+
+    impl MetricsRecorder for ErrorEvents {
+        fn record_update(&self) {}
+        fn record_reconnect(&self) {}
+        fn record_error(&self, kind: MetricsErrorKind) {
+            let _sent = self.0.send(kind);
         }
     }
 
@@ -739,6 +770,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_updates_are_visible_until_an_accepted_update() {
+        use crate::x509_source::X509UpdateRejection;
+        use tokio::sync::Semaphore;
+        use tonic::Code::Unavailable;
+
+        let server = server(vec![
+            Step::Valid,
+            Step::Malformed,
+            Step::Trailers(Unavailable),
+            Step::Malformed,
+            Step::ValidThenTrailers(Unavailable),
+        ])
+        .await;
+        let calls = Arc::new(Semaphore::new(1));
+        let factory: ClientFactory = {
+            let calls = Arc::clone(&calls);
+            let endpoint = server.endpoint.clone();
+            Arc::new(move || {
+                let calls = Arc::clone(&calls);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    calls.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            X509Source::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        let initial = source.state();
+        assert_eq!(initial.last_rejection(), None);
+        assert_eq!(initial.consecutive_rejections(), 0);
+        let initial_ctx = initial.context().unwrap();
+        let initial_svid = initial.svid().unwrap();
+        let updates = source.updated();
+        let rejection = X509UpdateRejection::MissingRequiredField {
+            field: "X509SVIDResponse.svids",
+        };
+
+        // Allow one RPC at a time. StreamError is recorded after each response is processed.
+        for (reason, count) in [
+            (Some(rejection), 1),
+            (Some(rejection), 1),
+            (Some(rejection), 2),
+            (None, 0),
+        ] {
+            calls.add_permits(1);
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::StreamError)
+            );
+            let state = source.state();
+            assert_eq!(state.last_rejection(), reason);
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(state.revision(), initial.revision());
+            assert_eq!(updates.last(), 0);
+            assert!(state.withdrawal().is_none());
+            assert!(Arc::ptr_eq(&state.context().unwrap(), &initial_ctx));
+            assert!(Arc::ptr_eq(&state.svid().unwrap(), &initial_svid));
+        }
+        source.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn malformed_update_retains_snapshot_without_notification_and_next_update_recovers() {
         let old_authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
         let new_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
@@ -764,6 +867,7 @@ mod tests {
 
         assert_eq!(source.x509_context().unwrap().as_ref(), initial.as_ref());
         assert_eq!(source.updated().last(), 0);
+        assert_eq!(source.state().consecutive_rejections(), 1);
 
         let mut recovered_stream = futures::stream::iter([Ok(recovered.as_ref().clone())]);
         source
@@ -773,6 +877,8 @@ mod tests {
 
         assert_eq!(source.x509_context().unwrap().as_ref(), recovered.as_ref());
         assert_eq!(source.updated().last(), 1);
+        assert_eq!(source.state().last_rejection(), None);
+        assert_eq!(source.state().consecutive_rejections(), 0);
     }
     #[tokio::test]
     async fn permission_denial_withdraws_until_valid_identical_reauthorization() {

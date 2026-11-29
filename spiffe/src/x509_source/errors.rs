@@ -152,6 +152,41 @@ impl fmt::Display for LimitKind {
     }
 }
 
+/// Reason an X.509 update was discarded after initial synchronization.
+///
+/// This diagnostic contains only a reason category, protocol field name, or limit kind.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[non_exhaustive]
+pub enum X509UpdateRejection {
+    /// A mandatory response field was missing or empty.
+    #[error("missing required X.509 response field: {field}")]
+    MissingRequiredField {
+        /// Name of the mandatory protocol field.
+        field: &'static str,
+    },
+    /// A response field failed a structure or consistency check.
+    #[error("invalid X.509 response field: {field}")]
+    InvalidResponseField {
+        /// Name of the invalid protocol field.
+        field: &'static str,
+    },
+    /// An X.509 SVID could not be parsed.
+    #[error("invalid X.509 SVID")]
+    InvalidSvid,
+    /// An X.509 bundle could not be parsed.
+    #[error("invalid X.509 bundle")]
+    InvalidBundle,
+    /// A bundle trust domain could not be parsed.
+    #[error("invalid X.509 bundle trust domain")]
+    InvalidTrustDomain,
+    /// The update exceeded a configured resource limit.
+    #[error("X.509 update exceeded resource limit: {kind}")]
+    ResourceLimitExceeded {
+        /// The configured limit that was exceeded.
+        kind: LimitKind,
+    },
+}
+
 /// Error kinds for structured metrics reporting.
 ///
 /// Use these stable, low-cardinality labels when recording metrics.

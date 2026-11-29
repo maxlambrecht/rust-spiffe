@@ -55,10 +55,7 @@ pub(super) fn validate_limits(
     Ok(())
 }
 
-/// Validates resource limits and records the appropriate metric if a limit is exceeded.
-///
-/// This is the single authoritative function for limit validation and metric recording.
-/// It ensures that limit violations are recorded exactly once with the correct metric kind.
+/// Validates initial context resource limits and records the metric if a limit is exceeded.
 ///
 /// # Arguments
 ///
@@ -71,7 +68,7 @@ pub(super) fn validate_limits(
 /// Returns `Ok(())` if all limits are satisfied, or `Err(X509SourceError::ResourceLimitExceeded)`
 /// if any limit is exceeded. When a limit is exceeded, the corresponding metric is recorded
 /// (e.g., `LimitMaxSvids`, `LimitMaxBundles`, `LimitMaxBundleDerBytes`).
-pub(super) fn validate_limits_and_record_metric(
+fn validate_limits_and_record_metric(
     ctx: &X509Context,
     limits: ResourceLimits,
     metrics: Option<&dyn MetricsRecorder>,

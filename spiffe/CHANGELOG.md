@@ -15,6 +15,7 @@
 
 ### Added
 
+- `X509SourceState::last_rejection()` and `consecutive_rejections()` report rejected Workload API responses after initial synchronization. Rejections retain the current material and revision. The next accepted response clears the diagnostic, even if it carries unchanged material.
 - `MetricsErrorKind::NoIdentityIssued` (`"no_identity_issued"`) for `X509Source` and `JwtSource`, recorded when the material RPC reports that no identity is issued, during initial synchronization and steady state. `InitialSyncFailed` is still recorded once per failed initial attempt.
 
 ### Fixed
