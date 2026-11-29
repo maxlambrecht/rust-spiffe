@@ -1,3 +1,10 @@
+# Check the union of every workspace feature, including both JWT verification
+# backends and both rustls crypto providers. Cargo features are additive, so
+# this graph contains the dependencies of every feature lane in the Makefile.
+# Without it, cargo-deny skips dependencies that no default feature enables.
+[graph]
+all-features = true
+
 [licenses]
 allow = [
     "Apache-2.0",
@@ -29,4 +36,26 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = [
     "https://github.com/rust-lang/crates.io-index",
+]
+
+# Advisory exceptions shared with .cargo/audit.toml. Change both lists together.
+# Every entry needs a reason and a reassessment trigger.
+[advisories]
+ignore = [
+    # RUSTSEC-2023-0071: rsa Marvin attack timing side-channel.
+    # RustSec lists rsa >=0.10.0 as patched. The jwt-verify-rust-crypto feature
+    # enables jsonwebtoken 11.1.0's rust_crypto backend, which requires
+    # rsa ^0.9.6 and resolves to rsa 0.9.10.
+    # The workspace's production JWT path uses public-key verification.
+    # No private RSA operation on this dependency path was identified.
+    # Reassess this exception when jsonwebtoken can use a patched rsa release.
+    "RUSTSEC-2023-0071",
+    # RUSTSEC-2026-0387: crypto-bigint constant-time operation timing issues.
+    # jsonwebtoken 11.1.0's optional rust_crypto backend requires elliptic-curve
+    # 0.13 / crypto-bigint 0.5.x; no patched compatible release is available.
+    # Temporary risk acceptance, not a fix. The 0.7.x dev-dependency path is
+    # patched in Cargo.lock. Prefer jwt-verify-aws-lc-rs to avoid the 0.5.x path.
+    # Remove this exception once jsonwebtoken permits a patched dependency.
+    # Both tools ignore advisory IDs globally, so keep the dev path patched.
+    "RUSTSEC-2026-0387",
 ]

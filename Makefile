@@ -500,7 +500,7 @@ audit:
 deny:
 	$(info ==> Dependency policy check (cargo-deny))
 	@command -v cargo-deny >/dev/null 2>&1 || { echo "Error: cargo-deny not found. Install with: cargo install cargo-deny"; exit 1; }
-	$(CARGO) deny check
+	$(CARGO) deny $(LOCKED) check
 
 # Release-only assurance checks. This deliberately stays out of normal PR CI:
 # cargo-semver-checks compares against crates.io and can fail for registry or
