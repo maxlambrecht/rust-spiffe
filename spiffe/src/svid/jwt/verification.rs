@@ -1,4 +1,4 @@
-//! Offline-only header and temporal policy; parse-only APIs keep their schema.
+//! Offline JWT-SVID header, audience, and temporal policy.
 
 use super::{Header, JsonError, JwtSvidError, JwtVerificationError};
 use jsonwebtoken::errors::ErrorKind;
@@ -119,6 +119,19 @@ pub(super) fn clock_timestamp(now: SystemTime) -> Result<OffsetDateTime, JwtSvid
         .map_err(|_time_error| JwtSvidError::InvalidVerificationTime)
 }
 
+pub(super) fn validate_audience(expected: &[&str], actual: &[String]) -> Result<(), JwtSvidError> {
+    if actual
+        .iter()
+        .any(|value| expected.contains(&value.as_str()))
+    {
+        return Ok(());
+    }
+    Err(JwtSvidError::InvalidAudience(
+        expected.iter().map(|value| (*value).to_owned()).collect(),
+        actual.to_vec(),
+    ))
+}
+
 pub(super) fn validate_times(
     expiration: OffsetDateTime,
     not_before: Option<OffsetDateTime>,
@@ -136,5 +149,37 @@ pub(super) fn validate_times(
             kind.into(),
         ))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jwt_local_audience_accepts_exact_match() {
+        let actual = ["expected".to_owned()];
+        validate_audience(&["expected"], &actual).unwrap();
+
+        let actual = ["other".to_owned(), "expected".to_owned()];
+        validate_audience(&["unused", "expected"], &actual).unwrap();
+    }
+
+    #[test]
+    fn jwt_local_audience_rejects_without_exact_match() {
+        let cases: [(&[&str], &str); 3] = [
+            (&["expected"], "other"),
+            (&["expected"], "Expected"),
+            (&[], "expected"),
+        ];
+        for (expected, value) in cases {
+            let actual = [value.to_owned()];
+            let error = validate_audience(expected, &actual).unwrap_err();
+            let JwtSvidError::InvalidAudience(reported_expected, reported_actual) = error else {
+                panic!("expected InvalidAudience, got {error:?}");
+            };
+            assert_eq!(reported_expected, expected);
+            assert_eq!(reported_actual, actual);
+        }
     }
 }
