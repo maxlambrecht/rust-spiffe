@@ -150,6 +150,16 @@ fn jwt_signed_audience_and_claims_regression() {
     let mut audiences = vec!["expected".to_owned()];
     audiences.extend((0..32).map(|index| format!("other{index}")));
     let oversized_aud = format!(r#""aud":{}"#, serde_json::to_string(&audiences).unwrap());
+
+    // Claims parsing rejects absent or unparsable `aud` before either audience
+    // check, so this table cannot observe the dependency's required-claim setting.
+    // The dependency's audience check rejects a wrong audience first, so the table
+    // cannot detect removal of the local comparison while that check is active.
+    // `validate_audience` has its own unit tests.
+    assert!(matches!(
+        verify(r#""exp":2000000600"#, &["expected"]),
+        Err(JwtSvidError::InvalidJson(_))
+    ));
     for aud in [
         r#""aud":null"#,
         r#""aud":1"#,
@@ -163,6 +173,7 @@ fn jwt_signed_audience_and_claims_regression() {
         r#""aud":"expected","aud":"other""#,
         r#""aud":"other","a\u0075d":"expected""#,
         r#""a\u0075d":"expected","aud":"other""#,
+        r#""aud":"other","aud":1"#,
         r#""aud":"expected","aud":null"#,
         r#""AUD":"expected","aud":"other""#,
         r#""aud":"expected\u0000""#,
