@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Return `Error::Rustls` for rustls handshake failures in `accept`, `connect`,
+  and `connect_addr`. Transport failures still return `Error::Io`.
+
 ### Docs
 
 - README examples keep a clone of the `X509Source` passed to `mtls_client` and shut it down; established TLS sessions are not affected.

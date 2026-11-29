@@ -77,13 +77,18 @@ impl TlsAcceptor {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The TLS handshake fails (`Error::Rustls`)
+    /// - rustls rejects the handshake ([`Error::Rustls`]).
+    /// - An I/O error occurs during the handshake ([`Error::Io`]).
     /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
     pub async fn accept(
         &self,
         stream: TcpStream,
     ) -> Result<(TlsStream<TcpStream>, PeerIdentity), Error> {
-        let tls_stream = self.inner.accept(stream).await?;
+        let tls_stream = self
+            .inner
+            .accept(stream)
+            .await
+            .map_err(Error::from_handshake_io)?;
 
         // Extract peer identity from the verified connection
         let (_io, server_conn) = tls_stream.get_ref();

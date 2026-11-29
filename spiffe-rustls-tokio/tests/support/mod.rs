@@ -71,12 +71,8 @@ pub(crate) async fn handshake(
 
 pub(crate) fn handshake_error<T: Debug>(result: Result<T, Error>) -> rustls::Error {
     let error = result.unwrap_err();
-    let Error::Io(io) = error else {
-        panic!("expected Error::Io wrapping a rustls::Error, got {error:?}");
+    let Error::Rustls(error) = error else {
+        panic!("expected Error::Rustls, got {error:?}");
     };
-    assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
-    *io.into_inner()
-        .unwrap()
-        .downcast::<rustls::Error>()
-        .unwrap()
+    error
 }

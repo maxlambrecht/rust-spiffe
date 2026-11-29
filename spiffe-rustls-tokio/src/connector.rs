@@ -80,14 +80,19 @@ impl TlsConnector {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The TLS handshake fails (`Error::Rustls`)
+    /// - rustls rejects the handshake ([`Error::Rustls`]).
+    /// - An I/O error occurs during the handshake ([`Error::Io`]).
     /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
     pub async fn connect(
         &self,
         server_name: ServerName<'static>,
         stream: TcpStream,
     ) -> Result<(TlsStream<TcpStream>, PeerIdentity), Error> {
-        let tls_stream = self.inner.connect(server_name, stream).await?;
+        let tls_stream = self
+            .inner
+            .connect(server_name, stream)
+            .await
+            .map_err(Error::from_handshake_io)?;
 
         // Extract peer identity from the verified connection
         let (_io, client_conn) = tls_stream.get_ref();
@@ -110,8 +115,8 @@ impl TlsConnector {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The TCP connection fails (`Error::Io`)
-    /// - The TLS handshake fails (`Error::Rustls`)
+    /// - The TCP connection fails or an I/O error occurs during the handshake ([`Error::Io`]).
+    /// - rustls rejects the handshake ([`Error::Rustls`]).
     /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
     pub async fn connect_addr(
         &self,

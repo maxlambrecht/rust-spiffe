@@ -32,3 +32,12 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl Error {
+    pub(crate) fn from_handshake_io(error: std::io::Error) -> Self {
+        match error.downcast::<rustls::Error>() {
+            Ok(error) => Self::Rustls(error),
+            Err(error) => Self::Io(error),
+        }
+    }
+}
