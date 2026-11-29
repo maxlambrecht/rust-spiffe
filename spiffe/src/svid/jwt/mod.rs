@@ -466,8 +466,8 @@ impl JwtSvid {
     /// JWK `alg`, `use`, and `key_ops` may be omitted. In particular, an RSA key
     /// without `alg` is not bound to a single algorithm; provision explicit
     /// trusted `alg` metadata when that restriction is required. Backend key
-    /// validity and capacity checks still apply: the locked `RustCrypto` backend
-    /// permits RSA up to 4096 bits, while AWS-LC permits up to 8192 bits.
+    /// validity and capacity checks still apply. Both backends verify RSA
+    /// signatures up to the token signature limit of 8192 bits.
     ///
     /// Both temporal checks use one observation of [`std::time::SystemTime`] with
     /// nanosecond precision and no clock-skew leeway. A pre-epoch or out-of-range
@@ -804,8 +804,8 @@ where
 const MAX_JWT_SEGMENT_SIZE: usize = 64 * 1024;
 const MAX_ENCODED_JWT_JSON_SEGMENT_SIZE: usize = MAX_JWT_SEGMENT_SIZE * 4 / 3;
 
-// RSA PKCS#1 v1.5 and RSA-PSS signatures are as wide as the modulus. AWS-LC
-// verifies RSA up to 8192 bits (1024 bytes), wider than RustCrypto RSA or ECDSA.
+// RSA PKCS#1 v1.5 and RSA-PSS signatures are as wide as the modulus. The limit
+// accommodates 8192-bit RSA signatures (1024 bytes) on both backends.
 const MAX_ENCODED_JWT_SIGNATURE_SIZE: usize = (8_192usize / 8 * 4).div_ceil(3);
 const MAX_ENCODED_JWT_SIZE: usize =
     2 * MAX_ENCODED_JWT_JSON_SEGMENT_SIZE + MAX_ENCODED_JWT_SIGNATURE_SIZE + 2; // Two dots.
@@ -1225,7 +1225,7 @@ mod test {
             Some("some_key_id".to_string()),
             0xFFFF_FFFF,
             Algorithm::HS256,
-            &EncodingKey::from_secret("secret".as_ref()),
+            &EncodingKey::from_secret("secret".as_ref()).unwrap(),
         );
 
         let result = JwtSvid::parse_insecure(&token).unwrap_err();
@@ -1607,7 +1607,7 @@ mod test {
             Some(kid.to_string()),
             0xFFFF_FFFF,
             Algorithm::HS256,
-            &EncodingKey::from_secret(authority.jwk_json()),
+            &EncodingKey::from_secret(authority.jwk_json()).unwrap(),
         );
 
         let bundle_source = bundle_source_with(authority);

@@ -107,8 +107,8 @@ anchor is outside the protection this library can provide.
   ES256/P-256 or ES384/P-384; backend point/signature checks remain authoritative.
 - RSA verification authorities require canonical unpadded Base64urlUInt `n/e`
   without leading zero octets and an actual modulus of at least 2048 bits.
-  Both backends share this floor, while their locked upper capacity differs:
-  RustCrypto permits up to 4096 bits, AWS-LC up to 8192 bits.
+  Both backends verify RSA signatures up to the token signature limit of 8192
+  bits.
 - Optional JWK `alg/use/key_ops` omissions remain supported. RSA keys without
   `alg` are not bound to one algorithm under RFC 8725; explicit trusted `alg`
   metadata is necessary to obtain that restriction. General JWK storage is not
