@@ -796,7 +796,8 @@ For security vulnerabilities, see [SECURITY.md](../SECURITY.md).
 This project runs `cargo audit` in CI. The RustCrypto JWT backend uses the
 `rsa` 0.9 series affected by RUSTSEC-2023-0071, which RustSec lists as patched
 in 0.10.0. The lockfile scan excludes this advisory under the workspace's
-documented exception. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) · [Audit configuration](../.cargo/audit.toml)
+documented exception. `cargo deny`, which checks the graph with all workspace
+features enabled, ignores the same advisory. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) · [Audit configuration](../.cargo/audit.toml) · [cargo-deny configuration](../deny.toml)
 
 ## License
 

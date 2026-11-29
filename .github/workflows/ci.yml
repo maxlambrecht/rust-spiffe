@@ -246,7 +246,7 @@ jobs:
       - name: Install cargo-audit
         uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.22.2
 
       - name: Audit dependencies
         run: make audit
@@ -272,7 +272,7 @@ jobs:
       - name: Install cargo-deny
         uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.18.9
 
       - name: Check dependency policy
         run: make deny

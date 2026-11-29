@@ -175,6 +175,9 @@ every pull request because registry/tool availability failures are not source
 regressions.
 
 New dependencies must comply with the existing policy defined in `deny.toml`.
+`make deny` checks the graph with all workspace features enabled. Advisory
+exceptions are listed in both `.cargo/audit.toml` and `deny.toml`; change them
+together and give each one a reason and a reassessment trigger.
 
 ---
 
