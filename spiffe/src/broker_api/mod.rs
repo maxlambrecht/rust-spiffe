@@ -212,7 +212,10 @@ fn pack<M: Name>(reference: &M) -> WorkloadReference {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker_api::pb::spiffe::broker::{KubernetesObjectKey, KubernetesObjectType};
+    use crate::broker_api::pb::spiffe::broker::{
+        FetchJwtsvidResponse, KubernetesObjectKey, KubernetesObjectType,
+        SubscribeToX509svidResponse,
+    };
     use tonic::service::Interceptor as _;
 
     fn pod() -> KubernetesObjectReference {
@@ -271,6 +274,84 @@ mod tests {
         assert_eq!(
             format!("{jwt:?}"),
             r#"Jwtsvid { spiffe_id: "spiffe://td/w", svid: Token { len: 12 }, hint: "internal" }"#
+        );
+    }
+
+    /// Formats the message built around each of two secrets, in both `Debug` styles. The
+    /// output must not change with the secret, which rules out printing it whole, in part
+    /// or encoded. `placeholder` and `visible` prove that the message was formatted.
+    fn assert_debug_ignores_secret<S: Copy + AsRef<[u8]>, T: std::fmt::Debug>(
+        build: impl Fn(S) -> T,
+        secrets: [S; 2],
+        placeholder: &str,
+        visible: &str,
+    ) {
+        let [left, right] = secrets.map(|secret| secret.as_ref().to_vec());
+        assert!(
+            left.len() == right.len() && left.iter().zip(&right).all(|(a, b)| a != b),
+            "fixtures must have one length and differ at every byte"
+        );
+        let [first, second] = secrets.map(build);
+        for [output, other] in [
+            [format!("{first:?}"), format!("{second:?}")],
+            [format!("{first:#?}"), format!("{second:#?}")],
+        ] {
+            // Don't print the outputs: they differ only if one discloses its secret.
+            assert!(output == other, "Debug output depends on the secret");
+            let compact: String = output.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                compact.contains(&format!("{placeholder}{{len:{}", left.len())),
+                "{output}"
+            );
+            assert!(output.contains(visible), "{output}");
+        }
+    }
+
+    // `xtask/src/proto_inventory.rs` lists every message that holds a secret; cover each
+    // Broker API message on that list here.
+    #[test]
+    fn debug_hides_secrets_in_every_credential_message() {
+        // The second pair is not UTF-8.
+        let key_pairs: [[&'static [u8]; 2]; 2] = [
+            [b"ABCDEFGHIJKL", b"012345678901"],
+            [
+                b"\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b",
+                b"\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff\xc0\xc1\xf5\xf6",
+            ],
+        ];
+        let x509 = |key: &'static [u8]| X509svid {
+            x509_svid_key: key.to_vec().into(),
+            hint: "public-hint".into(),
+            ..X509svid::default()
+        };
+        for keys in key_pairs {
+            assert_debug_ignores_secret(x509, keys, "PrivateKey", "public-hint");
+            assert_debug_ignores_secret(
+                |key| SubscribeToX509svidResponse {
+                    svids: vec![x509(key)],
+                    crl: vec!["public-crl".into()],
+                    ..SubscribeToX509svidResponse::default()
+                },
+                keys,
+                "PrivateKey",
+                "public-crl",
+            );
+        }
+        // Shaped like compact JWTs.
+        let tokens = ["eyJhbGci.eyJzdWIi.c2lnbmF0", "0123.456789012.34567890123"];
+        let jwt = |token: &'static str| Jwtsvid {
+            svid: token.into(),
+            hint: "public-hint".into(),
+            ..Jwtsvid::default()
+        };
+        assert_debug_ignores_secret(jwt, tokens, "Token", "public-hint");
+        assert_debug_ignores_secret(
+            |token| FetchJwtsvidResponse {
+                svids: vec![jwt(token)],
+            },
+            tokens,
+            "Token",
+            "public-hint",
         );
     }
 

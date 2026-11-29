@@ -148,6 +148,42 @@ jobs:
       - name: Run Loom models
         run: make loom
 
+  codegen:
+    name: Generated Protobuf Code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # The committed code is formatted by this rustfmt. To change the toolchain,
+      # update both versions and regenerate. Codegen does not use protoc.
+      RUSTUP_TOOLCHAIN: 1.88.0
+      RUSTFMT_VERSION: 1.8.0
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          components: rustfmt
+
+      - name: Verify the pinned rustfmt
+        run: |
+          rustfmt --version
+          rustfmt --version | grep -F "rustfmt ${RUSTFMT_VERSION}-"
+
+      - name: Cache project
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Verify secret classification and generated code
+        run: make secret-inventory codegen-check
+
   test:
     name: Unit Tests (${{ matrix.crate }})
     runs-on: ubuntu-latest

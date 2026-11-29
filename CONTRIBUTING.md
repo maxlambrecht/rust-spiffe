@@ -174,6 +174,20 @@ the supported release feature lane, and public API compatibility with
 every pull request because registry/tool availability failures are not source
 regressions.
 
+CI runs `make secret-inventory codegen-check`; run both after changing a
+`.proto` file, the `spire-api-sdk` submodule, `xtask` or a generator
+dependency. Both need the submodule. The generated code also depends on
+`rustfmt`, so the CI job pins a Rust toolchain. If your `rustfmt` produces
+different output, run the checks and generation with `RUSTUP_TOOLCHAIN` set to
+the version named in the `codegen` job of `.github/workflows/ci.yml`.
+
+A new `string`, `bytes`, `StringValue` or `BytesValue` proto field fails
+`make secret-inventory` until the field is classified in
+`xtask/src/proto_inventory.rs`. After classifying a secret, regenerate, then
+implement a redacting `Debug` and add a test for it; `make codegen-check` fails
+on code that was not regenerated. Add a new proto input to the target list in
+`xtask/src/codegen.rs`.
+
 New dependencies must comply with the existing policy defined in `deny.toml`.
 `make deny` checks the graph with all workspace features enabled. Advisory
 exceptions are listed in both `.cargo/audit.toml` and `deny.toml`; change them

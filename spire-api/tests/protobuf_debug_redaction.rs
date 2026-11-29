@@ -352,6 +352,61 @@ mod tests {
         >();
     }
 
+    /// Requires the same output, in every context, for two secrets of one length that
+    /// differ at every byte. This rules out printing a secret whole, in part or encoded.
+    /// The other tests prove that the placeholders and metadata are printed.
+    fn assert_debug_ignores_secret<T: Debug>(first: &T, second: &T) {
+        for ((context, output), (_, other)) in contextual_formats(first)
+            .into_iter()
+            .zip(contextual_formats(second))
+        {
+            // Don't print the outputs: they differ only if one discloses its secret.
+            assert!(
+                output == other,
+                "{context}: Debug output depends on the secret"
+            );
+        }
+    }
+
+    fn assert_differ_at_every_byte([left, right]: [&[u8]; 2]) {
+        assert!(
+            left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a != b),
+            "fixtures must have one length and differ at every byte"
+        );
+    }
+
+    #[test]
+    fn debug_output_does_not_depend_on_the_credentials() {
+        // The two secrets of a pair have one length and differ at every byte.
+        const KEY_PAIRS: [[&[u8]; 2]; 2] = [
+            [b"ABCDEFGHIJKL", b"012345678901"],
+            // Not UTF-8, for formatters that treat text and binary keys differently.
+            [
+                b"\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b",
+                b"\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff\xc0\xc1\xf5\xf6",
+            ],
+        ];
+        // Shaped like compact JWTs.
+        const TOKENS: [&str; 2] = ["eyJhbGci.eyJzdWIi.c2lnbmF0", "0123.456789012.34567890123"];
+        assert_differ_at_every_byte(TOKENS.map(str::as_bytes));
+
+        let response = |svid| delegated::SubscribeToX509sviDsResponse {
+            x509_svids: vec![svid],
+            federates_with: Vec::new(),
+        };
+        for keys in KEY_PAIRS {
+            assert_differ_at_every_byte(keys);
+            let [first, second] = keys.map(|key| x509(key, "/first"));
+            assert_debug_ignores_secret(&first, &second);
+            assert_debug_ignores_secret(&response(first), &response(second));
+        }
+
+        let [first, second] = TOKENS.map(|token| jwt(token, "/first"));
+        assert_debug_ignores_secret(&first, &second);
+        let response = |svid| delegated::FetchJwtsviDsResponse { svids: vec![svid] };
+        assert_debug_ignores_secret(&response(first), &response(second));
+    }
+
     #[test]
     fn generated_debug_suppression_targets_only_the_two_credential_messages() {
         let sources = [

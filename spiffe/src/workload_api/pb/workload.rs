@@ -25,6 +25,7 @@ pub struct X509svidResponse {
 /// The X509SVID message carries a single SVID and all associated information,
 /// including the X.509 bundle for the trust domain.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct X509svid {
     /// Required. The SPIFFE ID of the SVID in this entry
     #[prost(string, tag = "1")]
@@ -82,6 +83,7 @@ pub struct JwtsvidResponse {
 }
 /// The JWTSVID message carries the JWT-SVID token and associated metadata.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct Jwtsvid {
     /// Required. The SPIFFE ID of the JWT-SVID.
     #[prost(string, tag = "1")]
@@ -111,6 +113,7 @@ pub struct JwtBundlesResponse {
 /// The ValidateJWTSVIDRequest message conveys request parameters for
 /// JWT-SVID validation.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct ValidateJwtsvidRequest {
     /// Required. The audience of the validating party. The JWT-SVID must
     /// contain an audience claim which contains this value in order to
