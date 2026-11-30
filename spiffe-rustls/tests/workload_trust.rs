@@ -449,7 +449,7 @@ mod probes {
             .clone();
         let client = Arc::new(
             tls_client(source.clone())
-                .authorize(authorizer::exact([server_id]).unwrap())
+                .authorize(authorizer::exact([server_id.clone()]).unwrap())
                 .with_alpn_protocols([b"h2"])
                 .build()
                 .unwrap(),
@@ -479,6 +479,10 @@ mod probes {
             A
         );
         assert!(server_conn.peer_certificates().is_none());
+        assert_eq!(
+            spiffe_rustls::peer_spiffe_id(client_conn.peer_certificates().unwrap()).unwrap(),
+            server_id
+        );
 
         let mutual_server = Arc::new(mtls_server(source.clone()).build().unwrap());
         assert_eq!(

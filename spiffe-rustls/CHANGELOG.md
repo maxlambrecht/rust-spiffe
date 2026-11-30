@@ -10,6 +10,7 @@
 ### Added
 
 - Added `tls_client` and `tls_server` for one-way TLS with a live SPIFFE X.509 source.
+- Added `peer_spiffe_id`, which reads the SPIFFE ID of the leaf certificate in a peer chain. It verifies nothing; use it only on connections accepted by a `spiffe-rustls` verifier.
 
 ### Fixed
 

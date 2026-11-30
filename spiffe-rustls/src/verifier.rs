@@ -172,6 +172,32 @@ pub(crate) fn extract_spiffe_id(leaf: &CertificateDer<'_>) -> Result<SpiffeId> {
     extract_spiffe_id_with_cache(leaf, None)
 }
 
+/// Returns the SPIFFE ID of the leaf (first) certificate in a peer chain.
+///
+/// Intended for code that already holds the peer certificates of an established
+/// connection, such as `rustls::CommonState::peer_certificates` or a gRPC
+/// request's connection info.
+///
+/// This function verifies nothing: it does not check the certificate chain,
+/// signatures, validity period, trust domain, leaf constraints or authorization.
+/// Use it only on a connection that a `spiffe-rustls` verifier accepted. A chain
+/// taken from any other source, or from a connection configured without such a
+/// verifier, yields an unauthenticated identity.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - `peer_certs` is empty (`Error::MissingSpiffeId`)
+/// - the leaf has no SPIFFE ID URI SAN (`Error::MissingSpiffeId`)
+/// - the leaf cannot be parsed, its SPIFFE ID is invalid, or it has more than one
+///   URI SAN entry (`Error::CertParse`)
+pub fn peer_spiffe_id(peer_certs: &[CertificateDer<'_>]) -> Result<SpiffeId> {
+    let [leaf, ..] = peer_certs else {
+        return Err(Error::MissingSpiffeId);
+    };
+    extract_spiffe_id_with_cache(leaf, None)
+}
+
 /// Looks up, or parses and caches, the SPIFFE ID and leaf check for a certificate.
 ///
 /// The cached result is keyed by full DER. On a cache hit, neither SPIFFE ID
@@ -1464,6 +1490,37 @@ mod tests {
     fn extract_spiffe_id_missing() {
         let err = extract_spiffe_id(&cert_without_spiffe()).unwrap_err();
         assert!(matches!(err, Error::MissingSpiffeId));
+    }
+
+    #[test]
+    fn peer_spiffe_id_reads_only_the_leaf() {
+        let chain = [cert_with_spiffe(), cert_without_spiffe()];
+        assert_eq!(
+            peer_spiffe_id(&chain).unwrap().to_string(),
+            "spiffe://example.org/service"
+        );
+        assert!(matches!(
+            peer_spiffe_id(&[cert_without_spiffe(), cert_with_spiffe()]),
+            Err(Error::MissingSpiffeId)
+        ));
+    }
+
+    #[test]
+    fn peer_spiffe_id_rejects_leaf_with_multiple_uri_sans() {
+        let leaf = CertificateDer::from(
+            include_bytes!("../tests/fixtures/multiple_uri_leaf.der").as_slice(),
+        );
+        assert!(matches!(peer_spiffe_id(&[leaf]), Err(Error::CertParse(_))));
+    }
+
+    #[test]
+    fn peer_spiffe_id_rejects_empty_chain_and_unparsable_leaf() {
+        assert!(matches!(peer_spiffe_id(&[]), Err(Error::MissingSpiffeId)));
+        let garbage = CertificateDer::from(vec![0x30, 0x03, 0x01, 0x01, 0x00]);
+        assert!(matches!(
+            peer_spiffe_id(&[garbage]),
+            Err(Error::CertParse(_))
+        ));
     }
 
     #[test]

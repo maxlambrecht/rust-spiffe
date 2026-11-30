@@ -74,6 +74,14 @@ let client_cfg = tls_client(client_source)
 let server_cfg = tls_server(server_source).build()?;
 ```
 
+## Peer identity
+
+`peer_spiffe_id(peer_certs)` returns the SPIFFE ID of the leaf (first)
+certificate of a peer chain, for example from
+`rustls::CommonState::peer_certificates`. It verifies nothing. Call it only on
+a connection accepted by a `spiffe-rustls` verifier; otherwise the result is
+an unauthenticated claim.
+
 ## Material updates and terminal policy
 
 Both certificate resolvers and both verifiers acquire one coherent source
