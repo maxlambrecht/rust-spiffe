@@ -505,6 +505,67 @@ mod probes {
     }
 
     #[tokio::test]
+    async fn default_terminal_policy_fails_new_handshakes_after_source_shutdown() {
+        use spiffe_rustls::{authorizer, mtls_client, mtls_server, Error};
+
+        ensure_provider();
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        let (client, mut client_status) = mtls_client(source.clone(), authorizer::any())
+            .build_with_status()
+            .unwrap();
+        let (server, mut server_status) = mtls_server(source.clone(), authorizer::any())
+            .build_with_status()
+            .unwrap();
+        let (client, server) = (Arc::new(client), Arc::new(server));
+        both_accept(&client, &server, A, KA);
+
+        source.shutdown().await;
+        for status in [&mut client_status, &mut server_status] {
+            while status.current().refreshing {
+                status.changed().await.unwrap();
+            }
+            let current = status.current();
+            assert!(!current.available);
+            assert!(matches!(
+                current.error.as_deref(),
+                Some(Error::SourceClosed)
+            ));
+        }
+        both_reject(&client, &server, A, KA);
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn explicit_retain_final_keeps_serving_after_source_shutdown() {
+        use spiffe_rustls::{authorizer, mtls_client, mtls_server, TerminalSourcePolicy};
+
+        ensure_provider();
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        let (client, mut client_status) = mtls_client(source.clone(), authorizer::any())
+            .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
+            .build_with_status()
+            .unwrap();
+        let (server, mut server_status) = mtls_server(source.clone(), authorizer::any())
+            .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
+            .build_with_status()
+            .unwrap();
+        let (client, server) = (Arc::new(client), Arc::new(server));
+        both_accept(&client, &server, A, KA);
+
+        source.shutdown().await;
+        for status in [&mut client_status, &mut server_status] {
+            while status.current().refreshing {
+                status.changed().await.unwrap();
+            }
+            assert!(status.current().available);
+        }
+        both_accept(&client, &server, A, KA);
+        server_task.abort();
+    }
+
+    #[tokio::test]
     #[expect(deprecated, reason = "the deprecated names must keep forwarding")]
     async fn deprecated_setter_names_forward_on_every_builder() {
         use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_client, tls_server};
@@ -566,13 +627,13 @@ mod probes {
             source(response(A, KA, CA, "", false), false).await;
         let client = Arc::new(
             mtls_client(source.clone(), authorizer::any())
-                .trust_domain_policy(TrustDomainPolicy::OwnTrustDomain)
+                .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
                 .build()
                 .unwrap(),
         );
         let server = Arc::new(
             mtls_server(source.clone(), authorizer::any())
-                .trust_domain_policy(TrustDomainPolicy::OwnTrustDomain)
+                .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
                 .terminal_source_policy(TerminalSourcePolicy::FailClosed)
                 .build()
                 .unwrap(),
@@ -582,6 +643,116 @@ mod probes {
         // With no usable SVID there is no material, so the policy fails closed.
         source.shutdown().await;
         handshake(client, server).expect_err("closed source must fail closed");
+        server_task.abort();
+    }
+
+    /// Peer SPIFFE ID, presented chain DER and role seen by an authorizer.
+    type SeenPeer = (spiffe::SpiffeId, Vec<Vec<u8>>, spiffe_rustls::PeerRole);
+
+    /// Records every context it sees and rejects the peer with a fixed reason.
+    #[derive(Clone, Default)]
+    struct RecordingAuthorizer(Arc<Mutex<Vec<SeenPeer>>>);
+
+    impl spiffe_rustls::Authorizer for RecordingAuthorizer {
+        #[expect(clippy::unwrap_in_result, reason = "test lock is never poisoned")]
+        fn authorize(
+            &self,
+            peer: &spiffe_rustls::PeerContext<'_>,
+        ) -> Result<(), spiffe_rustls::AuthorizationError> {
+            self.0.lock().unwrap().push((
+                peer.spiffe_id().clone(),
+                peer.cert_chain()
+                    .iter()
+                    .map(|cert| cert.as_ref().to_vec())
+                    .collect(),
+                peer.role(),
+            ));
+            Err(spiffe_rustls::AuthorizationError::new(
+                "recording authorizer rejects every peer",
+            ))
+        }
+    }
+
+    fn assert_rejected_by_recording_authorizer(
+        error: &rustls::Error,
+        recorder: &RecordingAuthorizer,
+        role: spiffe_rustls::PeerRole,
+    ) {
+        let peer_id = spiffe::X509Svid::parse_from_der(A, KA)
+            .unwrap()
+            .spiffe_id()
+            .clone();
+        assert!(
+            error
+                .to_string()
+                .contains("recording authorizer rejects every peer"),
+            "handshake error must carry the authorizer's reason: {error}"
+        );
+        let rustls::Error::Other(other) = error else {
+            panic!("expected a SPIFFE authorization error, got {error:?}");
+        };
+        match other.0.downcast_ref::<spiffe_rustls::Error>() {
+            Some(spiffe_rustls::Error::UnauthorizedSpiffeId {
+                spiffe_id, error, ..
+            }) => {
+                assert_eq!(spiffe_id, &peer_id);
+                assert_eq!(error.reason(), "recording authorizer rejects every peer");
+            }
+            other => panic!("expected UnauthorizedSpiffeId, got {other:?}"),
+        }
+        let seen = recorder.0.lock().unwrap();
+        assert_eq!(
+            *seen,
+            [(peer_id, vec![A.to_vec(), CA.to_vec()], role)],
+            "the authorizer must see the peer ID, the presented chain leaf first, and the role"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_authorizer_receives_server_context_and_its_reason_fails_the_handshake() {
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        ensure_provider();
+        let recorder = RecordingAuthorizer::default();
+        let client = spiffe_rustls::mtls_client(source.clone(), recorder.clone())
+            .build()
+            .unwrap();
+        let peer = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_client_cert_verifier(
+                    rustls::server::WebPkiClientVerifier::builder(Arc::new(roots()))
+                        .build()
+                        .unwrap(),
+                )
+                .with_single_cert(vec![cert(A), cert(CA)], key(KA))
+                .unwrap(),
+        );
+
+        let error = handshake(Arc::new(client), peer).unwrap_err();
+        assert_rejected_by_recording_authorizer(&error, &recorder, spiffe_rustls::PeerRole::Server);
+        source.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn server_authorizer_receives_client_context_and_its_reason_fails_the_handshake() {
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        ensure_provider();
+        let recorder = RecordingAuthorizer::default();
+        let server = spiffe_rustls::mtls_server(source.clone(), recorder.clone())
+            .build()
+            .unwrap();
+        let peer = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots())
+                .with_client_auth_cert(vec![cert(A), cert(CA)], key(KA))
+                .unwrap(),
+        );
+
+        let error = handshake(peer, Arc::new(server)).unwrap_err();
+        assert_rejected_by_recording_authorizer(&error, &recorder, spiffe_rustls::PeerRole::Client);
+        source.shutdown().await;
         server_task.abort();
     }
 
@@ -601,7 +772,7 @@ mod probes {
         .build()
         .unwrap();
         let denied_by_domain = tls_client(source.clone(), authorizer::any())
-            .trust_domain_policy(TrustDomainPolicy::LocalOnly(
+            .trust_domain_policy(TrustDomainPolicy::local_only(
                 "other.example".try_into().unwrap(),
             ))
             .build()
@@ -614,12 +785,12 @@ mod probes {
         };
         assert!(matches!(
             error.0.downcast_ref::<Error>(),
-            Some(Error::UnauthorizedSpiffeId(_))
+            Some(Error::UnauthorizedSpiffeId { .. })
         ));
         // An excluded trust domain leaves no signature schemes to advertise, so the
         // handshake fails before certificate verification, exactly as in mTLS.
         let mutual_denied_by_domain = mtls_client(source.clone(), authorizer::any())
-            .trust_domain_policy(TrustDomainPolicy::LocalOnly(
+            .trust_domain_policy(TrustDomainPolicy::local_only(
                 "other.example".try_into().unwrap(),
             ))
             .build()
@@ -861,6 +1032,68 @@ mod probes {
         assert_eq!(updates.changed().await.unwrap(), 1);
         configs.applied(1).await;
         configs.reject(A, KA);
+        configs.accept(B, KB);
+        source.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn tls_status_reports_rejections_until_the_next_accepted_update() {
+        ensure_provider();
+        // A bundle-count limit rejects an update without breaking the stream, so
+        // the mock server delivers each rejected response exactly once.
+        let (endpoint, tx, _events, server) =
+            serve::<X509svidRequest, _>(response(A, KA, CA, "", false), false).await;
+        let (metrics_tx, mut metrics) = mpsc::unbounded_channel();
+        let source = spiffe::X509Source::builder()
+            .endpoint(endpoint)
+            .metrics(Arc::new(Metrics(metrics_tx)))
+            .resource_limits(spiffe::x509_source::ResourceLimits::new(
+                None,
+                Some(1),
+                None,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
+        let mut updates = source.updated();
+        for status in [&configs.client_status, &configs.server_status] {
+            let current = status.current();
+            assert_eq!(current.last_rejection, None);
+            assert_eq!(current.consecutive_rejections, 0);
+        }
+
+        let expected = spiffe::x509_source::X509UpdateRejection::ResourceLimitExceeded {
+            kind: spiffe::x509_source::LimitKind::MaxBundles,
+        };
+        for (count, over_limit) in [
+            (1, response(B, KB, CB, "", true)),
+            (2, response(A, KA, CA, "", true)),
+        ] {
+            let _previous = tx.send_replace(Ok(over_limit));
+            metric(&mut metrics, "rejected").await;
+            for status in [&configs.client_status, &configs.server_status] {
+                let current = status.current();
+                assert_eq!(current.last_rejection, Some(expected));
+                assert_eq!(current.consecutive_rejections, count);
+                // Reported, not enforced: the accepted revision stays usable.
+                assert_eq!(current.source_revision, 0);
+                assert!(current.available);
+                assert!(current.error.is_none());
+            }
+            configs.accept(A, KA);
+        }
+
+        let _previous = tx.send_replace(Ok(response(B, KB, CB, "", false)));
+        assert_eq!(updates.changed().await.unwrap(), 1);
+        configs.applied(1).await;
+        for status in [&configs.client_status, &configs.server_status] {
+            let current = status.current();
+            assert_eq!(current.last_rejection, None);
+            assert_eq!(current.consecutive_rejections, 0);
+            assert!(current.available);
+        }
         configs.accept(B, KB);
         source.shutdown().await;
         server.abort();

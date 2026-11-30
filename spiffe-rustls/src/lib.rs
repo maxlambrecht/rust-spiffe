@@ -17,13 +17,13 @@
 //! cryptographic verification succeeds.
 //!
 //! Every peer-authenticating builder requires an explicit [`Authorizer`]; there is no
-//! implicit default. Use [`authorizer::exact`] or [`authorizer::trust_domains`] to
-//! match the peer identities your application expects, or [`authorizer::any`] to
-//! accept any authenticated SPIFFE ID on purpose.
+//! implicit default. Use [`authorizer::exact`], [`authorizer::id_prefix`] or
+//! [`authorizer::trust_domains`] to match the peer identities your application
+//! expects, or [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
 //!
-//! By default, builders use [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
+//! By default, builders use [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
 //! trust domain present in the source bundle set. For non-federated deployments, use
-//! [`TrustDomainPolicy::LocalOnly`].
+//! [`TrustDomainPolicy::local_only`].
 //!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
@@ -31,10 +31,12 @@
 //! Accepted source revisions immediately gate both resolvers and verifiers. New material
 //! acquisitions fail while conversion is pending or blocked; old verifier caches cannot
 //! authorize a superseded revision. Temporary transport failures retain accepted material.
-//! [`TerminalSourcePolicy::RetainFinal`] is the default after terminal closure;
-//! [`TerminalSourcePolicy::FailClosed`] denies new acquisitions when refresh ends.
+//! After terminal closure, the default [`TerminalSourcePolicy::FailClosed`] denies new
+//! acquisitions; [`TerminalSourcePolicy::RetainFinal`] is an opt-in that keeps the final
+//! permitted material.
 //! Withdrawal always blocks under either policy. Builders' `build_with_status` methods
-//! expose revision, availability, conversion errors, and refresh lifecycle status.
+//! expose revision, availability, conversion errors, refresh lifecycle status, and the
+//! source's diagnostics for rejected Workload API responses.
 //! Existing connections and previously acquired credentials are not revoked.
 //!
 //! ## Feature flags
@@ -77,9 +79,9 @@ mod server;
 mod verifier;
 
 // Public re-exports
-pub use authorizer::Authorizer;
+pub use authorizer::{Authorizer, PeerContext, PeerRole};
 pub use client::ClientConfigBuilder;
-pub use error::{AuthorizerConfigError, Error, Result};
+pub use error::{AuthorizationError, AuthorizerConfigError, Error, Result};
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
@@ -130,9 +132,9 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// The `authorizer` decides which server SPIFFE IDs are accepted and is required.
 /// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
 ///
-/// The trust-domain policy defaults to [`TrustDomainPolicy::AnyInBundleSet`], which
+/// The trust-domain policy defaults to [`TrustDomainPolicy::any_in_bundle_set`], which
 /// accepts any trust domain present in the source bundle set. Non-federated
-/// deployments should usually configure [`TrustDomainPolicy::LocalOnly`].
+/// deployments should usually configure [`TrustDomainPolicy::local_only`].
 ///
 /// # Examples
 ///
@@ -159,7 +161,9 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// The builder takes ownership of an [`spiffe::X509Source`] handle. Clones share one
 /// supervisor, so a retained clone is the handle for stopping background updates with
 /// [`spiffe::X509Source::shutdown_configured`]. Established TLS sessions are not
-/// affected; new handshakes then follow the configured [`TerminalSourcePolicy`].
+/// affected. New handshakes then fail under the default
+/// [`TerminalSourcePolicy::FailClosed`]; configure
+/// [`TerminalSourcePolicy::RetainFinal`] to keep using the final material.
 ///
 /// Omitting the authorizer does not compile:
 ///
@@ -180,9 +184,9 @@ pub fn mtls_client<A: Authorizer>(
 /// The `authorizer` decides which client SPIFFE IDs are accepted and is required.
 /// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
 ///
-/// The trust-domain policy defaults to [`TrustDomainPolicy::AnyInBundleSet`], which
+/// The trust-domain policy defaults to [`TrustDomainPolicy::any_in_bundle_set`], which
 /// accepts any trust domain present in the source bundle set. Non-federated
-/// deployments should usually configure [`TrustDomainPolicy::LocalOnly`].
+/// deployments should usually configure [`TrustDomainPolicy::local_only`].
 ///
 /// # Examples
 ///
@@ -209,7 +213,9 @@ pub fn mtls_client<A: Authorizer>(
 /// The builder takes ownership of an [`spiffe::X509Source`] handle. Clones share one
 /// supervisor, so a retained clone is the handle for stopping background updates with
 /// [`spiffe::X509Source::shutdown_configured`]. Established TLS sessions are not
-/// affected; new handshakes then follow the configured [`TerminalSourcePolicy`].
+/// affected. New handshakes then fail under the default
+/// [`TerminalSourcePolicy::FailClosed`]; configure
+/// [`TerminalSourcePolicy::RetainFinal`] to keep using the final material.
 ///
 /// Omitting the authorizer does not compile:
 ///

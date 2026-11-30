@@ -49,13 +49,15 @@ source.shutdown_configured().await?;
 ```
 
 Source clones share one supervisor, so the retained clone is the shutdown handle.
-Shutting it down stops background updates; established TLS sessions are not affected,
-and new handshakes follow the configured `TerminalSourcePolicy`.
+Shutting it down stops background updates. Established TLS sessions are not affected,
+but new handshakes with `client_cfg` fail from then on (the default
+`TerminalSourcePolicy::FailClosed`). See “Material updates and terminal policy” below
+to keep using the final material instead.
 
 The resulting `ClientConfig` can be used directly with `rustls`, or integrated into
 [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio), `tokio-rustls`, `tonic-rustls`, or similar libraries.
 
-For non-federated deployments, also configure `TrustDomainPolicy::LocalOnly(...)`.
+For non-federated deployments, also configure `TrustDomainPolicy::local_only(...)`.
 See “Trust Domain Policy” below for details.
 
 ---
@@ -97,23 +99,32 @@ so old roots and cached verifiers cannot continue authorizing new acquisitions.
 Valid later material restores availability. Ordinary transport outages and
 rejected updates retain the accepted revision.
 
-Terminal closure has an explicit policy on each builder. `RetainFinal` is the
-compatibility default: it retains only the final permitted, successfully converted
-revision, while that identity remains usable. `FailClosed` rejects new acquisitions
-when the source closes or its TLS watcher terminates. Neither policy resurrects
-withdrawn, pending, expired, or failed material.
+Terminal closure has an explicit policy on each builder. `FailClosed` is the
+default: new acquisitions, and so new handshakes, fail once the source is shut down
+or fails permanently, or its TLS watcher terminates. `RetainFinal` is an opt-in that
+retains only the final permitted, successfully converted revision, while that
+identity remains usable; it no longer receives rotations or bundle removals. Neither
+policy resurrects withdrawn, pending, expired, or failed material.
 
 ```rust
 use spiffe_rustls::{authorizer, mtls_client, TerminalSourcePolicy};
 
 let source = spiffe::X509Source::new().await?;
 let (config, mut status) = mtls_client(source, authorizer::any())
-    .terminal_source_policy(TerminalSourcePolicy::FailClosed)
+    // Opt in to serving the final material after the source closes.
+    .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
     .build_with_status()?;
 let observation = status.current();
-// observation: source_revision, applied_revision, available, refreshing, error
+// observation: source_revision, applied_revision, available, refreshing, error,
+// last_rejection, consecutive_rejections
 status.changed().await?; // conversion/termination acknowledgment; changes coalesce
 ```
+
+`last_rejection` and `consecutive_rejections` mirror the source's diagnostics for
+Workload API responses it rejected since the last accepted one. They are reported,
+not enforced: a rejected response leaves the accepted revision in use, and the next
+accepted response clears them. Rejections do not notify `changed()`; read them with
+`current()`.
 
 `current()` enforces availability immediately; `changed()` acknowledges watcher
 publication, so a stalled watcher can delay notifications without allowing old
@@ -161,25 +172,25 @@ using `TrustDomainPolicy`.
 This is a **defense-in-depth** mechanism. The primary trust model comes from the bundle set
 delivered by the Workload API.
 
-By default, `spiffe-rustls` uses `TrustDomainPolicy::AnyInBundleSet`. This accepts any
+By default, `spiffe-rustls` uses `TrustDomainPolicy::any_in_bundle_set()`. This accepts any
 trust domain present in the source bundle set. For non-federated deployments, configure
-`TrustDomainPolicy::LocalOnly(...)` to restrict verification to the local trust domain.
+`TrustDomainPolicy::local_only(...)` to restrict verification to the local trust domain.
 
 ```rust
 use spiffe_rustls::TrustDomainPolicy;
 
 // Default: trust all domains present in the Workload API bundle set
-let policy = TrustDomainPolicy::AnyInBundleSet;
+let policy = TrustDomainPolicy::any_in_bundle_set();
 
 // Restrict verification to a fixed set of trust domains
 let policy = TrustDomainPolicy::allow_list(["broker.example", "stockmarket.example"])?;
 
 // Restrict verification to exactly one trust domain
-let policy = TrustDomainPolicy::LocalOnly("example.org".try_into()?);
+let policy = TrustDomainPolicy::local_only("example.org".try_into()?);
 
 // Restrict verification to the trust domain of the workload's own SVID,
 // read from the source; fails closed when the source has no usable SVID
-let policy = TrustDomainPolicy::OwnTrustDomain;
+let policy = TrustDomainPolicy::own_trust_domain();
 ```
 
 > **Note:** Trust domain policy affects *verification only*.
@@ -221,6 +232,10 @@ let auth = authorizer::trust_domains([
     "broker.example",
     "stockmarket.example",
 ])?;
+
+// 4) Allow a SPIFFE ID and every SPIFFE ID under its path, in the same
+//    trust domain: accepts /payments and /payments/eu, not /payments-admin
+let auth = authorizer::id_prefix("spiffe://example.org/payments")?;
 ```
 
 ### Custom authorization logic
@@ -234,7 +249,34 @@ let auth = |peer: &SpiffeId| {
 };
 ```
 
-Closures automatically implement `Authorizer` and require no allocation.
+Closures of type `Fn(&SpiffeId) -> bool` implement `Authorizer`. Returning
+`false` rejects the peer with a generic reason.
+
+For a specific rejection reason, or for access to the peer certificate chain
+and TLS role, implement `Authorizer` directly. It receives a `PeerContext`
+with the peer SPIFFE ID, the certificate chain as presented (leaf first,
+already validated against the bundle of the peer's trust domain), and whether
+the peer is the TLS server or client:
+
+```rust
+use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext, PeerRole};
+
+struct ApiServersOnly;
+
+impl Authorizer for ApiServersOnly {
+    fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
+        if peer.role() == PeerRole::Server && peer.spiffe_id().path().starts_with("/api/") {
+            Ok(())
+        } else {
+            Err(AuthorizationError::new("only API servers are accepted"))
+        }
+    }
+}
+```
+
+A rejection fails the handshake with `Error::UnauthorizedSpiffeId`, which carries
+the peer SPIFFE ID and the `AuthorizationError`; its message includes the reason.
+Reasons appear in errors and logs, so they must not contain secrets.
 
 ---
 
@@ -259,7 +301,7 @@ let client_cfg = mtls_client(
     authorizer::exact(["spiffe://example.org/myservice"])?,
 )
     .trust_domain_policy(
-        TrustDomainPolicy::LocalOnly("example.org".try_into()?)
+        TrustDomainPolicy::local_only("example.org".try_into()?)
     )
     .alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
     .build()?;
@@ -285,7 +327,7 @@ let source = spiffe::X509Source::new().await?;
 
 let server_cfg = mtls_server(source, authorizer::trust_domains(["example.org"])?)
     .trust_domain_policy(
-        TrustDomainPolicy::LocalOnly("example.org".try_into()?)
+        TrustDomainPolicy::local_only("example.org".try_into()?)
     )
     .alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
     .build()?;
@@ -448,7 +490,8 @@ Performance characteristics:
 
 - **Zero-copy certificate access** — SVIDs and bundles accessed via `Arc` references
 - **Atomic updates** — New handshakes automatically use rotated material without locks
-- **Zero-allocation authorization** — `Authorizer` trait allows zero-allocation checks
+- **Low-overhead authorization** — built-in authorizers and closures allocate nothing on
+  acceptance; the peer chain is borrowed, not copied
 - **Minimal overhead** — Authorization runs after TLS verification (no impact on handshake)
 - **Cached verifier reuse** — Verifiers are cached per trust domain and bundle generation,
   avoiding repeated construction under concurrent handshakes.

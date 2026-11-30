@@ -43,7 +43,7 @@ fn assert_rejection(err: &rustls::Error, expected: Rejection) {
         (Rejection::Domain, Error::TrustDomainNotAllowed(domain)) => {
             assert_eq!(domain.to_string(), "other.org");
         }
-        (Rejection::Unauthorized, Error::UnauthorizedSpiffeId(id)) => {
+        (Rejection::Unauthorized, Error::UnauthorizedSpiffeId { spiffe_id: id, .. }) => {
             assert_eq!(id.to_string(), "spiffe://example.org/unauthorized");
         }
         _ => panic!("expected {expected:?}, got {error:?}"),
@@ -110,7 +110,7 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
                     Role::Server => &calls,
                     Role::Client => &other_calls,
                 }),
-                TrustDomainPolicy::LocalOnly("example.org".try_into().unwrap()),
+                TrustDomainPolicy::local_only("example.org".try_into().unwrap()),
             ));
             let client_verifier = Arc::new(SpiffeClientCertVerifier::new(
                 trusted,
@@ -118,7 +118,7 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
                     Role::Client => &calls,
                     Role::Server => &other_calls,
                 }),
-                TrustDomainPolicy::LocalOnly("example.org".try_into().unwrap()),
+                TrustDomainPolicy::local_only("example.org".try_into().unwrap()),
             ));
             assert!(client_verifier.offer_client_auth());
             assert!(client_verifier.client_auth_mandatory());

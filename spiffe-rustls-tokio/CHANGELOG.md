@@ -33,13 +33,29 @@
   }
   ```
 
-### Changed
+- `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`, so they accept any async transport, not only `TcpStream`. Calls that pass a `tokio::net::TcpStream` compile unchanged. Code that relied on the old `TcpStream` parameter type to infer a conversion, or that names the methods as values with an explicit function type, must now state the stream type. `connect_addr` still connects over TCP.
 
-- `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`. This generalizes the previous `TcpStream`-only signatures; existing `TcpStream` callers compile unchanged. `connect_addr` still connects over TCP.
+  Before:
+
+  ```rust
+  let std_stream: std::net::TcpStream = /* ... */;
+  std_stream.set_nonblocking(true)?;
+  let (tls, peer) = acceptor.accept(std_stream.try_into()?).await?;
+  ```
+
+  After:
+
+  ```rust
+  let std_stream: std::net::TcpStream = /* ... */;
+  std_stream.set_nonblocking(true)?;
+  let stream = tokio::net::TcpStream::from_std(std_stream)?;
+  let (tls, peer) = acceptor.accept(stream).await?;
+  ```
 
 ### Docs
 
 - README examples keep a clone of the `X509Source` passed to `mtls_client` and shut it down; established TLS sessions are not affected.
+- The README notes that new handshakes fail after that shutdown, because `spiffe-rustls` now defaults to `TerminalSourcePolicy::FailClosed`.
 
 ## [0.7.0] - 2026-10-28
 

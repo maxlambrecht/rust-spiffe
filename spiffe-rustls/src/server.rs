@@ -32,15 +32,17 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
 /// manual configuration is required. You can optionally restrict which trust
 /// domains are accepted using [`Self::trust_domain_policy`].
 ///
-/// The default policy is [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
+/// The default policy is [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
 /// trust domain present in the source bundle set. For non-federated deployments,
-/// prefer [`TrustDomainPolicy::LocalOnly`] to restrict verification to the local
+/// prefer [`TrustDomainPolicy::local_only`] to restrict verification to the local
 /// trust domain.
 ///
 /// ## Authorization
 ///
 /// Client authorization is performed by invoking the provided [`Authorizer`] with
-/// the client's SPIFFE ID extracted from the certificate's URI SAN.
+/// a [`crate::PeerContext`] holding the client's SPIFFE ID (from the certificate's
+/// URI SAN) and its validated certificate chain. A rejection fails the handshake
+/// with [`crate::Error::UnauthorizedSpiffeId`], which carries the reason.
 ///
 /// The authorizer is required and has no default. [`crate::authorizer::any`]
 /// accepts any authenticated SPIFFE ID from any trust domain accepted by the
@@ -50,11 +52,11 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
 ///
 /// **Security:** authentication validates the client certificate against the
 /// trust bundle for the peer's SPIFFE ID trust domain. With
-/// [`crate::authorizer::any`] and the default [`TrustDomainPolicy::AnyInBundleSet`],
+/// [`crate::authorizer::any`] and the default [`TrustDomainPolicy::any_in_bundle_set`],
 /// any client whose certificate validates is allowed. Production deployments
 /// should normally pass a specific [`Authorizer`] and an appropriate
 /// [`TrustDomainPolicy`] (via [`Self::trust_domain_policy`]);
-/// [`TrustDomainPolicy::LocalOnly`] is suitable when federation is not required.
+/// [`TrustDomainPolicy::local_only`] is suitable when federation is not required.
 ///
 /// </div>
 ///
@@ -73,7 +75,7 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
 /// let local_trust_domain: TrustDomain = "example.org".try_into()?;
 ///
 /// let server_config = mtls_server(source, authorizer::trust_domains(allowed_trust_domains)?)
-///     .trust_domain_policy(TrustDomainPolicy::LocalOnly(local_trust_domain))
+///     .trust_domain_policy(TrustDomainPolicy::local_only(local_trust_domain))
 ///     .build()?;
 /// # Ok(())
 /// # }
@@ -105,12 +107,12 @@ impl ServerConfigBuilder {
     /// SPIFFE ID on purpose.
     ///
     /// Defaults:
-    /// - Trust domain policy: [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
+    /// - Trust domain policy: [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
     ///   trust domain present in the source bundle set
     /// - ALPN protocols: empty (no ALPN)
     ///
     /// Production deployments should normally set an appropriate trust domain
-    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::LocalOnly`]
+    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::local_only`]
     /// is suitable when federation is not required.
     ///
     /// # Examples
@@ -150,9 +152,9 @@ impl ServerConfigBuilder {
 
     /// Sets the trust domain policy.
     ///
-    /// Defaults to [`TrustDomainPolicy::AnyInBundleSet`], which accepts any trust
+    /// Defaults to [`TrustDomainPolicy::any_in_bundle_set`], which accepts any trust
     /// domain present in the source bundle set. For non-federated deployments,
-    /// prefer [`TrustDomainPolicy::LocalOnly`] to restrict verification to the local
+    /// prefer [`TrustDomainPolicy::local_only`] to restrict verification to the local
     /// trust domain.
     #[must_use]
     pub fn trust_domain_policy(mut self, policy: TrustDomainPolicy) -> Self {
@@ -270,7 +272,11 @@ impl ServerConfigBuilder {
         self.build_with_status().map(|(config, _)| config)
     }
 
-    /// Sets behavior after terminal source/watcher closure. Defaults to `RetainFinal`.
+    /// Sets behavior after terminal source/watcher closure.
+    ///
+    /// Defaults to [`crate::TerminalSourcePolicy::FailClosed`]: after the source is
+    /// shut down or fails permanently, new handshakes fail. Pass
+    /// [`crate::TerminalSourcePolicy::RetainFinal`] to keep using the final material.
     /// Neither policy permits withdrawal, failed conversion, or superseded trust.
     #[must_use]
     pub const fn terminal_source_policy(mut self, policy: crate::TerminalSourcePolicy) -> Self {
@@ -366,7 +372,9 @@ impl TlsServerConfigBuilder {
 
     /// Sets behavior after terminal source or watcher closure.
     ///
-    /// Defaults to [`crate::TerminalSourcePolicy::RetainFinal`].
+    /// Defaults to [`crate::TerminalSourcePolicy::FailClosed`]: after the source is
+    /// shut down or fails permanently, new handshakes fail. Pass
+    /// [`crate::TerminalSourcePolicy::RetainFinal`] to keep serving the final SVID.
     #[must_use]
     pub const fn terminal_source_policy(mut self, policy: crate::TerminalSourcePolicy) -> Self {
         self.terminal_source_policy = policy;

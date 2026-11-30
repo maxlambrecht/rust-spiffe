@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
         // "broker.example",
     ];
 
-    // Example 2: Trust Domain Policy - LocalOnly
+    // Example 2: Trust Domain Policy - local_only
     // Only trust certificates from a single trust domain, even if the Workload API
     // provides bundles for multiple trust domains (federation scenario).
     // This is the most restrictive policy and ensures we only accept connections
@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
         source.clone(),
         authorizer::trust_domains(allowed_trust_domains)?,
     )
-    .trust_domain_policy(TrustDomainPolicy::LocalOnly(local_trust_domain))
+    .trust_domain_policy(TrustDomainPolicy::local_only(local_trust_domain))
     .build()?;
 
     // Use spiffe-rustls-tokio::TlsAcceptor which automatically extracts peer identity
@@ -53,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("mTLS server listening on tcp://{addr}");
     eprintln!("Server configured to:");
     eprintln!("  - Accept clients from trust domains: example.org");
-    eprintln!("  - Trust domain policy: LocalOnly (example.org)");
+    eprintln!("  - Trust domain policy: local_only (example.org)");
 
     loop {
         tokio::select! {

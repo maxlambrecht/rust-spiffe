@@ -105,7 +105,7 @@ fn assert_unauthorized(error: &rustls::Error, expected: &SpiffeId) {
     assert!(
         matches!(error, rustls::Error::Other(inner)
             if matches!(inner.0.downcast_ref::<spiffe_rustls::Error>(),
-                Some(spiffe_rustls::Error::UnauthorizedSpiffeId(id)) if id == expected)),
+                Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id: id, .. }) if id == expected)),
         "expected rejection of {expected:?}, got {error:?}",
     );
 }

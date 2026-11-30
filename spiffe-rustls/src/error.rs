@@ -1,4 +1,5 @@
 use spiffe::SpiffeId;
+use std::borrow::Cow;
 
 /// Result type used by this crate.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -51,9 +52,17 @@ pub enum Error {
     #[error("peer leaf certificate is not a valid X509-SVID leaf: {0}")]
     InvalidLeaf(String),
 
-    /// The peer SPIFFE ID was rejected by the authorization hook.
-    #[error("peer SPIFFE ID is not authorized: {0}")]
-    UnauthorizedSpiffeId(SpiffeId),
+    /// The authorizer rejected the authenticated peer.
+    ///
+    /// The display includes the peer SPIFFE ID and the authorizer's reason.
+    #[error("peer SPIFFE ID {spiffe_id} is not authorized: {error}")]
+    #[non_exhaustive]
+    UnauthorizedSpiffeId {
+        /// The authenticated peer SPIFFE ID.
+        spiffe_id: SpiffeId,
+        /// Why the authorizer rejected the peer.
+        error: AuthorizationError,
+    },
 
     /// Failed to build a rustls verifier.
     #[error("rustls verifier builder error: {0}")]
@@ -116,4 +125,30 @@ pub enum AuthorizerConfigError {
     /// A trust domain in the configuration is invalid.
     #[error("invalid trust domain: {0}")]
     InvalidTrustDomain(String),
+}
+
+/// Why an [`Authorizer`](crate::Authorizer) rejected a peer.
+///
+/// The reason is a human-readable explanation. It is reported in
+/// [`Error::UnauthorizedSpiffeId`], in the rustls handshake error and in logs,
+/// so it must not contain secrets or key material.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{reason}")]
+#[non_exhaustive]
+pub struct AuthorizationError {
+    reason: Cow<'static, str>,
+}
+
+impl AuthorizationError {
+    /// Creates an error with the given reason.
+    pub fn new(reason: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+
+    /// The reason the peer was rejected.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
 }

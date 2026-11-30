@@ -4,6 +4,7 @@ use crate::material::{
     roots_from_certs, MaterialSnapshot,
 };
 use crate::prelude::{error, info, warn};
+use spiffe::x509_source::X509UpdateRejection;
 use spiffe::X509Source;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +14,23 @@ use tokio_util::sync::CancellationToken;
 
 /// Policy for new TLS acquisitions after source closure or watcher termination.
 /// Authoritative withdrawal and pending/failed revisions always block under either policy.
+///
+/// The default is [`Self::FailClosed`]: once the source is shut down or fails
+/// permanently, new handshakes fail. Established connections are not affected.
+///
+/// New policies may be added, so matches need a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum TerminalSourcePolicy {
-    /// Retain only the final permitted, successfully converted source revision.
-    #[default]
+    /// Opt-in: keep serving the final permitted, successfully converted source
+    /// revision after refresh ends, while that identity remains usable.
+    ///
+    /// The retained SVID and bundles no longer receive rotations or bundle
+    /// removals, so new handshakes may use trust that the Workload API has since
+    /// changed, until the SVID expires.
     RetainFinal,
-    /// Deny new acquisitions when refresh permanently ends.
+    /// Deny new acquisitions when refresh permanently ends. This is the default.
+    #[default]
     FailClosed,
 }
 
@@ -48,7 +60,11 @@ impl std::fmt::Debug for TlsStatus {
 }
 
 /// One observation of current TLS availability and conversion progress.
+///
+/// Obtain it from [`TlsStatus::current`]. Fields may be added, so it cannot be
+/// built or destructured exhaustively outside this crate.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TlsStatusSnapshot {
     /// Revision acquired from the authoritative source.
     pub source_revision: u64,
@@ -61,6 +77,16 @@ pub struct TlsStatusSnapshot {
     pub available: bool,
     /// Current withdrawal, pending-revision, conversion, expiry, or terminal failure.
     pub error: Option<Arc<Error>>,
+    /// Reason the source rejected its latest Workload API response since the last
+    /// accepted one, if any. Mirrors [`spiffe::x509_source::X509SourceState::last_rejection`].
+    ///
+    /// Diagnostic only: a rejected response leaves the accepted revision in use, so
+    /// it does not change [`Self::available`].
+    pub last_rejection: Option<X509UpdateRejection>,
+    /// Number of responses the source rejected since the last accepted one. Mirrors
+    /// [`spiffe::x509_source::X509SourceState::consecutive_rejections`]; an accepted response
+    /// resets it to zero. Diagnostic only, like [`Self::last_rejection`].
+    pub consecutive_rejections: u64,
 }
 
 impl TlsStatus {
@@ -70,6 +96,8 @@ impl TlsStatus {
         let source = self.source.observe();
         let refreshing = self.live.load(Ordering::Acquire) && !source.closed;
         let source_revision = source.revision;
+        let last_rejection = source.last_rejection;
+        let consecutive_rejections = source.consecutive_rejections;
         let error = self
             .acquire_from(&applied, source, refreshing)
             .err()
@@ -80,6 +108,8 @@ impl TlsStatus {
             refreshing,
             available: error.is_none(),
             error,
+            last_rejection,
+            consecutive_rejections,
         }
     }
 
@@ -237,6 +267,8 @@ impl MaterialWatcher {
 struct SourceObservation {
     revision: u64,
     closed: bool,
+    last_rejection: Option<X509UpdateRejection>,
+    consecutive_rejections: u64,
     material: Result<(Arc<spiffe::X509Svid>, Arc<spiffe::X509BundleSet>)>,
 }
 
@@ -249,6 +281,8 @@ impl X509MaterialSource for X509Source {
         SourceObservation {
             revision: state.revision(),
             closed: state.is_closed(),
+            last_rejection: state.last_rejection(),
+            consecutive_rejections: state.consecutive_rejections(),
             material: state.svid().map_err(Error::from).and_then(|svid| {
                 state
                     .context()
@@ -411,6 +445,8 @@ mod tests {
             SourceObservation {
                 revision: material.0,
                 closed: material.3,
+                last_rejection: None,
+                consecutive_rejections: 0,
                 material: material
                     .1
                     .clone()
