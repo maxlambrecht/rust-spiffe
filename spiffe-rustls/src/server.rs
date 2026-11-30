@@ -3,7 +3,6 @@ use crate::error::Result;
 use crate::policy::TrustDomainPolicy;
 use crate::resolve::MaterialWatcher;
 use crate::verifier::SpiffeClientCertVerifier;
-use rustls::server::ResolvesServerCert;
 use rustls::ServerConfig;
 use spiffe::X509Source;
 use std::sync::Arc;
@@ -83,12 +82,9 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
 /// # }
 /// ```
 pub struct ServerConfigBuilder {
-    source: Arc<X509Source>,
+    tls: TlsServerConfigBuilder,
     authorizer: Arc<dyn Authorizer>,
     trust_domain_policy: TrustDomainPolicy,
-    alpn_protocols: Vec<Vec<u8>>,
-    terminal_source_policy: crate::TerminalSourcePolicy,
-    config_customizer: Option<ServerConfigCustomizer>,
 }
 
 impl std::fmt::Debug for ServerConfigBuilder {
@@ -97,9 +93,9 @@ impl std::fmt::Debug for ServerConfigBuilder {
             .field("source", &"<Arc<X509Source>>")
             .field("authorizer", &"<Arc<dyn Authorizer>>")
             .field("trust_domain_policy", &self.trust_domain_policy)
-            .field("alpn_protocols", &self.alpn_protocols)
-            .field("config_customizer", &self.config_customizer.is_some())
-            .field("terminal_source_policy", &self.terminal_source_policy)
+            .field("alpn_protocols", &self.tls.alpn_protocols)
+            .field("config_customizer", &self.tls.config_customizer.is_some())
+            .field("terminal_source_policy", &self.tls.terminal_source_policy)
             .finish()
     }
 }
@@ -124,12 +120,9 @@ impl ServerConfigBuilder {
     /// when federation is not required.
     pub fn new(source: X509Source) -> Self {
         Self {
-            source: Arc::new(source),
+            tls: TlsServerConfigBuilder::new(source),
             authorizer: Arc::new(crate::authorizer::any()),
             trust_domain_policy: TrustDomainPolicy::default(),
-            alpn_protocols: Vec::new(),
-            config_customizer: None,
-            terminal_source_policy: crate::TerminalSourcePolicy::default(),
         }
     }
 
@@ -209,7 +202,7 @@ impl ServerConfigBuilder {
         I: IntoIterator<Item = P>,
         P: AsRef<[u8]>,
     {
-        self.alpn_protocols = protocols.into_iter().map(|p| p.as_ref().to_vec()).collect();
+        self.tls = self.tls.with_alpn_protocols(protocols);
         self
     }
 
@@ -243,7 +236,7 @@ impl ServerConfigBuilder {
     where
         F: FnOnce(&mut ServerConfig) + Send + 'static,
     {
-        self.config_customizer = Some(Box::new(customizer));
+        self.tls = self.tls.with_config_customizer(customizer);
         self
     }
 
@@ -275,7 +268,7 @@ impl ServerConfigBuilder {
     /// Neither policy permits withdrawal, failed conversion, or superseded trust.
     #[must_use]
     pub const fn terminal_source_policy(mut self, policy: crate::TerminalSourcePolicy) -> Self {
-        self.terminal_source_policy = policy;
+        self.tls.terminal_source_policy = policy;
         self
     }
 
@@ -284,25 +277,118 @@ impl ServerConfigBuilder {
     /// # Errors
     /// Returns the same initialization errors as [`Self::build`].
     pub fn build_with_status(self) -> Result<(ServerConfig, crate::TlsStatus)> {
+        self.tls
+            .build_with_client_verification(Some((self.authorizer, self.trust_domain_policy)))
+    }
+}
+
+/// Builds a one-way TLS server configuration backed by a live SPIFFE source.
+///
+/// The server presents the current workload X.509 SVID and does not request
+/// a client certificate. Create this builder with [`crate::tls_server`].
+pub struct TlsServerConfigBuilder {
+    source: Arc<X509Source>,
+    alpn_protocols: Vec<Vec<u8>>,
+    terminal_source_policy: crate::TerminalSourcePolicy,
+    config_customizer: Option<ServerConfigCustomizer>,
+}
+
+impl std::fmt::Debug for TlsServerConfigBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsServerConfigBuilder")
+            .field("alpn_protocols", &self.alpn_protocols)
+            .field("terminal_source_policy", &self.terminal_source_policy)
+            .field("config_customizer", &self.config_customizer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TlsServerConfigBuilder {
+    pub(crate) fn new(source: X509Source) -> Self {
+        Self {
+            source: Arc::new(source),
+            alpn_protocols: Vec::new(),
+            terminal_source_policy: crate::TerminalSourcePolicy::default(),
+            config_customizer: None,
+        }
+    }
+
+    /// Sets the ALPN protocols in preference order. The default is empty.
+    #[must_use]
+    pub fn with_alpn_protocols<I, P>(mut self, protocols: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<[u8]>,
+    {
+        self.alpn_protocols = protocols.into_iter().map(|p| p.as_ref().to_vec()).collect();
+        self
+    }
+
+    /// Applies a customizer after all builder settings have been applied.
+    ///
+    /// Replacing the certificate resolver takes over SPIFFE credential selection
+    /// and rotation from this builder.
+    #[must_use]
+    pub fn with_config_customizer<F>(mut self, customizer: F) -> Self
+    where
+        F: FnOnce(&mut ServerConfig) + Send + 'static,
+    {
+        self.config_customizer = Some(Box::new(customizer));
+        self
+    }
+
+    /// Sets behavior after terminal source or watcher closure.
+    ///
+    /// Defaults to [`crate::TerminalSourcePolicy::RetainFinal`].
+    #[must_use]
+    pub const fn terminal_source_policy(mut self, policy: crate::TerminalSourcePolicy) -> Self {
+        self.terminal_source_policy = policy;
+        self
+    }
+
+    /// Builds the rustls server configuration with session resumption disabled
+    /// by default so new handshakes use the current SVID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source or its current material cannot initialize
+    /// the TLS material watcher, or if no Tokio runtime is available.
+    pub fn build(self) -> Result<ServerConfig> {
+        self.build_with_status().map(|(config, _)| config)
+    }
+
+    /// Builds a configuration and a read-only material/refresh status subscription.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same initialization errors as [`Self::build`].
+    pub fn build_with_status(self) -> Result<(ServerConfig, crate::TlsStatus)> {
+        self.build_with_client_verification(None)
+    }
+
+    fn build_with_client_verification(
+        self,
+        client_verification: Option<(Arc<dyn Authorizer>, TrustDomainPolicy)>,
+    ) -> Result<(ServerConfig, crate::TlsStatus)> {
         crate::crypto::ensure_crypto_provider_installed();
 
         let watcher = MaterialWatcher::spawn(self.source, self.terminal_source_policy)?;
         let status = watcher.status();
 
-        let resolver: Arc<dyn ResolvesServerCert> =
-            Arc::new(resolve_server::SpiffeServerCertResolver {
-                watcher: watcher.clone(),
-            });
-
-        let verifier = Arc::new(SpiffeClientCertVerifier::new(
-            Arc::new(watcher),
-            self.authorizer,
-            self.trust_domain_policy,
-        ));
-
-        let mut cfg = ServerConfig::builder()
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(resolver);
+        let builder = ServerConfig::builder();
+        let builder = if let Some((authorizer, trust_domain_policy)) = client_verification {
+            builder.with_client_cert_verifier(Arc::new(SpiffeClientCertVerifier::new(
+                Arc::new(watcher.clone()),
+                authorizer,
+                trust_domain_policy,
+            )))
+        } else {
+            builder.with_no_client_auth()
+        };
+        let mut cfg =
+            builder.with_cert_resolver(Arc::new(resolve_server::SpiffeServerCertResolver {
+                watcher,
+            }));
 
         cfg.alpn_protocols = self.alpn_protocols;
 

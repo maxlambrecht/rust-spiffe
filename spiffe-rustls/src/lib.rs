@@ -80,8 +80,24 @@ pub use error::{AuthorizerConfigError, Error, Result};
 pub use policy::TrustDomainPolicy;
 pub use policy::TrustDomainPolicy::{AllowList, AnyInBundleSet, LocalOnly};
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
-pub use server::ServerConfigBuilder;
+pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
 pub use spiffe::{SpiffeId, TrustDomain};
+
+/// Builds one-way TLS client configurations from a live SPIFFE source.
+///
+/// Uses the same server verification, authorization, and source policies as
+/// [`mtls_client`], without presenting a client certificate.
+pub fn tls_client(source: spiffe::X509Source) -> ClientConfigBuilder {
+    ClientConfigBuilder::without_client_auth(source)
+}
+
+/// Builds one-way TLS server configurations from a live SPIFFE source.
+///
+/// The server presents its current X.509 SVID. It does not request a client
+/// certificate. Use [`mtls_server`] to authenticate clients by SPIFFE ID.
+pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
+    TlsServerConfigBuilder::new(source)
+}
 
 /// Constructor for the mTLS client builder.
 ///

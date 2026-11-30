@@ -3,7 +3,6 @@ use crate::error::Result;
 use crate::policy::TrustDomainPolicy;
 use crate::resolve::MaterialWatcher;
 use crate::verifier::SpiffeServerCertVerifier;
-use rustls::client::ResolvesClientCert;
 use rustls::ClientConfig;
 use spiffe::X509Source;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
 ///
 /// The resulting client configuration:
 ///
-/// * presents the current SPIFFE X.509 SVID as the client certificate
+/// * presents the current SPIFFE X.509 SVID as the client certificate in mTLS mode
 /// * validates the server certificate chain against trust bundles from the Workload API
 /// * authorizes the server by SPIFFE ID (URI SAN)
 ///
@@ -92,6 +91,7 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
 /// ```
 pub struct ClientConfigBuilder {
     source: Arc<X509Source>,
+    client_auth: bool,
     authorizer: Arc<dyn Authorizer>,
     trust_domain_policy: TrustDomainPolicy,
     alpn_protocols: Vec<Vec<u8>>,
@@ -103,6 +103,7 @@ impl std::fmt::Debug for ClientConfigBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientConfigBuilder")
             .field("source", &"<Arc<X509Source>>")
+            .field("client_auth", &self.client_auth)
             .field("authorizer", &"<Arc<dyn Authorizer>>")
             .field("trust_domain_policy", &self.trust_domain_policy)
             .field("alpn_protocols", &self.alpn_protocols)
@@ -113,7 +114,7 @@ impl std::fmt::Debug for ClientConfigBuilder {
 }
 
 impl ClientConfigBuilder {
-    /// Creates a new builder from an `X509Source`.
+    /// Creates a new mTLS builder from an `X509Source`.
     ///
     /// Defaults:
     /// - Authorization: [`crate::authorizer::any`], which accepts any authenticated
@@ -133,11 +134,19 @@ impl ClientConfigBuilder {
     pub fn new(source: X509Source) -> Self {
         Self {
             source: Arc::new(source),
+            client_auth: true,
             authorizer: Arc::new(crate::authorizer::any()),
             trust_domain_policy: TrustDomainPolicy::default(),
             alpn_protocols: Vec::new(),
             config_customizer: None,
             terminal_source_policy: crate::TerminalSourcePolicy::default(),
+        }
+    }
+
+    pub(crate) fn without_client_auth(source: X509Source) -> Self {
+        Self {
+            client_auth: false,
+            ..Self::new(source)
         }
     }
 
@@ -260,7 +269,7 @@ impl ClientConfigBuilder {
     ///
     /// The returned configuration:
     ///
-    /// * presents the current SPIFFE X.509 SVID as the client certificate
+    /// * presents the current SPIFFE X.509 SVID as the client certificate in mTLS mode
     /// * validates the server certificate chain against trust bundles from the Workload API
     /// * authorizes the server by SPIFFE ID (URI SAN)
     ///
@@ -307,21 +316,22 @@ impl ClientConfigBuilder {
         let watcher = MaterialWatcher::spawn(self.source, self.terminal_source_policy)?;
         let status = watcher.status();
 
-        let resolver: Arc<dyn ResolvesClientCert> =
-            Arc::new(resolve_client::SpiffeClientCertResolver {
-                watcher: watcher.clone(),
-            });
-
         let verifier = Arc::new(SpiffeServerCertVerifier::new(
-            Arc::new(watcher),
+            Arc::new(watcher.clone()),
             self.authorizer,
             self.trust_domain_policy,
         ));
 
-        let mut cfg = ClientConfig::builder()
+        let builder = ClientConfig::builder()
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(resolver);
+            .with_custom_certificate_verifier(verifier);
+        let mut cfg = if self.client_auth {
+            builder.with_client_cert_resolver(Arc::new(resolve_client::SpiffeClientCertResolver {
+                watcher,
+            }))
+        } else {
+            builder.with_no_client_auth()
+        };
 
         cfg.alpn_protocols = self.alpn_protocols;
 

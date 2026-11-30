@@ -5,7 +5,7 @@
 [![Safety](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88+-orange.svg)](https://www.rust-lang.org)
 
-SPIFFE-based mutual TLS integration for rustls.
+SPIFFE-based TLS and mutual TLS integration for rustls.
 
 Builds `rustls::ClientConfig` and `rustls::ServerConfig` from [`spiffe`](https://crates.io/crates/spiffe)'s `X509Source`.
 Handles certificate rotation, trust domain selection, and TLS-level peer authorization based on SPIFFE IDs.
@@ -58,6 +58,22 @@ See “Trust Domain Policy” below for details.
 
 ---
 
+## One-way TLS
+
+Use `tls_client` and `tls_server` when only the server needs to authenticate
+with a SPIFFE identity. The client verifies and authorizes the server as an
+mTLS client would, without presenting a certificate. The server presents its
+live workload SVID without requesting a client certificate.
+
+```rust
+use spiffe_rustls::{authorizer, tls_client, tls_server};
+
+let client_cfg = tls_client(client_source)
+    .authorize(authorizer::exact(["spiffe://example.org/myservice"])?)
+    .build()?;
+let server_cfg = tls_server(server_source).build()?;
+```
+
 ## Material updates and terminal policy
 
 Both certificate resolvers and both verifiers acquire one coherent source
@@ -69,7 +85,7 @@ so old roots and cached verifiers cannot continue authorizing new acquisitions.
 Valid later material restores availability. Ordinary transport outages and
 rejected updates retain the accepted revision.
 
-Terminal closure has an explicit policy on both builders. `RetainFinal` is the
+Terminal closure has an explicit policy on each builder. `RetainFinal` is the
 compatibility default: it retains only the final permitted, successfully converted
 revision, while that identity remains usable. `FailClosed` rejects new acquisitions
 when the source closes or its TLS watcher terminates. Neither policy resurrects
