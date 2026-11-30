@@ -169,6 +169,9 @@ anchor is outside the protection this library can provide.
 - SPIFFE leaf constraints are checked in addition to the cryptographic chain.
   Authorization runs only after chain validation succeeds, and an authorizer
   mismatch fails the handshake.
+- The peer-authenticating builders (`mtls_client`, `mtls_server`, `tls_client`)
+  require an explicit authorizer; none is applied implicitly. `authorizer::any()`
+  remains available for callers that choose to accept every authenticated peer.
 - No bundle from another trust domain is used as a fallback. Missing material,
   malformed identities, lock/cache failures that prevent safe validation, and
   unsupported algorithms fail closed.

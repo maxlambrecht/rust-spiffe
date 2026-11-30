@@ -80,8 +80,7 @@ async fn check_client(version: &'static SupportedProtocolVersion) {
     let (source, _updates, _metrics, workload_api) =
         source(response(A, KA, CA, "", true), false).await;
     let policy = PeerAuthorization::new();
-    let client = mtls_client(source.clone())
-        .authorize(policy.authorizer())
+    let client = mtls_client(source.clone(), policy.authorizer())
         .build()
         .unwrap();
     // The rustls peer retains TLS 1.2 sessions and issues TLS 1.3 tickets backed by its cache.
@@ -95,8 +94,7 @@ async fn check_server(version: &'static SupportedProtocolVersion) {
     let (source, _updates, _metrics, workload_api) =
         source(response(A, KA, CA, "", true), false).await;
     let policy = PeerAuthorization::new();
-    let server = mtls_server(source.clone())
-        .authorize(policy.authorizer())
+    let server = mtls_server(source.clone(), policy.authorizer())
         .build()
         .unwrap();
     // The rustls peer caches TLS 1.2 sessions and TLS 1.3 tickets across connections.

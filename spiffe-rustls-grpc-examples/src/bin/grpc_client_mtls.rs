@@ -1,7 +1,7 @@
 #![expect(missing_docs, reason = "example")]
 
 use spiffe::X509Source;
-use spiffe_rustls::{authorizer, mtls_client, AllowList};
+use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use std::collections::BTreeSet;
 use tonic::transport::Uri;
 use tonic::Request;
@@ -57,10 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // - Authorization: only accept servers with the specified SPIFFE IDs
     // - Trust Domain Policy: only trust certificates from the allowed trust domains
     // - ALPN: HTTP/2 (required for gRPC)
-    let client_cfg = mtls_client(source.clone())
-        .authorize(authorizer::exact(allowed_server_ids)?)
-        .trust_domain_policy(AllowList(allowed_trust_domains))
-        .with_alpn_protocols([b"h2"])
+    let client_cfg = mtls_client(source.clone(), authorizer::exact(allowed_server_ids)?)
+        .trust_domain_policy(TrustDomainPolicy::AllowList(allowed_trust_domains))
+        .alpn_protocols([b"h2"])
         .build()?;
 
     let uri: Uri = "https://example.org:50051".parse()?;

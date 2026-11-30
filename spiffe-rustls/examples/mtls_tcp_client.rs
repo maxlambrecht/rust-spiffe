@@ -2,7 +2,7 @@
 #![allow(unused_crate_dependencies, reason = "used in the library target")]
 
 use spiffe::X509Source;
-use spiffe_rustls::{authorizer, mtls_client, AllowList};
+use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -39,9 +39,8 @@ async fn main() -> anyhow::Result<()> {
     // Build rustls client config with:
     // - Authorization: only accept servers with the specified SPIFFE IDs
     // - Trust Domain Policy: only trust certificates from the allowed trust domains
-    let client_cfg = mtls_client(source.clone())
-        .authorize(authorizer::exact(allowed_server_ids)?)
-        .trust_domain_policy(AllowList(allowed_trust_domains))
+    let client_cfg = mtls_client(source.clone(), authorizer::exact(allowed_server_ids)?)
+        .trust_domain_policy(TrustDomainPolicy::AllowList(allowed_trust_domains))
         .build()?;
     let connector = TlsConnector::from(Arc::new(client_cfg));
 

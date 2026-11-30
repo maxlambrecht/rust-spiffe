@@ -2,14 +2,40 @@
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, such as a failed peer verification or authorization. Previously the rustls error was wrapped in `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`.
+
+  Code that matched `Error::Io` to detect a rejected handshake must match `Error::Rustls` instead.
+
+  Before:
+
+  ```rust
+  match connector.connect(server_name, stream).await {
+      Err(Error::Io(io)) if io.kind() == std::io::ErrorKind::InvalidData => {
+          // peer rejected by the handshake, rustls error inside `io`
+      }
+      _ => {}
+  }
+  ```
+
+  After:
+
+  ```rust
+  match connector.connect(server_name, stream).await {
+      Err(Error::Rustls(error)) => {
+          // peer rejected by the handshake
+      }
+      Err(Error::Io(error)) => {
+          // transport failure
+      }
+      _ => {}
+  }
+  ```
+
 ### Changed
 
 - `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`. This generalizes the previous `TcpStream`-only signatures; existing `TcpStream` callers compile unchanged. `connect_addr` still connects over TCP.
-
-### Fixed
-
-- Return `Error::Rustls` for rustls handshake failures in `accept`, `connect`,
-  and `connect_addr`. Transport failures still return `Error::Io`.
 
 ### Docs
 

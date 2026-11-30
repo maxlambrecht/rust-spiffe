@@ -46,28 +46,26 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
 /// Server authorization is performed by invoking the provided [`Authorizer`] with
 /// the server's SPIFFE ID extracted from the certificate's URI SAN.
 ///
-/// The default authorizer is [`crate::authorizer::any`]. It accepts any authenticated
-/// SPIFFE ID from any trust domain accepted by the configured trust-domain policy.
-/// By default, this means every trust domain in the source bundle set.
+/// The authorizer is required and has no default. [`crate::authorizer::any`]
+/// accepts any authenticated SPIFFE ID from any trust domain accepted by the
+/// configured trust-domain policy; pass it only when that is intended.
 ///
 /// <div class="warning">
 ///
-/// **Security:** with the default configuration, authentication validates the
-/// server certificate against the trust bundle for the peer's SPIFFE ID trust
-/// domain. Authorization uses [`crate::authorizer::any`] together with
-/// [`TrustDomainPolicy::AnyInBundleSet`], so any server whose certificate
-/// validates and whose SPIFFE ID is accepted by that policy is allowed.
-/// Production deployments should normally configure a specific [`Authorizer`]
-/// (via [`Self::authorize`]) and an appropriate [`TrustDomainPolicy`] (via
-/// [`Self::trust_domain_policy`]); [`TrustDomainPolicy::LocalOnly`] is suitable
-/// when federation is not required.
+/// **Security:** authentication validates the server certificate against the
+/// trust bundle for the peer's SPIFFE ID trust domain. With
+/// [`crate::authorizer::any`] and the default [`TrustDomainPolicy::AnyInBundleSet`],
+/// any server whose certificate validates is allowed. Production deployments
+/// should normally pass a specific [`Authorizer`] and an appropriate
+/// [`TrustDomainPolicy`] (via [`Self::trust_domain_policy`]);
+/// [`TrustDomainPolicy::LocalOnly`] is suitable when federation is not required.
 ///
 /// </div>
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use spiffe_rustls::{authorizer, mtls_client, AllowList};
+/// use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 /// use std::collections::BTreeSet;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -82,9 +80,8 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
 /// let mut allowed_trust_domains = BTreeSet::new();
 /// allowed_trust_domains.insert("example.org".try_into()?);
 ///
-/// let client_config = mtls_client(source)
-///     .authorize(authorizer::exact(allowed_server_ids)?)
-///     .trust_domain_policy(AllowList(allowed_trust_domains))
+/// let client_config = mtls_client(source, authorizer::exact(allowed_server_ids)?)
+///     .trust_domain_policy(TrustDomainPolicy::AllowList(allowed_trust_domains))
 ///     .build()?;
 /// # Ok(())
 /// # }
@@ -114,28 +111,53 @@ impl std::fmt::Debug for ClientConfigBuilder {
 }
 
 impl ClientConfigBuilder {
-    /// Creates a new mTLS builder from an `X509Source`.
+    /// Creates a new mTLS builder from an `X509Source` and an authorizer.
+    ///
+    /// The authorizer decides which server SPIFFE IDs are accepted. It is
+    /// required; pass [`crate::authorizer::any`] to accept any authenticated
+    /// SPIFFE ID on purpose.
     ///
     /// Defaults:
-    /// - Authorization: [`crate::authorizer::any`], which accepts any authenticated
-    ///   SPIFFE ID from any trust domain accepted by the configured trust-domain policy.
-    ///   By default, this means every trust domain in the source bundle set.
     /// - Trust domain policy: [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
     ///   trust domain present in the source bundle set
     /// - ALPN protocols: empty (no ALPN)
     ///
-    /// With the default configuration, authentication validates the peer
-    /// certificate against the configured trust bundle, and authorization uses
-    /// [`crate::authorizer::any`] with [`TrustDomainPolicy::AnyInBundleSet`].
-    /// Production deployments should normally configure a specific authorizer via
-    /// [`Self::authorize`] and an appropriate trust domain policy via
-    /// [`Self::trust_domain_policy`]; [`TrustDomainPolicy::LocalOnly`] is suitable
-    /// when federation is not required.
-    pub fn new(source: X509Source) -> Self {
+    /// Production deployments should normally set an appropriate trust domain
+    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::LocalOnly`]
+    /// is suitable when federation is not required.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use spiffe_rustls::{authorizer, ClientConfigBuilder};
+    ///
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let source = spiffe::X509Source::new().await?;
+    ///
+    /// // Pass string literals directly
+    /// let config = ClientConfigBuilder::new(
+    ///     source.clone(),
+    ///     authorizer::exact(["spiffe://example.org/service"])?,
+    /// )
+    /// .build()?;
+    ///
+    /// // Using a closure
+    /// let config = ClientConfigBuilder::new(
+    ///     source.clone(),
+    ///     |id: &spiffe::SpiffeId| id.path().starts_with("/api/"),
+    /// )
+    /// .build()?;
+    ///
+    /// // Accepting any authenticated SPIFFE ID, explicitly
+    /// let config = ClientConfigBuilder::new(source, authorizer::any()).build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn new<A: Authorizer>(source: X509Source, authorizer: A) -> Self {
         Self {
             source: Arc::new(source),
             client_auth: true,
-            authorizer: Arc::new(crate::authorizer::any()),
+            authorizer: Arc::new(authorizer),
             trust_domain_policy: TrustDomainPolicy::default(),
             alpn_protocols: Vec::new(),
             config_customizer: None,
@@ -143,49 +165,11 @@ impl ClientConfigBuilder {
         }
     }
 
-    pub(crate) fn without_client_auth(source: X509Source) -> Self {
+    pub(crate) fn without_client_auth<A: Authorizer>(source: X509Source, authorizer: A) -> Self {
         Self {
             client_auth: false,
-            ..Self::new(source)
+            ..Self::new(source, authorizer)
         }
-    }
-
-    /// Sets the authorization policy for server SPIFFE IDs.
-    ///
-    /// Accepts any type that implements `Authorizer`, including closures.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use spiffe_rustls::{authorizer, mtls_client};
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    ///
-    /// // Pass string literals directly
-    /// let config = mtls_client(source.clone())
-    ///     .authorize(authorizer::exact([
-    ///         "spiffe://example.org/service",
-    ///         "spiffe://example.org/service2",
-    ///     ])?)
-    ///     .build()?;
-    ///
-    /// // Using a closure
-    /// let config = mtls_client(source.clone())
-    ///     .authorize(|id: &spiffe::SpiffeId| id.path().starts_with("/api/"))
-    ///     .build()?;
-    ///
-    /// // Using the Any authorizer (default)
-    /// let config = mtls_client(source)
-    ///     .authorize(authorizer::any())
-    ///     .build()?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn authorize<A: Authorizer>(mut self, authorizer: A) -> Self {
-        self.authorizer = Arc::new(authorizer);
-        self
     }
 
     /// Sets the trust domain policy.
@@ -211,24 +195,35 @@ impl ClientConfigBuilder {
     /// # Examples
     ///
     /// ```no_run
-    /// use spiffe_rustls::mtls_client;
+    /// use spiffe_rustls::{authorizer, mtls_client};
     ///
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let source = spiffe::X509Source::new().await?;
-    /// let config = mtls_client(source)
-    ///     .with_alpn_protocols([b"h2"])
+    /// let config = mtls_client(source, authorizer::any())
+    ///     .alpn_protocols([b"h2"])
     ///     .build()?;
     /// # Ok(())
     /// # }
     /// ```
     #[must_use]
-    pub fn with_alpn_protocols<I, P>(mut self, protocols: I) -> Self
+    pub fn alpn_protocols<I, P>(mut self, protocols: I) -> Self
     where
         I: IntoIterator<Item = P>,
         P: AsRef<[u8]>,
     {
         self.alpn_protocols = protocols.into_iter().map(|p| p.as_ref().to_vec()).collect();
         self
+    }
+
+    /// Deprecated name for [`Self::alpn_protocols`].
+    #[deprecated(since = "0.12.0", note = "renamed to `alpn_protocols`")]
+    #[must_use]
+    pub fn with_alpn_protocols<I, P>(self, protocols: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<[u8]>,
+    {
+        self.alpn_protocols(protocols)
     }
 
     /// Applies a customizer function to the `ClientConfig` after it's built.
@@ -244,12 +239,12 @@ impl ClientConfigBuilder {
     /// # Examples
     ///
     /// ```no_run
-    /// use spiffe_rustls::mtls_client;
+    /// use spiffe_rustls::{authorizer, mtls_client};
     ///
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let source = spiffe::X509Source::new().await?;
-    /// let config = mtls_client(source)
-    ///     .with_config_customizer(|cfg| {
+    /// let config = mtls_client(source, authorizer::any())
+    ///     .config_customizer(|cfg| {
     ///         // Example: adjust cipher suite preferences
     ///     })
     ///     .build()?;
@@ -257,12 +252,22 @@ impl ClientConfigBuilder {
     /// # }
     /// ```
     #[must_use]
-    pub fn with_config_customizer<F>(mut self, customizer: F) -> Self
+    pub fn config_customizer<F>(mut self, customizer: F) -> Self
     where
         F: FnOnce(&mut ClientConfig) + Send + 'static,
     {
         self.config_customizer = Some(Box::new(customizer));
         self
+    }
+
+    /// Deprecated name for [`Self::config_customizer`].
+    #[deprecated(since = "0.12.0", note = "renamed to `config_customizer`")]
+    #[must_use]
+    pub fn with_config_customizer<F>(self, customizer: F) -> Self
+    where
+        F: FnOnce(&mut ClientConfig) + Send + 'static,
+    {
+        self.config_customizer(customizer)
     }
 
     /// Builds the `rustls::ClientConfig`.
@@ -284,7 +289,7 @@ impl ClientConfigBuilder {
     /// defederation, a tightened allow list) until the cached session ages
     /// out. SPIRE's own TLS server endpoint disables session tickets for the
     /// same reason. If you understand this trade-off and want resumption for
-    /// its performance benefit, re-enable it via [`Self::with_config_customizer`]
+    /// its performance benefit, re-enable it via [`Self::config_customizer`]
     /// by setting `cfg.resumption`.
     ///
     /// # Errors

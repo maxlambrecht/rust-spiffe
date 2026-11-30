@@ -2,7 +2,7 @@
 #![allow(unused_crate_dependencies, reason = "used in the library target")]
 
 use spiffe::{TrustDomain, X509Source};
-use spiffe_rustls::{authorizer, mtls_server, LocalOnly};
+use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -38,10 +38,12 @@ async fn main() -> anyhow::Result<()> {
     // - Authorization: accept clients from the specified trust domains
     // - Trust Domain Policy: only trust certificates from our local trust domain
     //   (defense-in-depth: even if federation provides other bundles, we ignore them)
-    let server_cfg = mtls_server(source.clone())
-        .authorize(authorizer::trust_domains(allowed_trust_domains)?)
-        .trust_domain_policy(LocalOnly(local_trust_domain))
-        .build()?;
+    let server_cfg = mtls_server(
+        source.clone(),
+        authorizer::trust_domains(allowed_trust_domains)?,
+    )
+    .trust_domain_policy(TrustDomainPolicy::LocalOnly(local_trust_domain))
+    .build()?;
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
 
     let addr = "127.0.0.1:8443";

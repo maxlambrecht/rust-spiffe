@@ -4,8 +4,66 @@
 
 ### Breaking changes
 
+- The authorizer is now a required argument. `mtls_client`, `mtls_server`, `tls_client`, `ClientConfigBuilder::new` and `ServerConfigBuilder::new` take it as a second parameter, and the `authorize` setter is removed, so there is one way to set it. Builders no longer fall back to `authorizer::any()`. Pass `authorizer::any()` to keep accepting every authenticated SPIFFE ID, or a narrower authorizer such as `authorizer::exact` or `authorizer::trust_domains`. Omitting the argument does not compile.
+
+  Before:
+
+  ```rust
+  let client = mtls_client(source.clone()).build()?; // implicitly any()
+  let server = mtls_server(source.clone())
+      .authorize(authorizer::trust_domains(["example.org"])?)
+      .build()?;
+  ```
+
+  After:
+
+  ```rust
+  let client = mtls_client(source.clone(), authorizer::any()).build()?;
+  let server = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?).build()?;
+  ```
+
 - `TrustDomainAllowList::new` and `authorizer::trust_domains` reject SPIFFE ID strings with a path, including a trailing slash, with `Error::AuthorizerConfig`. Bare trust-domain names, pathless SPIFFE IDs, and `TrustDomain` values are still accepted. To intentionally extract a domain from a workload SPIFFE ID, pass the result of `TrustDomain::new`.
 - Both entry points now use `authorizer::TryIntoAllowListTrustDomain` in place of `TryInto<TrustDomain>`. Callers with custom converters can convert their entries to `TrustDomain` before passing them to the allow-list.
+
+- Removed the crate-root re-exports of the `TrustDomainPolicy` variants (`AllowList`, `AnyInBundleSet`, `LocalOnly`) and of the authorizer constructors (`any`, `exact`, `trust_domains`). Use `TrustDomainPolicy::...` and `authorizer::...`. The type re-exports (`Authorizer`, `TrustDomainPolicy`, `SpiffeId`, `TrustDomain`) are unchanged.
+
+  Before:
+
+  ```rust
+  use spiffe_rustls::{exact, LocalOnly};
+
+  let auth = exact(["spiffe://example.org/myservice"])?;
+  let policy = LocalOnly("example.org".try_into()?);
+  ```
+
+  After:
+
+  ```rust
+  use spiffe_rustls::{authorizer, TrustDomainPolicy};
+
+  let auth = authorizer::exact(["spiffe://example.org/myservice"])?;
+  let policy = TrustDomainPolicy::LocalOnly("example.org".try_into()?);
+  ```
+
+### Deprecated
+
+- `with_alpn_protocols` and `with_config_customizer` on `ClientConfigBuilder`, `ServerConfigBuilder` and `TlsServerConfigBuilder` are renamed to `alpn_protocols` and `config_customizer`. The old names remain for this release as `#[deprecated]` methods that forward to the new ones and will be removed in the next breaking release.
+
+  Before:
+
+  ```rust
+  mtls_client(source, authorizer::any())
+      .with_alpn_protocols([b"h2"])
+      .with_config_customizer(|cfg| { /* ... */ })
+  ```
+
+  After:
+
+  ```rust
+  mtls_client(source, authorizer::any())
+      .alpn_protocols([b"h2"])
+      .config_customizer(|cfg| { /* ... */ })
+  ```
 
 ### Added
 

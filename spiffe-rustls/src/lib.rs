@@ -16,11 +16,14 @@
 //! trust domain bundle based on the peer's SPIFFE ID. Authorization is applied **after**
 //! cryptographic verification succeeds.
 //!
-//! By default, builders use [`TrustDomainPolicy::AnyInBundleSet`] and
-//! [`authorizer::any`]. This accepts any authenticated SPIFFE ID from any trust domain
-//! present in the source bundle set. For non-federated deployments, use
-//! [`TrustDomainPolicy::LocalOnly`]; for production deployments, configure an
-//! authorizer that matches the peer identities your application expects.
+//! Every peer-authenticating builder requires an explicit [`Authorizer`]; there is no
+//! implicit default. Use [`authorizer::exact`] or [`authorizer::trust_domains`] to
+//! match the peer identities your application expects, or [`authorizer::any`] to
+//! accept any authenticated SPIFFE ID on purpose.
+//!
+//! By default, builders use [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
+//! trust domain present in the source bundle set. For non-federated deployments, use
+//! [`TrustDomainPolicy::LocalOnly`].
 //!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
@@ -74,11 +77,10 @@ mod server;
 mod verifier;
 
 // Public re-exports
-pub use authorizer::{any, exact, trust_domains, Authorizer};
+pub use authorizer::Authorizer;
 pub use client::ClientConfigBuilder;
 pub use error::{AuthorizerConfigError, Error, Result};
 pub use policy::TrustDomainPolicy;
-pub use policy::TrustDomainPolicy::{AllowList, AnyInBundleSet, LocalOnly};
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
 pub use spiffe::{SpiffeId, TrustDomain};
@@ -87,9 +89,32 @@ pub use verifier::peer_spiffe_id;
 /// Builds one-way TLS client configurations from a live SPIFFE source.
 ///
 /// Uses the same server verification, authorization, and source policies as
-/// [`mtls_client`], without presenting a client certificate.
-pub fn tls_client(source: spiffe::X509Source) -> ClientConfigBuilder {
-    ClientConfigBuilder::without_client_auth(source)
+/// [`mtls_client`], without presenting a client certificate. The `authorizer`
+/// decides which server SPIFFE IDs are accepted and is required.
+///
+/// ```no_run
+/// use spiffe_rustls::{authorizer, tls_client};
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = spiffe::X509Source::new().await?;
+/// let config = tls_client(
+///     source,
+///     authorizer::exact(["spiffe://example.org/myservice"])?,
+/// )
+/// .build()?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Omitting the authorizer does not compile:
+///
+/// ```compile_fail,E0061
+/// # async fn example(source: spiffe::X509Source) {
+/// let _ = spiffe_rustls::tls_client(source);
+/// # }
+/// ```
+pub fn tls_client<A: Authorizer>(source: spiffe::X509Source, authorizer: A) -> ClientConfigBuilder {
+    ClientConfigBuilder::without_client_auth(source, authorizer)
 }
 
 /// Builds one-way TLS server configurations from a live SPIFFE source.
@@ -102,15 +127,11 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 
 /// Constructor for the mTLS client builder.
 ///
-/// Creates a client builder with default settings:
+/// The `authorizer` decides which server SPIFFE IDs are accepted and is required.
+/// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
 ///
-/// * authorizer: [`authorizer::any`], which accepts any authenticated SPIFFE ID
-///   from any trust domain accepted by the configured trust-domain policy. By default,
-///   this means every trust domain in the source bundle set.
-/// * trust-domain policy: [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
-///   trust domain present in the source bundle set
-///
-/// Production deployments should usually configure a more specific authorizer. Non-federated
+/// The trust-domain policy defaults to [`TrustDomainPolicy::AnyInBundleSet`], which
+/// accepts any trust domain present in the source bundle set. Non-federated
 /// deployments should usually configure [`TrustDomainPolicy::LocalOnly`].
 ///
 /// # Examples
@@ -122,11 +143,11 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// let source = spiffe::X509Source::new().await?;
 ///
 /// // Clones share one source; keep one to shut it down.
-/// let client_config = mtls_client(source.clone())
-///     .authorize(authorizer::exact([
-///         "spiffe://example.org/myservice",
-///     ])?)
-///     .build()?;
+/// let client_config = mtls_client(
+///     source.clone(),
+///     authorizer::exact(["spiffe://example.org/myservice"])?,
+/// )
+/// .build()?;
 ///
 /// // ... use `client_config` ...
 ///
@@ -139,21 +160,28 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// supervisor, so a retained clone is the handle for stopping background updates with
 /// [`spiffe::X509Source::shutdown_configured`]. Established TLS sessions are not
 /// affected; new handshakes then follow the configured [`TerminalSourcePolicy`].
-pub fn mtls_client(source: spiffe::X509Source) -> ClientConfigBuilder {
-    ClientConfigBuilder::new(source)
+///
+/// Omitting the authorizer does not compile:
+///
+/// ```compile_fail,E0061
+/// # async fn example(source: spiffe::X509Source) {
+/// let _ = spiffe_rustls::mtls_client(source);
+/// # }
+/// ```
+pub fn mtls_client<A: Authorizer>(
+    source: spiffe::X509Source,
+    authorizer: A,
+) -> ClientConfigBuilder {
+    ClientConfigBuilder::new(source, authorizer)
 }
 
 /// Constructor for the mTLS server builder.
 ///
-/// Creates a server builder with default settings:
+/// The `authorizer` decides which client SPIFFE IDs are accepted and is required.
+/// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
 ///
-/// * authorizer: [`authorizer::any`], which accepts any authenticated SPIFFE ID
-///   from any trust domain accepted by the configured trust-domain policy. By default,
-///   this means every trust domain in the source bundle set.
-/// * trust-domain policy: [`TrustDomainPolicy::AnyInBundleSet`], which accepts any
-///   trust domain present in the source bundle set
-///
-/// Production deployments should usually configure a more specific authorizer. Non-federated
+/// The trust-domain policy defaults to [`TrustDomainPolicy::AnyInBundleSet`], which
+/// accepts any trust domain present in the source bundle set. Non-federated
 /// deployments should usually configure [`TrustDomainPolicy::LocalOnly`].
 ///
 /// # Examples
@@ -165,9 +193,11 @@ pub fn mtls_client(source: spiffe::X509Source) -> ClientConfigBuilder {
 /// let source = spiffe::X509Source::new().await?;
 ///
 /// // Clones share one source; keep one to shut it down.
-/// let server_config = mtls_server(source.clone())
-///     .authorize(authorizer::trust_domains(["example.org"])?)
-///     .build()?;
+/// let server_config = mtls_server(
+///     source.clone(),
+///     authorizer::trust_domains(["example.org"])?,
+/// )
+/// .build()?;
 ///
 /// // ... serve with `server_config` ...
 ///
@@ -180,6 +210,17 @@ pub fn mtls_client(source: spiffe::X509Source) -> ClientConfigBuilder {
 /// supervisor, so a retained clone is the handle for stopping background updates with
 /// [`spiffe::X509Source::shutdown_configured`]. Established TLS sessions are not
 /// affected; new handshakes then follow the configured [`TerminalSourcePolicy`].
-pub fn mtls_server(source: spiffe::X509Source) -> ServerConfigBuilder {
-    ServerConfigBuilder::new(source)
+///
+/// Omitting the authorizer does not compile:
+///
+/// ```compile_fail,E0061
+/// # async fn example(source: spiffe::X509Source) {
+/// let _ = spiffe_rustls::mtls_server(source);
+/// # }
+/// ```
+pub fn mtls_server<A: Authorizer>(
+    source: spiffe::X509Source,
+    authorizer: A,
+) -> ServerConfigBuilder {
+    ServerConfigBuilder::new(source, authorizer)
 }

@@ -75,13 +75,9 @@ async fn integration_mtls_federation_cross_trust_domain() -> Result<(), Box<dyn 
     let server_auth = authorizer::trust_domains(["example.org"])?;
     let client_auth = authorizer::trust_domains(["example-federated.org"])?;
 
-    let server_cfg = mtls_server(federated.clone())
-        .authorize(server_auth)
-        .build()?;
+    let server_cfg = mtls_server(federated.clone(), server_auth).build()?;
 
-    let client_cfg = mtls_client(primary.clone())
-        .authorize(client_auth)
-        .build()?;
+    let client_cfg = mtls_client(primary.clone(), client_auth).build()?;
 
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
     let connector = TlsConnector::from(Arc::new(client_cfg));

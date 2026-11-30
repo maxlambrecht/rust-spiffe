@@ -98,8 +98,8 @@ async fn run_case(
     let server_auth = make_authorizer(case.server_authz, allowed_ids)?;
     let client_auth = make_authorizer(case.client_authz, allowed_ids)?;
 
-    let server_cfg = mtls_server(source.clone()).authorize(server_auth).build()?;
-    let client_cfg = mtls_client(source.clone()).authorize(client_auth).build()?;
+    let server_cfg = mtls_server(source.clone(), server_auth).build()?;
+    let client_cfg = mtls_client(source.clone(), client_auth).build()?;
 
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
     let connector = TlsConnector::from(Arc::new(client_cfg));

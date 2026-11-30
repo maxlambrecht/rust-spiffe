@@ -24,8 +24,7 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let source = X509Source::new().await?;
-/// let server_config = mtls_server(source)
-///     .authorize(authorizer::any())
+/// let server_config = mtls_server(source, authorizer::any())
 ///     .build()?;
 ///
 /// let acceptor = TlsAcceptor::new(Arc::new(server_config));

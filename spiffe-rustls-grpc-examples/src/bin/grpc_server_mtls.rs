@@ -1,7 +1,7 @@
 #![expect(missing_docs, reason = "example")]
 
 use spiffe::{TrustDomain, X509Source};
-use spiffe_rustls::{authorizer, mtls_server, peer_spiffe_id, LocalOnly};
+use spiffe_rustls::{authorizer, mtls_server, peer_spiffe_id, TrustDomainPolicy};
 use tonic::{Request, Response, Status};
 use tonic_rustls::server::{TcpConnectInfo, TlsConnectInfo};
 use tonic_rustls::Server;
@@ -82,11 +82,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // - Trust Domain Policy: only trust certificates from our local trust domain
     //   (defense-in-depth: even if federation provides other bundles, we ignore them)
     // - ALPN: HTTP/2 (required for gRPC)
-    let server_cfg = mtls_server(source.clone())
-        .authorize(authorizer::trust_domains(allowed_trust_domains)?)
-        .trust_domain_policy(LocalOnly(local_trust_domain))
-        .with_alpn_protocols([b"h2"])
-        .build()?;
+    let server_cfg = mtls_server(
+        source.clone(),
+        authorizer::trust_domains(allowed_trust_domains)?,
+    )
+    .trust_domain_policy(TrustDomainPolicy::LocalOnly(local_trust_domain))
+    .alpn_protocols([b"h2"])
+    .build()?;
 
     let addr = "127.0.0.1:50051".parse()?;
     eprintln!("gRPC server listening on https://{addr}");

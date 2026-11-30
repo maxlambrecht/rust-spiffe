@@ -11,23 +11,20 @@
 //! # Examples
 //!
 //! ```rust
-//! use spiffe_rustls::{AllowList, AnyInBundleSet, LocalOnly, TrustDomainPolicy};
+//! use spiffe_rustls::TrustDomainPolicy;
 //! use std::collections::BTreeSet;
 //!
-//! // Default: use all bundles from the Workload API (using re-exported variant)
-//! let policy = AnyInBundleSet;
+//! // Default: use all bundles from the Workload API
+//! let policy = TrustDomainPolicy::AnyInBundleSet;
 //!
-//! // Restrict to specific trust domains (using re-exported variant)
+//! // Restrict to specific trust domains
 //! let mut allowed = BTreeSet::new();
 //! allowed.insert("broker.example".try_into().unwrap());
 //! allowed.insert("stockmarket.example".try_into().unwrap());
-//! let policy = AllowList(allowed);
+//! let policy = TrustDomainPolicy::AllowList(allowed);
 //!
-//! // Only trust a single trust domain (using re-exported variant)
-//! let policy = LocalOnly("example.org".try_into().unwrap());
-//!
-//! // You can also use the full path if preferred
-//! let policy = TrustDomainPolicy::AnyInBundleSet;
+//! // Only trust a single trust domain
+//! let policy = TrustDomainPolicy::LocalOnly("example.org".try_into().unwrap());
 //! ```
 
 use crate::authorizer::TryIntoAllowListTrustDomain;
@@ -51,19 +48,16 @@ use std::collections::BTreeSet;
 /// # Examples
 ///
 /// ```rust
-/// use spiffe_rustls::{AllowList, AnyInBundleSet, TrustDomainPolicy};
+/// use spiffe_rustls::TrustDomainPolicy;
 /// use std::collections::BTreeSet;
 ///
 /// // Default: trust any domain in the bundle set
-/// let policy = AnyInBundleSet;
+/// let policy = TrustDomainPolicy::default();
 ///
-/// // Restrict to specific trust domains (using re-exported variant)
+/// // Restrict to specific trust domains
 /// let mut allowed = BTreeSet::new();
 /// allowed.insert("broker.example".try_into().unwrap());
-/// let policy = AllowList(allowed);
-///
-/// // You can also use the full path if preferred
-/// let policy = TrustDomainPolicy::default();
+/// let policy = TrustDomainPolicy::AllowList(allowed);
 /// ```
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]

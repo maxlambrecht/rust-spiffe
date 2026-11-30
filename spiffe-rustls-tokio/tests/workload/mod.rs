@@ -137,14 +137,12 @@ pub(crate) async fn exercise(version: &'static SupportedProtocolVersion, policy:
         authorizer(SERVER_ID, !matches!(policy, Authorization::RejectServer));
 
     let acceptor = TlsAcceptor::new(Arc::new(
-        mtls_server(server_source.clone())
-            .authorize(server_authorizer)
+        mtls_server(server_source.clone(), server_authorizer)
             .build()
             .unwrap(),
     ));
     let connector = TlsConnector::new(Arc::new(
-        mtls_client(client_source.clone())
-            .authorize(client_authorizer)
+        mtls_client(client_source.clone(), client_authorizer)
             .build()
             .unwrap(),
     ));
