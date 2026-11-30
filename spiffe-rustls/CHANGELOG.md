@@ -11,6 +11,8 @@
 
 - Added `tls_client` and `tls_server` for one-way TLS with a live SPIFFE X.509 source.
 - Added `peer_spiffe_id`, which reads the SPIFFE ID of the leaf certificate in a peer chain. It verifies nothing; use it only on connections accepted by a `spiffe-rustls` verifier.
+- Added `TrustDomainPolicy::allow_list`, which builds an `AllowList` from the inputs accepted by `authorizer::trust_domains`.
+- Added `TrustDomainPolicy::OwnTrustDomain`, which trusts only the trust domain of the workload's own SVID as read from the source. It fails closed when the source has no usable SVID. `TrustDomainPolicy::allows` returns `false` for it because it cannot see the source. The default is unchanged.
 
 ### Fixed
 

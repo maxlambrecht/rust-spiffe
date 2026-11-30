@@ -176,6 +176,7 @@ fn material(anchors: &[CertificateDer<'static>], domain: &str) -> Arc<dyn Materi
     Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
         generation: 0,
         certified_key: key(vec![fixture!("leaf-direct")]),
+        local_trust_domain: domain.try_into().unwrap(),
         roots_by_td: BTreeMap::from([(domain.try_into().unwrap(), Arc::new(roots))]),
     })))
 }

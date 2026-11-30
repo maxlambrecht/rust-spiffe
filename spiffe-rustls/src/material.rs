@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub(crate) struct MaterialSnapshot {
     pub generation: u64,
     pub certified_key: Arc<rustls::sign::CertifiedKey>,
+    /// Trust domain of the SVID in `certified_key`.
+    pub local_trust_domain: TrustDomain,
     /// Map of trust domain to root certificate store.
     ///
     /// This enables federation: we can verify certificates from any
