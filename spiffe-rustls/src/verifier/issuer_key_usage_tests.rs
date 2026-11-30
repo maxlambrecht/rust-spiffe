@@ -234,7 +234,7 @@ fn assert_path_to(
             leaf,
             chain,
             material(anchors, "example.org"),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
             true,
             &calls,
         );
@@ -453,7 +453,7 @@ fn original_path_search_failure_is_preserved() {
             &fixture!("leaf"),
             &chain,
             material(&[fixture!("root")], "example.org"),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
             true,
             &calls,
         )
@@ -486,7 +486,7 @@ fn certificate_error_mapping_is_preserved() {
                 &fixture!("leaf"),
                 &[issuer],
                 material(&[fixture!("root")], "example.org"),
-                TrustDomainPolicy::AnyInBundleSet,
+                TrustDomainPolicy::any_in_bundle_set(),
                 true,
                 &calls,
             )
@@ -500,7 +500,7 @@ fn certificate_error_mapping_is_preserved() {
             &fixture!("leaf"),
             &[fixture!("issuer-duplicate")],
             material(&[fixture!("root")], "example.org"),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
             true,
             &calls,
         )
@@ -537,7 +537,7 @@ fn permitted_alternative_cannot_use_another_domains_bundle() {
                 fixture!("issuer-untrusted"),
             ],
             Arc::clone(&provider),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
             true,
             &calls,
         )
@@ -557,25 +557,25 @@ fn existing_identity_domain_and_authorization_checks() {
             (
                 fixture!("leaf-invalid-id"),
                 "example.org",
-                TrustDomainPolicy::AnyInBundleSet,
+                TrustDomainPolicy::any_in_bundle_set(),
                 true,
             ),
             (
                 fixture!("leaf-wrong-domain"),
                 "other.org",
-                TrustDomainPolicy::LocalOnly("example.org".try_into().unwrap()),
+                TrustDomainPolicy::local_only("example.org".try_into().unwrap()),
                 true,
             ),
             (
                 fixture!("leaf"),
                 "other.org",
-                TrustDomainPolicy::AnyInBundleSet,
+                TrustDomainPolicy::any_in_bundle_set(),
                 true,
             ),
             (
                 fixture!("leaf"),
                 "example.org",
-                TrustDomainPolicy::AnyInBundleSet,
+                TrustDomainPolicy::any_in_bundle_set(),
                 false,
             ),
         ] {
@@ -603,7 +603,7 @@ fn existing_identity_domain_and_authorization_checks() {
             &wrong_eku,
             &[fixture!("issuer-good")],
             material(&[fixture!("root")], "example.org"),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
             true,
             &calls,
         )
@@ -694,7 +694,7 @@ fn handshake_to(
                     Role::Client => Arc::clone(&other_trusted),
                 },
                 authorize(),
-                TrustDomainPolicy::AnyInBundleSet,
+                TrustDomainPolicy::any_in_bundle_set(),
             )))
             .with_client_cert_resolver(Arc::new(ClientKey(key(client_chain))));
     client_config.resumption = rustls::client::Resumption::disabled();
@@ -707,7 +707,7 @@ fn handshake_to(
                 Role::Server => other_trusted,
             },
             authorize(),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         )))
         .with_cert_resolver(Arc::new(ServerKey(key(server_chain))));
     server_config.send_tls13_tickets = 0;

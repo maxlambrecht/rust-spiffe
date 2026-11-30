@@ -168,7 +168,10 @@ anchor is outside the protection this library can provide.
   accepted; otherwise verification fails before authorization.
 - SPIFFE leaf constraints are checked in addition to the cryptographic chain.
   Authorization runs only after chain validation succeeds, and an authorizer
-  mismatch fails the handshake.
+  rejection fails the handshake. The authorizer receives the authenticated
+  SPIFFE ID, the chain as presented (leaf first) and the TLS role. Its
+  rejection reason is reported in the handshake error, so it must not contain
+  secrets.
 - The peer-authenticating builders (`mtls_client`, `mtls_server`, `tls_client`)
   require an explicit authorizer; none is applied implicitly. `authorizer::any()`
   remains available for callers that choose to accept every authenticated peer.
@@ -183,9 +186,11 @@ anchor is outside the protection this library can provide.
   converted revision is Ready or Blocked; conversion failure replaces old Ready
   material with Blocked, and verifier caches cannot bypass the availability check.
 - Terminal source or TLS watcher closure has an explicit `TerminalSourcePolicy`.
-  `RetainFinal` (compatibility default) permits only the final permitted,
-  successfully converted, usable revision. `FailClosed` denies new acquisitions
-  when refresh ends. Neither policy restores withdrawal, pending revisions, or
+  `FailClosed` (the default) denies new acquisitions when refresh ends, so new
+  handshakes fail after the source is shut down or fails permanently.
+  `RetainFinal` is an opt-in that permits only the final permitted, successfully
+  converted, usable revision; that material no longer follows rotations or
+  bundle removals. Neither policy restores withdrawal, pending revisions, or
   conversion failures. Temporary transport outages are not terminal closure.
 - Existing connections and material acquisitions preceding publication are not
   retroactively reauthorized or revoked. Session resumption remains disabled by

@@ -95,7 +95,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => eprintln!("Connection failed: {}", e),
     }
 
-    // Stops background updates; established TLS sessions are not affected.
+    // Stops background updates. Established TLS sessions are not affected;
+    // new handshakes with `client_config` fail from now on.
     source.shutdown_configured().await?;
     Ok(())
 }
@@ -158,7 +159,7 @@ The examples will:
 The server listens on `127.0.0.1:8443` by default. Both examples demonstrate:
 
 - Authorization policies (trust domains, exact SPIFFE IDs)
-- Trust domain policies (LocalOnly, AllowList)
+- Trust domain policies (`local_only`, `allow_list`)
 - Peer identity extraction using `PeerIdentity::spiffe_id()`
 - Error handling for TLS and identity extraction failures
 

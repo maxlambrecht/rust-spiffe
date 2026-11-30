@@ -11,7 +11,9 @@
 
 use rustls::pki_types::ServerName;
 use spiffe::X509Source;
-use spiffe_rustls::{authorizer, mtls_client, mtls_server, Authorizer};
+use spiffe_rustls::{
+    authorizer, mtls_client, mtls_server, AuthorizationError, Authorizer, PeerContext,
+};
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -148,10 +150,10 @@ enum TestAuthorizer {
 }
 
 impl Authorizer for TestAuthorizer {
-    fn authorize(&self, peer: &spiffe::SpiffeId) -> bool {
+    fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
         match self {
             Self::Any(a) => a.authorize(peer),
-            Self::DenyAll => false,
+            Self::DenyAll => Err(AuthorizationError::new("test authorizer denies all peers")),
             Self::Exact(a) => a.authorize(peer),
         }
     }

@@ -70,7 +70,7 @@ fn assert_reauthorization(
     assert!(
         matches!(&error, rustls::Error::Other(other)
             if matches!(other.0.downcast_ref::<spiffe_rustls::Error>(),
-                Some(spiffe_rustls::Error::UnauthorizedSpiffeId(peer))
+                Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id: peer, .. })
                     if peer == &SpiffeId::try_from("spiffe://foreign.example/service").unwrap())),
         "expected the updated authorizer to reject the peer, got {error:?}"
     );

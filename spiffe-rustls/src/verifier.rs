@@ -8,7 +8,7 @@
 //! This module is internal to the crate. It intentionally keeps the public API
 //! surface minimal and avoids leaking rustls implementation details.
 
-use crate::authorizer::Authorizer;
+use crate::authorizer::{Authorizer, PeerContext, PeerRole};
 use crate::error::{Error, Result};
 use crate::material::MaterialSnapshot;
 use crate::policy::TrustDomainPolicy;
@@ -410,6 +410,31 @@ fn eligible_intermediates<'a>(
         }
     }
     eligible
+}
+
+/// Runs the authorizer on an authenticated peer.
+///
+/// Callers invoke this only after chain validation and leaf checks succeed.
+/// The context exposes the chain as presented, leaf first, borrowing the DER.
+fn authorize_peer(
+    authorizer: &dyn Authorizer,
+    spiffe_id: SpiffeId,
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+    role: PeerRole,
+) -> std::result::Result<(), rustls::Error> {
+    let presented;
+    let cert_chain: &[CertificateDer<'_>] = if intermediates.is_empty() {
+        std::slice::from_ref(end_entity)
+    } else {
+        presented = std::iter::once(end_entity)
+            .chain(intermediates)
+            .map(|cert| CertificateDer::from(cert.as_ref()))
+            .collect::<Vec<_>>();
+        &presented
+    };
+    let decision = authorizer.authorize(&PeerContext::new(&spiffe_id, cert_chain, role));
+    decision.map_err(|error| other_err(Error::UnauthorizedSpiffeId { spiffe_id, error }))
 }
 
 fn other_err<E>(e: E) -> rustls::Error
@@ -849,9 +874,13 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         }
 
         // Step 6: Apply authorization (only after cryptographic verification succeeds)
-        if !self.authorizer.authorize(&spiffe_id) {
-            return Err(other_err(Error::UnauthorizedSpiffeId(spiffe_id)));
-        }
+        authorize_peer(
+            self.authorizer.as_ref(),
+            spiffe_id,
+            end_entity,
+            intermediates,
+            PeerRole::Server,
+        )?;
 
         Ok(ok)
     }
@@ -1090,9 +1119,13 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         }
 
         // Step 6: Apply authorization (only after cryptographic verification succeeds)
-        if !self.authorizer.authorize(&spiffe_id) {
-            return Err(other_err(Error::UnauthorizedSpiffeId(spiffe_id)));
-        }
+        authorize_peer(
+            self.authorizer.as_ref(),
+            spiffe_id,
+            end_entity,
+            intermediates,
+            PeerRole::Client,
+        )?;
 
         Ok(ok)
     }
@@ -1230,7 +1263,7 @@ mod tests {
     use rustls::server::danger::ClientCertVerifier as _;
     use rustls::RootCertStore;
     use spiffe::TrustDomain;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
@@ -1589,7 +1622,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_pathless_example_org(1),
             crate::authorizer::any(),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1613,7 +1646,7 @@ mod tests {
         let verifier = SpiffeClientCertVerifier::new(
             static_provider_pathless_example_org(1),
             crate::authorizer::any(),
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1633,7 +1666,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_example_org(1),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1657,7 +1690,7 @@ mod tests {
         let verifier = SpiffeClientCertVerifier::new(
             static_provider_example_org(1),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1675,7 +1708,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_example_org(1),
             |_peer: &SpiffeId| false,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1689,7 +1722,7 @@ mod tests {
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
-        assert!(matches!(e, Error::UnauthorizedSpiffeId(_)));
+        assert!(matches!(e, Error::UnauthorizedSpiffeId { .. }));
     }
 
     #[test]
@@ -1699,7 +1732,7 @@ mod tests {
         let verifier = SpiffeClientCertVerifier::new(
             static_provider_example_org(1),
             |_peer: &SpiffeId| false,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1707,7 +1740,7 @@ mod tests {
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
-        assert!(matches!(e, Error::UnauthorizedSpiffeId(_)));
+        assert!(matches!(e, Error::UnauthorizedSpiffeId { .. }));
     }
 
     #[test]
@@ -1717,7 +1750,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_example_org(1),
             |id: &SpiffeId| id.to_string() == "spiffe://example.org/service",
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let _: rustls::client::danger::ServerCertVerified = verifier
@@ -1740,7 +1773,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_uri_only_example_org(1),
             |id: &SpiffeId| id.to_string() == "spiffe://example.org/service",
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let _: rustls::client::danger::ServerCertVerified = verifier
@@ -1785,7 +1818,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_example_org(1),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1846,7 +1879,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             provider,
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1884,7 +1917,7 @@ mod tests {
                 calls.fetch_add(1, Ordering::SeqCst);
                 true
             },
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1921,7 +1954,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             static_provider_uri_only_example_org(1),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -1951,7 +1984,7 @@ mod tests {
         let verifier = SpiffeClientCertVerifier::new(
             static_provider_example_org(1),
             |id: &SpiffeId| id.to_string() == "spiffe://example.org/service",
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let _: rustls::server::danger::ClientCertVerified = verifier
@@ -1984,7 +2017,7 @@ mod tests {
             SpiffeServerCertVerifier::new(
                 provider,
                 |_peer: &SpiffeId| true,
-                TrustDomainPolicy::OwnTrustDomain,
+                TrustDomainPolicy::own_trust_domain(),
             )
         };
         let verify = |v: &SpiffeServerCertVerifier| {
@@ -2014,7 +2047,7 @@ mod tests {
             SpiffeClientCertVerifier::new(
                 provider,
                 |_peer: &SpiffeId| true,
-                TrustDomainPolicy::OwnTrustDomain,
+                TrustDomainPolicy::own_trust_domain(),
             )
         };
         let err = client(rejecting)
@@ -2028,7 +2061,7 @@ mod tests {
     fn server_verifier_rejects_trust_domain_not_allowed() {
         ensure_provider();
 
-        let policy = TrustDomainPolicy::LocalOnly(
+        let policy = TrustDomainPolicy::local_only(
             TrustDomain::new("other.org").expect("valid trust domain"),
         );
 
@@ -2056,7 +2089,7 @@ mod tests {
     fn client_verifier_rejects_trust_domain_not_allowed() {
         ensure_provider();
 
-        let policy = TrustDomainPolicy::LocalOnly(
+        let policy = TrustDomainPolicy::local_only(
             TrustDomain::new("other.org").expect("valid trust domain"),
         );
 
@@ -2084,7 +2117,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             provider,
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -2110,7 +2143,7 @@ mod tests {
         let verifier = SpiffeClientCertVerifier::new(
             provider,
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let err = verifier
@@ -2142,7 +2175,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             provider,
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         let schemes_td1 = verifier.supported_schemes_cached(&td1);
@@ -2181,7 +2214,7 @@ mod tests {
             roots_by_td,
         };
 
-        let policy = TrustDomainPolicy::AllowList(BTreeSet::from([td1.clone()]));
+        let policy = TrustDomainPolicy::allow_list([td1.clone()]).unwrap();
         let last_logged_gen = Mutex::new(None);
 
         let schemes = advertised_verify_schemes(
@@ -2228,8 +2261,7 @@ mod tests {
             roots_by_td,
         })));
 
-        let empty: BTreeSet<TrustDomain> = BTreeSet::new();
-        let policy = TrustDomainPolicy::AllowList(empty);
+        let policy = TrustDomainPolicy::allow_list(Vec::<TrustDomain>::new()).unwrap();
 
         let verifier = SpiffeServerCertVerifier::new(provider, |_peer: &SpiffeId| true, policy);
 
@@ -2257,8 +2289,7 @@ mod tests {
             roots_by_td,
         })));
 
-        let empty: BTreeSet<TrustDomain> = BTreeSet::new();
-        let policy = TrustDomainPolicy::AllowList(empty);
+        let policy = TrustDomainPolicy::allow_list(Vec::<TrustDomain>::new()).unwrap();
 
         let verifier = SpiffeClientCertVerifier::new(provider, |_peer: &SpiffeId| true, policy);
 
@@ -2392,7 +2423,7 @@ mod tests {
             SpiffeServerCertVerifier::new(
                 provider,
                 |_peer: &SpiffeId| true,
-                TrustDomainPolicy::AnyInBundleSet,
+                TrustDomainPolicy::any_in_bundle_set(),
             )
         };
 
@@ -2453,7 +2484,7 @@ mod tests {
         let verifier = SpiffeServerCertVerifier::new(
             Arc::<MutableMaterial>::clone(&provider),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         );
 
         match verifier.get_or_build_inner(&td) {
@@ -2492,7 +2523,7 @@ mod tests {
         let verifier = Arc::new(SpiffeServerCertVerifier::new(
             Arc::<MutableMaterial>::clone(&provider),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::AnyInBundleSet,
+            TrustDomainPolicy::any_in_bundle_set(),
         ));
 
         let handles: Vec<_> = std::iter::repeat_with(|| {

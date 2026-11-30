@@ -3,7 +3,6 @@
 
 use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -30,17 +29,15 @@ async fn main() -> anyhow::Result<()> {
     // provides bundles for multiple trust domains (federation scenario).
     // This is a defense-in-depth mechanism - the primary trust comes from
     // the bundle set, but this policy adds an additional restriction.
-    let mut allowed_trust_domains = BTreeSet::new();
-    allowed_trust_domains.insert("example.org".try_into()?);
-    // In a federation scenario, you might also allow:
-    // allowed_trust_domains.insert("broker.example".try_into()?);
-    // allowed_trust_domains.insert("stockmarket.example".try_into()?);
+    // In a federation scenario, you might also allow
+    // "broker.example" and "stockmarket.example".
+    let trust_domain_policy = TrustDomainPolicy::allow_list(["example.org"])?;
 
     // Build rustls client config with:
     // - Authorization: only accept servers with the specified SPIFFE IDs
     // - Trust Domain Policy: only trust certificates from the allowed trust domains
     let client_cfg = mtls_client(source.clone(), authorizer::exact(allowed_server_ids)?)
-        .trust_domain_policy(TrustDomainPolicy::AllowList(allowed_trust_domains))
+        .trust_domain_policy(trust_domain_policy)
         .build()?;
     let connector = TlsConnector::from(Arc::new(client_cfg));
 
