@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`. This generalizes the previous `TcpStream`-only signatures; existing `TcpStream` callers compile unchanged. `connect_addr` still connects over TCP.
+
 ### Fixed
 
 - Return `Error::Rustls` for rustls handshake failures in `accept`, `connect`,

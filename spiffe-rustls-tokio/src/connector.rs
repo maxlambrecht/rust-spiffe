@@ -6,6 +6,7 @@ use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector as TokioTlsConnector;
@@ -63,7 +64,10 @@ impl TlsConnector {
         Self::from(config)
     }
 
-    /// Establishes a TLS connection to the server over the given TCP stream.
+    /// Establishes a TLS connection to the server over the given transport.
+    ///
+    /// `IO` is any `AsyncRead + AsyncWrite + Unpin` transport, such as a
+    /// `TcpStream`, a Unix socket or an in-memory duplex stream.
     ///
     /// After a successful TLS handshake, the peer's SPIFFE ID is extracted from
     /// their certificate and returned along with the TLS stream.
@@ -73,7 +77,7 @@ impl TlsConnector {
     /// * `server_name` - The server name to use for SNI (Server Name Indication).
     ///   Note: With SPIFFE, authentication is based on SPIFFE ID, not hostname.
     ///   The `ServerName` is required by rustls for the TLS protocol (SNI).
-    /// * `stream` - The TCP stream to wrap with TLS.
+    /// * `stream` - The transport to wrap with TLS.
     ///
     /// See [`PeerIdentity`] for post-handshake extraction outcomes.
     ///
@@ -83,11 +87,14 @@ impl TlsConnector {
     /// - rustls rejects the handshake ([`Error::Rustls`]).
     /// - An I/O error occurs during the handshake ([`Error::Io`]).
     /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
-    pub async fn connect(
+    pub async fn connect<IO>(
         &self,
         server_name: ServerName<'static>,
-        stream: TcpStream,
-    ) -> Result<(TlsStream<TcpStream>, PeerIdentity), Error> {
+        stream: IO,
+    ) -> Result<(TlsStream<IO>, PeerIdentity), Error>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin,
+    {
         let tls_stream = self
             .inner
             .connect(server_name, stream)
