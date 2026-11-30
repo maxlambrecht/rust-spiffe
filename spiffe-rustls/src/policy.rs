@@ -30,6 +30,7 @@
 //! let policy = TrustDomainPolicy::AnyInBundleSet;
 //! ```
 
+use crate::authorizer::TryIntoAllowListTrustDomain;
 use spiffe::TrustDomain;
 use std::collections::BTreeSet;
 
@@ -92,15 +93,63 @@ pub enum TrustDomainPolicy {
     /// provides bundles for other trust domains. This restricts certificate
     /// verification to a single trust domain.
     LocalOnly(TrustDomain),
+
+    /// Only trust the trust domain of the workload's own X509-SVID.
+    ///
+    /// The trust domain is read from the SVID of the source's current accepted
+    /// revision, so callers need not repeat it and it follows source updates.
+    /// Like [`TrustDomainPolicy::LocalOnly`], bundles for other trust domains
+    /// are ignored.
+    ///
+    /// Fails closed: when the source has no usable SVID, no material is
+    /// available and every handshake fails, exactly as for the other policies.
+    /// [`TrustDomainPolicy::allows`] cannot see the source and always returns
+    /// `false` for this variant.
+    OwnTrustDomain,
 }
 
 impl TrustDomainPolicy {
+    /// Creates an [`TrustDomainPolicy::AllowList`] from trust domain names.
+    ///
+    /// Accepts the same inputs as [`crate::authorizer::trust_domains`]: bare
+    /// trust-domain names, pathless SPIFFE ID strings, and [`TrustDomain`]
+    /// values. An empty iterator yields a policy that allows no trust domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::AuthorizerConfig`] if an entry is invalid,
+    /// including a SPIFFE ID with a path.
+    pub fn allow_list<I>(domains: I) -> crate::Result<Self>
+    where
+        I: IntoIterator,
+        I::Item: TryIntoAllowListTrustDomain,
+    {
+        let mut allowed = BTreeSet::new();
+        for domain in domains {
+            allowed.insert(domain.try_into_allow_list_trust_domain()?);
+        }
+        Ok(Self::AllowList(allowed))
+    }
+
     /// Checks if a trust domain is allowed by this policy.
+    ///
+    /// Returns `false` for [`TrustDomainPolicy::OwnTrustDomain`], which depends
+    /// on the source's current SVID and is resolved only during verification.
     pub fn allows(&self, trust_domain: &TrustDomain) -> bool {
         match self {
             Self::AnyInBundleSet => true,
             Self::AllowList(allowed) => allowed.contains(trust_domain),
             Self::LocalOnly(local) => trust_domain == local,
+            Self::OwnTrustDomain => false,
+        }
+    }
+
+    /// Like [`Self::allows`], resolving `OwnTrustDomain` against the trust
+    /// domain of the SVID in the material snapshot being used.
+    pub(crate) fn allows_for(&self, trust_domain: &TrustDomain, svid_domain: &TrustDomain) -> bool {
+        match self {
+            Self::OwnTrustDomain => trust_domain == svid_domain,
+            _ => self.allows(trust_domain),
         }
     }
 }
@@ -133,6 +182,49 @@ mod tests {
         assert!(policy.allows(&td1));
         assert!(policy.allows(&td2));
         assert!(!policy.allows(&td3));
+    }
+
+    #[test]
+    fn allow_list_constructor_matches_trust_domains_inputs() {
+        let td = |s| TrustDomain::new(s).unwrap();
+        let policy =
+            TrustDomainPolicy::allow_list(["example.org", "spiffe://other.org", "third.org"])
+                .unwrap();
+        assert!(policy.allows(&td("example.org")));
+        assert!(policy.allows(&td("other.org")));
+        assert!(policy.allows(&td("third.org")));
+        assert!(!policy.allows(&td("fourth.org")));
+        assert!(TrustDomainPolicy::allow_list([td("example.org")])
+            .unwrap()
+            .allows(&td("example.org")));
+        assert!(!TrustDomainPolicy::allow_list(Vec::<String>::new())
+            .unwrap()
+            .allows(&td("example.org")));
+    }
+
+    #[test]
+    fn allow_list_constructor_rejects_what_trust_domains_rejects() {
+        for bad in [
+            "spiffe://example.org/workload",
+            "spiffe://example.org/",
+            "not a td",
+        ] {
+            assert!(matches!(
+                TrustDomainPolicy::allow_list([bad]),
+                Err(crate::Error::AuthorizerConfig(_))
+            ));
+            crate::authorizer::trust_domains([bad]).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn own_trust_domain_resolves_only_against_the_svid_domain() {
+        let own = TrustDomain::new("example.org").unwrap();
+        let other = TrustDomain::new("other.org").unwrap();
+        let policy = TrustDomainPolicy::OwnTrustDomain;
+        assert!(policy.allows_for(&own, &own));
+        assert!(!policy.allows_for(&other, &own));
+        assert!(!policy.allows(&own));
     }
 
     #[test]

@@ -676,7 +676,7 @@ impl SpiffeServerCertVerifier {
 
         let td = trust_domain.clone();
 
-        if !self.policy.allows(&td) {
+        if !self.policy.allows_for(&td, &snap.local_trust_domain) {
             return Err(Error::TrustDomainNotAllowed(td));
         }
 
@@ -938,7 +938,7 @@ impl SpiffeClientCertVerifier {
 
         let td = trust_domain.clone();
 
-        if !self.policy.allows(&td) {
+        if !self.policy.allows_for(&td, &snap.local_trust_domain) {
             return Err(Error::TrustDomainNotAllowed(td));
         }
 
@@ -1166,7 +1166,7 @@ fn advertised_verify_schemes(
     let mut allowed_count = 0usize;
 
     for td in snap.roots_by_td.keys() {
-        if !policy.allows(td) {
+        if !policy.allows_for(td, &snap.local_trust_domain) {
             continue;
         }
 
@@ -1415,6 +1415,7 @@ mod tests {
         Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })))
     }
@@ -1433,6 +1434,7 @@ mod tests {
         Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })))
     }
@@ -1453,6 +1455,7 @@ mod tests {
         Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })))
     }
@@ -1834,6 +1837,7 @@ mod tests {
             Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
                 generation: 1,
                 certified_key: certified_key_from_fixtures(),
+                local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
                 roots_by_td,
             })));
 
@@ -1955,6 +1959,71 @@ mod tests {
             .unwrap();
     }
 
+    fn static_provider_with_svid_domain(svid_domain: &str) -> Arc<dyn MaterialProvider> {
+        let roots_by_td = BTreeMap::from([(
+            TrustDomain::new("example.org").expect("valid trust domain"),
+            roots_with_ca(),
+        )]);
+        Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
+            generation: 1,
+            certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new(svid_domain).expect("valid trust domain"),
+            roots_by_td,
+        })))
+    }
+
+    #[test]
+    fn own_trust_domain_policy_follows_the_snapshot_svid_domain() {
+        ensure_provider();
+
+        // Peer is in example.org; the bundle set also holds example.org.
+        let accepting = static_provider_with_svid_domain("example.org");
+        let rejecting = static_provider_with_svid_domain("other.org");
+
+        let server = |provider| {
+            SpiffeServerCertVerifier::new(
+                provider,
+                |_peer: &SpiffeId| true,
+                TrustDomainPolicy::OwnTrustDomain,
+            )
+        };
+        let verify = |v: &SpiffeServerCertVerifier| {
+            v.verify_server_cert(
+                &cert_with_spiffe(),
+                &[],
+                &server_name_example_org(),
+                &[],
+                UnixTime::now(),
+            )
+        };
+        let _: rustls::client::danger::ServerCertVerified =
+            verify(&server(Arc::clone(&accepting))).unwrap();
+        let err = verify(&server(Arc::clone(&rejecting))).unwrap_err();
+        let e = assert_other_downcasts_to_error(&err);
+        assert!(matches!(e, Error::TrustDomainNotAllowed(td) if td.to_string() == "example.org"));
+        assert_eq!(
+            server(Arc::clone(&rejecting)).supported_verify_schemes(),
+            Vec::<SignatureScheme>::new()
+        );
+        assert_ne!(
+            server(accepting).supported_verify_schemes(),
+            Vec::<SignatureScheme>::new()
+        );
+
+        let client = |provider| {
+            SpiffeClientCertVerifier::new(
+                provider,
+                |_peer: &SpiffeId| true,
+                TrustDomainPolicy::OwnTrustDomain,
+            )
+        };
+        let err = client(rejecting)
+            .verify_client_cert(&cert_with_spiffe(), &[], UnixTime::now())
+            .unwrap_err();
+        let e = assert_other_downcasts_to_error(&err);
+        assert!(matches!(e, Error::TrustDomainNotAllowed(_)));
+    }
+
     #[test]
     fn server_verifier_rejects_trust_domain_not_allowed() {
         ensure_provider();
@@ -2066,6 +2135,7 @@ mod tests {
         let provider = Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation: 1,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })));
 
@@ -2107,6 +2177,7 @@ mod tests {
         let snap = MaterialSnapshot {
             generation: 1,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         };
 
@@ -2153,6 +2224,7 @@ mod tests {
         let provider = Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation: 1,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })));
 
@@ -2181,6 +2253,7 @@ mod tests {
         let provider = Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation: 1,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })));
 
@@ -2301,12 +2374,14 @@ mod tests {
         let snap1 = Arc::new(MaterialSnapshot {
             generation: 1,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td: roots_by_td.clone(),
         });
 
         let snap2 = Arc::new(MaterialSnapshot {
             generation: 2,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         });
 
@@ -2355,6 +2430,7 @@ mod tests {
         Arc::new(MaterialSnapshot {
             generation,
             certified_key: certified_key_from_fixtures(),
+            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
             roots_by_td,
         })
     }

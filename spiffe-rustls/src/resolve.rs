@@ -291,6 +291,7 @@ fn build_material(observation: SourceObservation, generation: u64) -> Result<Mat
     Ok(MaterialSnapshot {
         generation,
         certified_key,
+        local_trust_domain: svid.spiffe_id().trust_domain().clone(),
         roots_by_td,
     })
 }

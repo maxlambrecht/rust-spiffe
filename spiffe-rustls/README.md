@@ -168,13 +168,14 @@ use spiffe_rustls::TrustDomainPolicy;
 let policy = TrustDomainPolicy::AnyInBundleSet;
 
 // Restrict verification to a fixed set of trust domains
-let policy = TrustDomainPolicy::AllowList([
-    "broker.example".try_into()?,
-    "stockmarket.example".try_into()?,
-].into_iter().collect());
+let policy = TrustDomainPolicy::allow_list(["broker.example", "stockmarket.example"])?;
 
 // Restrict verification to exactly one trust domain
 let policy = TrustDomainPolicy::LocalOnly("example.org".try_into()?);
+
+// Restrict verification to the trust domain of the workload's own SVID,
+// read from the source; fails closed when the source has no usable SVID
+let policy = TrustDomainPolicy::OwnTrustDomain;
 ```
 
 > **Note:** Trust domain policy affects *verification only*.

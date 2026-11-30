@@ -497,6 +497,33 @@ mod probes {
     }
 
     #[tokio::test]
+    async fn own_trust_domain_policy_uses_the_source_svid_domain() {
+        use spiffe_rustls::{mtls_client, mtls_server, TerminalSourcePolicy, TrustDomainPolicy};
+
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        let client = Arc::new(
+            mtls_client(source.clone())
+                .trust_domain_policy(TrustDomainPolicy::OwnTrustDomain)
+                .build()
+                .unwrap(),
+        );
+        let server = Arc::new(
+            mtls_server(source.clone())
+                .trust_domain_policy(TrustDomainPolicy::OwnTrustDomain)
+                .terminal_source_policy(TerminalSourcePolicy::FailClosed)
+                .build()
+                .unwrap(),
+        );
+        handshake(Arc::clone(&client), Arc::clone(&server)).unwrap();
+
+        // With no usable SVID there is no material, so the policy fails closed.
+        source.shutdown().await;
+        handshake(client, server).expect_err("closed source must fail closed");
+        server_task.abort();
+    }
+
+    #[tokio::test]
     async fn one_way_tls_client_enforces_authorization_and_trust_domain_policy() {
         use spiffe_rustls::{
             authorizer, mtls_client, tls_client, tls_server, Error, TrustDomainPolicy,
