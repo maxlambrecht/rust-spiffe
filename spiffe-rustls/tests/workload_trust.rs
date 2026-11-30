@@ -436,6 +436,113 @@ mod probes {
     }
 
     #[tokio::test]
+    async fn one_way_tls_authenticates_only_the_server() {
+        use spiffe_rustls::{
+            authorizer, mtls_server, tls_client, tls_server, TerminalSourcePolicy,
+        };
+
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        let server_id = spiffe::X509Svid::parse_from_der(A, KA)
+            .unwrap()
+            .spiffe_id()
+            .clone();
+        let client = Arc::new(
+            tls_client(source.clone())
+                .authorize(authorizer::exact([server_id]).unwrap())
+                .with_alpn_protocols([b"h2"])
+                .build()
+                .unwrap(),
+        );
+        let (server, status) = tls_server(source.clone())
+            .with_alpn_protocols([b"http/1.1"])
+            .with_config_customizer(|config| {
+                assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+                config.alpn_protocols.insert(0, b"h2".to_vec());
+            })
+            .terminal_source_policy(TerminalSourcePolicy::FailClosed)
+            .build_with_status()
+            .unwrap();
+        assert!(status.current().available);
+        let server = Arc::new(server);
+
+        let (client_conn, server_conn) =
+            handshake(Arc::clone(&client), Arc::clone(&server)).unwrap();
+        assert_eq!(client_conn.alpn_protocol(), Some(b"h2".as_slice()));
+        assert_eq!(
+            client_conn
+                .peer_certificates()
+                .unwrap()
+                .first()
+                .unwrap()
+                .as_ref(),
+            A
+        );
+        assert!(server_conn.peer_certificates().is_none());
+
+        let mutual_server = Arc::new(mtls_server(source.clone()).build().unwrap());
+        assert_eq!(
+            handshake(Arc::clone(&client), mutual_server).unwrap_err(),
+            rustls::Error::NoCertificatesPresented
+        );
+
+        source.shutdown().await;
+        assert!(!status.current().available);
+        handshake(client, server).expect_err("closed source must stop serving its SVID");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn one_way_tls_client_enforces_authorization_and_trust_domain_policy() {
+        use spiffe_rustls::{
+            authorizer, mtls_client, tls_client, tls_server, Error, TrustDomainPolicy,
+        };
+
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        let server = Arc::new(tls_server(source.clone()).build().unwrap());
+        let denied_by_authorizer = tls_client(source.clone())
+            .authorize(authorizer::exact(["spiffe://example.org/not-the-server"]).unwrap())
+            .build()
+            .unwrap();
+        let denied_by_domain = tls_client(source.clone())
+            .trust_domain_policy(TrustDomainPolicy::LocalOnly(
+                "other.example".try_into().unwrap(),
+            ))
+            .build()
+            .unwrap();
+
+        let rustls::Error::Other(error) =
+            handshake(Arc::new(denied_by_authorizer), Arc::clone(&server)).unwrap_err()
+        else {
+            panic!("expected a SPIFFE authorization error");
+        };
+        assert!(matches!(
+            error.0.downcast_ref::<Error>(),
+            Some(Error::UnauthorizedSpiffeId(_))
+        ));
+        // An excluded trust domain leaves no signature schemes to advertise, so the
+        // handshake fails before certificate verification, exactly as in mTLS.
+        let mutual_denied_by_domain = mtls_client(source.clone())
+            .trust_domain_policy(TrustDomainPolicy::LocalOnly(
+                "other.example".try_into().unwrap(),
+            ))
+            .build()
+            .unwrap();
+        let one_way = handshake(Arc::new(denied_by_domain), Arc::clone(&server)).unwrap_err();
+        assert_eq!(
+            one_way,
+            rustls::Error::InvalidMessage(rustls::InvalidMessage::NoSignatureSchemes)
+        );
+        assert_eq!(
+            one_way,
+            handshake(Arc::new(mutual_denied_by_domain), server).unwrap_err()
+        );
+        source.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
     async fn denial_at_headers_trailers_and_reconnect_with_identical_recovery() {
         ensure_provider();
         for headers in [true, false] {
