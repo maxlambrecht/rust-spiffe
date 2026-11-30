@@ -38,8 +38,7 @@ use spiffe_rustls::{authorizer, mtls_client};
 
 let source = X509Source::new().await?;
 // Clones share one source; keep one to shut it down.
-let client_config = mtls_client(source.clone())
-    .authorize(authorizer::any())
+let client_config = mtls_client(source.clone(), authorizer::any())
     .build()?;
 ```
 
@@ -78,8 +77,7 @@ use std::sync::Arc;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = X509Source::new().await?;
     // Clones share one source; keep one to shut it down.
-    let client_config = mtls_client(source.clone())
-        .authorize(authorizer::any())
+    let client_config = mtls_client(source.clone(), authorizer::any())
         .build()?;
 
     let connector = TlsConnector::new(Arc::new(client_config));

@@ -359,14 +359,16 @@ mod probes {
     impl Configs {
         fn new(source: &spiffe::X509Source, policy: spiffe_rustls::TerminalSourcePolicy) -> Self {
             ensure_provider();
-            let (client, client_status) = spiffe_rustls::mtls_client(source.clone())
-                .terminal_source_policy(policy)
-                .build_with_status()
-                .unwrap();
-            let (server, server_status) = spiffe_rustls::mtls_server(source.clone())
-                .terminal_source_policy(policy)
-                .build_with_status()
-                .unwrap();
+            let (client, client_status) =
+                spiffe_rustls::mtls_client(source.clone(), spiffe_rustls::authorizer::any())
+                    .terminal_source_policy(policy)
+                    .build_with_status()
+                    .unwrap();
+            let (server, server_status) =
+                spiffe_rustls::mtls_server(source.clone(), spiffe_rustls::authorizer::any())
+                    .terminal_source_policy(policy)
+                    .build_with_status()
+                    .unwrap();
             Self {
                 client: Arc::new(client),
                 server: Arc::new(server),
@@ -448,15 +450,17 @@ mod probes {
             .spiffe_id()
             .clone();
         let client = Arc::new(
-            tls_client(source.clone())
-                .authorize(authorizer::exact([server_id.clone()]).unwrap())
-                .with_alpn_protocols([b"h2"])
-                .build()
-                .unwrap(),
+            tls_client(
+                source.clone(),
+                authorizer::exact([server_id.clone()]).unwrap(),
+            )
+            .alpn_protocols([b"h2"])
+            .build()
+            .unwrap(),
         );
         let (server, status) = tls_server(source.clone())
-            .with_alpn_protocols([b"http/1.1"])
-            .with_config_customizer(|config| {
+            .alpn_protocols([b"http/1.1"])
+            .config_customizer(|config| {
                 assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
                 config.alpn_protocols.insert(0, b"h2".to_vec());
             })
@@ -484,7 +488,11 @@ mod probes {
             server_id
         );
 
-        let mutual_server = Arc::new(mtls_server(source.clone()).build().unwrap());
+        let mutual_server = Arc::new(
+            mtls_server(source.clone(), authorizer::any())
+                .build()
+                .unwrap(),
+        );
         assert_eq!(
             handshake(Arc::clone(&client), mutual_server).unwrap_err(),
             rustls::Error::NoCertificatesPresented
@@ -497,19 +505,73 @@ mod probes {
     }
 
     #[tokio::test]
+    #[expect(deprecated, reason = "the deprecated names must keep forwarding")]
+    async fn deprecated_setter_names_forward_on_every_builder() {
+        use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_client, tls_server};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (source, _tx, _metrics, server_task) =
+            source(response(A, KA, CA, "", false), false).await;
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counter = |ran: &Arc<AtomicUsize>| {
+            let ran = Arc::clone(ran);
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+
+        let (hook, count) = (counter(&ran), Arc::clone(&ran));
+        let mtls_client_cfg = mtls_client(source.clone(), authorizer::any())
+            .with_alpn_protocols([b"h2"])
+            .with_config_customizer(move |_| hook())
+            .build()
+            .unwrap();
+        assert_eq!(mtls_client_cfg.alpn_protocols, [b"h2".to_vec()]);
+
+        let hook = counter(&ran);
+        let tls_client_cfg = tls_client(source.clone(), authorizer::any())
+            .with_alpn_protocols([b"h2"])
+            .with_config_customizer(move |_| hook())
+            .build()
+            .unwrap();
+        assert_eq!(tls_client_cfg.alpn_protocols, [b"h2".to_vec()]);
+
+        let hook = counter(&ran);
+        let mtls_server_cfg = mtls_server(source.clone(), authorizer::any())
+            .with_alpn_protocols([b"h2"])
+            .with_config_customizer(move |_| hook())
+            .build()
+            .unwrap();
+        assert_eq!(mtls_server_cfg.alpn_protocols, [b"h2".to_vec()]);
+
+        let hook = counter(&ran);
+        let tls_server_cfg = tls_server(source)
+            .with_alpn_protocols([b"h2"])
+            .with_config_customizer(move |_| hook())
+            .build()
+            .unwrap();
+        assert_eq!(tls_server_cfg.alpn_protocols, [b"h2".to_vec()]);
+
+        assert_eq!(count.load(Ordering::SeqCst), 4);
+        server_task.abort();
+    }
+
+    #[tokio::test]
     async fn own_trust_domain_policy_uses_the_source_svid_domain() {
-        use spiffe_rustls::{mtls_client, mtls_server, TerminalSourcePolicy, TrustDomainPolicy};
+        use spiffe_rustls::{
+            authorizer, mtls_client, mtls_server, TerminalSourcePolicy, TrustDomainPolicy,
+        };
 
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
         let client = Arc::new(
-            mtls_client(source.clone())
+            mtls_client(source.clone(), authorizer::any())
                 .trust_domain_policy(TrustDomainPolicy::OwnTrustDomain)
                 .build()
                 .unwrap(),
         );
         let server = Arc::new(
-            mtls_server(source.clone())
+            mtls_server(source.clone(), authorizer::any())
                 .trust_domain_policy(TrustDomainPolicy::OwnTrustDomain)
                 .terminal_source_policy(TerminalSourcePolicy::FailClosed)
                 .build()
@@ -532,11 +594,13 @@ mod probes {
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
         let server = Arc::new(tls_server(source.clone()).build().unwrap());
-        let denied_by_authorizer = tls_client(source.clone())
-            .authorize(authorizer::exact(["spiffe://example.org/not-the-server"]).unwrap())
-            .build()
-            .unwrap();
-        let denied_by_domain = tls_client(source.clone())
+        let denied_by_authorizer = tls_client(
+            source.clone(),
+            authorizer::exact(["spiffe://example.org/not-the-server"]).unwrap(),
+        )
+        .build()
+        .unwrap();
+        let denied_by_domain = tls_client(source.clone(), authorizer::any())
             .trust_domain_policy(TrustDomainPolicy::LocalOnly(
                 "other.example".try_into().unwrap(),
             ))
@@ -554,7 +618,7 @@ mod probes {
         ));
         // An excluded trust domain leaves no signature schemes to advertise, so the
         // handshake fails before certificate verification, exactly as in mTLS.
-        let mutual_denied_by_domain = mtls_client(source.clone())
+        let mutual_denied_by_domain = mtls_client(source.clone(), authorizer::any())
             .trust_domain_policy(TrustDomainPolicy::LocalOnly(
                 "other.example".try_into().unwrap(),
             ))

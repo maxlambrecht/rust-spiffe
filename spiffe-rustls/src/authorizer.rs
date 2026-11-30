@@ -42,9 +42,9 @@ impl Authorizer for Box<dyn Authorizer> {
 /// By default (`TrustDomainPolicy::AnyInBundleSet`), every trust domain in the source
 /// bundle set is accepted.
 ///
-/// This is the default authorizer for client and server builders. Production
-/// deployments should usually configure a more specific authorizer, such as
-/// [`exact`] or [`trust_domains`].
+/// Builders require an explicit authorizer, so this is chosen deliberately.
+/// Production deployments should usually pass a more specific authorizer, such
+/// as [`exact`] or [`trust_domains`].
 #[must_use]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Any;
@@ -207,8 +207,8 @@ impl Authorizer for TrustDomainAllowList {
 /// (e.g., application-level RBAC). Authentication (certificate verification)
 /// still applies.
 ///
-/// This is the default authorizer for client and server builders. Production
-/// deployments should usually configure a more specific authorizer.
+/// Builders require an explicit authorizer, so this is chosen deliberately.
+/// Production deployments should usually pass a more specific authorizer.
 ///
 /// Returns a zero-sized `Any` value that can be used directly.
 ///
@@ -436,7 +436,9 @@ mod tests {
 
     #[test]
     fn test_local_only_still_accepts_domain_converted_from_path() {
-        let policy = crate::LocalOnly("spiffe://example.org/workload".try_into().unwrap());
+        let policy = crate::TrustDomainPolicy::LocalOnly(
+            "spiffe://example.org/workload".try_into().unwrap(),
+        );
         assert!(policy.allows(&TrustDomain::new("example.org").unwrap()));
         assert!(!policy.allows(&TrustDomain::new("other.org").unwrap()));
     }

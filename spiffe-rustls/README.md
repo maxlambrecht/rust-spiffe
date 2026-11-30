@@ -34,12 +34,14 @@ let source = spiffe::X509Source::new().await?;
 
 // Authorize only specific server SPIFFE IDs. Clones share one source;
 // keep one to shut it down.
-let client_cfg = mtls_client(source.clone())
-    .authorize(authorizer::exact([
+let client_cfg = mtls_client(
+    source.clone(),
+    authorizer::exact([
         "spiffe://example.org/myservice",
         "spiffe://example.org/myservice2",
-    ])?)
-    .build()?;
+    ])?,
+)
+.build()?;
 
 // ... use `client_cfg` ...
 
@@ -68,9 +70,11 @@ live workload SVID without requesting a client certificate.
 ```rust
 use spiffe_rustls::{authorizer, tls_client, tls_server};
 
-let client_cfg = tls_client(client_source)
-    .authorize(authorizer::exact(["spiffe://example.org/myservice"])?)
-    .build()?;
+let client_cfg = tls_client(
+    client_source,
+    authorizer::exact(["spiffe://example.org/myservice"])?,
+)
+.build()?;
 let server_cfg = tls_server(server_source).build()?;
 ```
 
@@ -100,10 +104,10 @@ when the source closes or its TLS watcher terminates. Neither policy resurrects
 withdrawn, pending, expired, or failed material.
 
 ```rust
-use spiffe_rustls::{mtls_client, TerminalSourcePolicy};
+use spiffe_rustls::{authorizer, mtls_client, TerminalSourcePolicy};
 
 let source = spiffe::X509Source::new().await?;
-let (config, mut status) = mtls_client(source)
+let (config, mut status) = mtls_client(source, authorizer::any())
     .terminal_source_policy(TerminalSourcePolicy::FailClosed)
     .build_with_status()?;
 let observation = status.current();
@@ -190,11 +194,13 @@ Authorization is applied **after** cryptographic verification succeeds.
 The crate provides a strongly-typed `Authorizer` trait and constructors for
 common authorization strategies.
 
-The default authorizer is `authorizer::any()`. It accepts any authenticated SPIFFE ID
-from any trust domain accepted by the configured trust-domain policy. By default, this
-means every trust domain in the source bundle set. Production deployments should usually
-configure a more specific authorizer, such as an exact SPIFFE ID allow-list or a
-trust-domain allow-list.
+The authorizer is a required argument of `mtls_client`, `mtls_server` and
+`tls_client`; there is no default, and omitting it does not compile.
+`authorizer::any()` accepts any authenticated SPIFFE ID from any trust domain
+accepted by the configured trust-domain policy; by default that is every trust
+domain in the source bundle set. Pass it only when that is intended. Production
+deployments should usually pass a more specific authorizer, such as an exact
+SPIFFE ID allow-list or a trust-domain allow-list.
 
 ### Common authorization patterns
 
@@ -248,14 +254,14 @@ use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 
 let source = spiffe::X509Source::new().await?;
 
-let client_cfg = mtls_client(source)
-    .authorize(authorizer::exact([
-        "spiffe://example.org/myservice",
-    ])?)
+let client_cfg = mtls_client(
+    source,
+    authorizer::exact(["spiffe://example.org/myservice"])?,
+)
     .trust_domain_policy(
         TrustDomainPolicy::LocalOnly("example.org".try_into()?)
     )
-    .with_alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
+    .alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
     .build()?;
 ```
 
@@ -277,14 +283,11 @@ use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 
 let source = spiffe::X509Source::new().await?;
 
-let server_cfg = mtls_server(source)
-    .authorize(authorizer::trust_domains([
-        "example.org",
-    ])?)
+let server_cfg = mtls_server(source, authorizer::trust_domains(["example.org"])?)
     .trust_domain_policy(
         TrustDomainPolicy::LocalOnly("example.org".try_into()?)
     )
-    .with_alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
+    .alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
     .build()?;
 ```
 
@@ -298,19 +301,19 @@ Configure ALPN protocols for protocol negotiation during the TLS handshake.
 Protocols are advertised in order of preference (most preferred first):
 
 ```rust
-use spiffe_rustls::mtls_client;
+use spiffe_rustls::{authorizer, mtls_client};
 
 let source = spiffe::X509Source::new().await?;
 
 // HTTP/2 preferred, HTTP/1.1 fallback
-let config = mtls_client(source)
-    .with_alpn_protocols([b"h2".as_ref(), b"http/1.1".as_ref()])
+let config = mtls_client(source.clone(), authorizer::any())
+    .alpn_protocols([b"h2".as_ref(), b"http/1.1".as_ref()])
     .build()?;
 
 // Also accepts owned vectors
 let protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-let config = mtls_client(source)
-    .with_alpn_protocols(protocols)
+let config = mtls_client(source.clone(), authorizer::any())
+    .alpn_protocols(protocols)
     .build()?;
 ```
 
@@ -320,17 +323,17 @@ Common protocols:
 
 #### Config Customization (Advanced)
 
-For configuration not directly exposed by the builder, use `with_config_customizer`.
+For configuration not directly exposed by the builder, use `config_customizer`.
 The customizer runs **last**, after all other builder settings (including ALPN)
 have been applied, and gives direct access to the underlying rustls configuration:
 
 ```rust
-use spiffe_rustls::mtls_server;
+use spiffe_rustls::{authorizer, mtls_server};
 
 let source = spiffe::X509Source::new().await?;
 
-let config = mtls_server(source)
-    .with_config_customizer(|cfg| {
+let config = mtls_server(source, authorizer::any())
+    .config_customizer(|cfg| {
         // Example: adjust cipher suite preferences
         // cfg.cipher_suites = ...;
     })
@@ -473,7 +476,7 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
 * Certificates must contain **exactly one** SPIFFE ID URI SAN
 * Trust bundles are sourced exclusively from the Workload API
 * The default trust-domain policy accepts any trust domain present in the source bundle set
-* The default authorizer accepts any authenticated SPIFFE ID from any trust domain accepted by the configured trust-domain policy. By default, this means every trust domain in the source bundle set.
+* `authorizer::any()` accepts any authenticated SPIFFE ID from any trust domain accepted by the configured trust-domain policy. By default, this means every trust domain in the source bundle set. Builders require an explicit authorizer, so it is never applied implicitly.
 * Authorization runs **after** cryptographic verification
 * Every non-anchor issuer in an accepted path must permit certificate signing when
   `KeyUsage` is present. Malformed or duplicate `KeyUsage` makes an issuer ineligible.
