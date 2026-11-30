@@ -82,6 +82,7 @@ pub use policy::TrustDomainPolicy::{AllowList, AnyInBundleSet, LocalOnly};
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
 pub use spiffe::{SpiffeId, TrustDomain};
+pub use verifier::peer_spiffe_id;
 
 /// Builds one-way TLS client configurations from a live SPIFFE source.
 ///

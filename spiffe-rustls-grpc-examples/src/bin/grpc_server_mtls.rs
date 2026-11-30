@@ -1,8 +1,9 @@
 #![expect(missing_docs, reason = "example")]
 
 use spiffe::{TrustDomain, X509Source};
-use spiffe_rustls::{authorizer, mtls_server, LocalOnly};
+use spiffe_rustls::{authorizer, mtls_server, peer_spiffe_id, LocalOnly};
 use tonic::{Request, Response, Status};
+use tonic_rustls::server::{TcpConnectInfo, TlsConnectInfo};
 use tonic_rustls::Server;
 
 #[expect(
@@ -32,9 +33,20 @@ impl Greeter for MyGreeter {
         &self,
         request: Request<HelloRequest>,
     ) -> Result<Response<HelloReply>, Status> {
+        // The mTLS verifier has already authenticated and authorized the caller.
+        // `Request::peer_certs` does not see these connections because tonic-rustls
+        // stores its own `TlsConnectInfo` type, so read the extension directly.
+        let caller = request
+            .extensions()
+            .get::<TlsConnectInfo<TcpConnectInfo>>()
+            .and_then(TlsConnectInfo::peer_certs)
+            .ok_or_else(|| Status::unauthenticated("no peer certificates"))
+            .and_then(|certs| {
+                peer_spiffe_id(&certs).map_err(|e| Status::unauthenticated(e.to_string()))
+            })?;
         let name = request.into_inner().name;
         Ok(Response::new(HelloReply {
-            message: format!("hello, {name}"),
+            message: format!("hello, {name}, caller {caller}"),
         }))
     }
 }
