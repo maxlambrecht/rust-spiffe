@@ -28,7 +28,10 @@ mod tests {
     use spiffe::SpiffeId;
     use spiffe_rustls_tokio::{Error, PeerIdentity, TlsAcceptor, TlsConnector};
     use std::{io::ErrorKind, sync::Arc};
-    use tokio::{io::AsyncWriteExt as _, net::TcpListener};
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::TcpListener,
+    };
 
     const VERSIONS: [&SupportedProtocolVersion; 2] =
         [&rustls::version::TLS12, &rustls::version::TLS13];
@@ -316,6 +319,40 @@ mod tests {
                 connected.map(|(_stream, identity)| identity),
                 ExpectedIdentity::Present(SERVER_ID),
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_and_data_flow_over_non_tcp_transport() {
+        for version in VERSIONS {
+            let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+            let acceptor = TlsAcceptor::new(Arc::new(server_config(version, &SERVER, Some(CA))));
+            let connector = TlsConnector::new(Arc::new(client_config(version, Some(&CLIENT), CA)));
+            let (accepted, connected) = tokio::join!(
+                within("accept over duplex", acceptor.accept(server_io)),
+                within(
+                    "connect over duplex",
+                    connector.connect(server_name(), client_io)
+                ),
+            );
+            let (mut server_stream, client_identity) = accepted.unwrap();
+            let (mut client_stream, server_identity) = connected.unwrap();
+            assert_eq!(client_identity.spiffe_id().unwrap().to_string(), CLIENT_ID);
+            assert_eq!(server_identity.spiffe_id().unwrap().to_string(), SERVER_ID);
+
+            let (written, read) = tokio::join!(
+                async {
+                    client_stream.write_all(b"ping").await.unwrap();
+                    client_stream.flush().await.unwrap();
+                },
+                async {
+                    let mut buf = [0u8; 4];
+                    server_stream.read_exact(&mut buf).await.unwrap();
+                    buf
+                },
+            );
+            let () = written;
+            assert_eq!(&read, b"ping");
         }
     }
 

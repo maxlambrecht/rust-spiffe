@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::identity::{extract_peer_identity_from_server, PeerIdentity};
 use rustls::ServerConfig;
 use std::sync::Arc;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 
@@ -67,7 +67,10 @@ impl TlsAcceptor {
         Self::from(config)
     }
 
-    /// Accepts a TLS connection from the given TCP stream.
+    /// Accepts a TLS connection over the given transport.
+    ///
+    /// `IO` is any `AsyncRead + AsyncWrite + Unpin` transport, such as a
+    /// `TcpStream`, a Unix socket or an in-memory duplex stream.
     ///
     /// After a successful TLS handshake, the peer's SPIFFE ID is extracted from
     /// their certificate and returned along with the TLS stream.
@@ -80,10 +83,10 @@ impl TlsAcceptor {
     /// - rustls rejects the handshake ([`Error::Rustls`]).
     /// - An I/O error occurs during the handshake ([`Error::Io`]).
     /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
-    pub async fn accept(
-        &self,
-        stream: TcpStream,
-    ) -> Result<(TlsStream<TcpStream>, PeerIdentity), Error> {
+    pub async fn accept<IO>(&self, stream: IO) -> Result<(TlsStream<IO>, PeerIdentity), Error>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin,
+    {
         let tls_stream = self
             .inner
             .accept(stream)
