@@ -207,6 +207,13 @@ anchor is outside the protection this library can provide.
   would otherwise issue TLS 1.2 tickets. A verifier whose crypto provider differs
   from the configuration's may advertise signature schemes the handshake cannot
   use. The client verifier always requires a client certificate.
+- `server_cert_resolver` and `client_cert_resolver` build the resolvers the
+  configuration builders install, through the same material path. They present the
+  SVID of the newest converted source revision and present nothing while no usable
+  material is available, including after closure under `FailClosed`. They load the
+  SVID key with their own crypto provider. A caller's verifier that wraps ours owns
+  the result: it must call ours first and return its error, as the documented
+  example does.
 - No bundle from another trust domain is used as a fallback. Missing material,
   malformed identities, lock/cache failures that prevent safe validation, and
   unsupported algorithms fail closed.

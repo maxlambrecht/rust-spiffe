@@ -32,7 +32,8 @@
 //! configuration builders install, with the same checks, rotation and source lifecycle.
 //! Pass that configuration through [`disable_client_resumption`] or
 //! [`disable_server_resumption`], because rustls does not call the verifier on a resumed
-//! handshake.
+//! handshake. To add a check of your own, wrap a verifier as shown in
+//! [`SpiffeServerCertVerifier`].
 //!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.

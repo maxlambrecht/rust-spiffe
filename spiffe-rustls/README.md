@@ -87,22 +87,33 @@ let client_cfg = tls_client(
 let server_cfg = tls_server(server_source).build()?;
 ```
 
-## Verifiers for your own configuration
+## Verifiers and resolvers for your own configuration
 
 To keep building the rustls configuration yourself, for example to choose cipher
-suites, a certificate resolver or a FIPS provider, install only the SPIFFE
-verifier. `server_cert_verifier` and `client_cert_verifier` build the verifiers that
-`mtls_client` and `mtls_server` install, with the same checks, error mapping and
-source lifecycle:
+suites or a FIPS provider, install only the SPIFFE pieces you need. They are the
+ones `mtls_client` and `mtls_server` install, with the same checks, error mapping,
+rotation and source lifecycle:
+
+| Function               | Builds                     | Install in a     | Role                               |
+| ---------------------- | -------------------------- | ---------------- | ---------------------------------- |
+| `server_cert_verifier` | `SpiffeServerCertVerifier` | `ClientConfig`   | authenticates the server           |
+| `client_cert_resolver` | `SpiffeClientCertResolver` | `ClientConfig`   | presents the client's SVID         |
+| `client_cert_verifier` | `SpiffeClientCertVerifier` | `ServerConfig`   | authenticates the client           |
+| `server_cert_resolver` | `SpiffeServerCertResolver` | `ServerConfig`   | presents the server's SVID         |
 
 ```rust
-use spiffe_rustls::{authorizer, disable_client_resumption, server_cert_verifier};
+use spiffe_rustls::{
+    authorizer, client_cert_resolver, disable_client_resumption, server_cert_verifier,
+};
 use std::sync::Arc;
 
 let source = spiffe::X509Source::new().await?;
 let provider = Arc::new(rustls::crypto::ring::default_provider());
 
-let verifier = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
+let verifier = server_cert_verifier(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
+    .crypto_provider(Arc::clone(&provider))
+    .build()?;
+let resolver = client_cert_resolver(source)
     .crypto_provider(Arc::clone(&provider))
     .build()?;
 
@@ -110,23 +121,32 @@ let mut config = rustls::ClientConfig::builder_with_provider(provider)
     .with_safe_default_protocol_versions()?
     .dangerous()
     .with_custom_certificate_verifier(verifier)
-    .with_client_cert_resolver(my_resolver);
+    .with_client_cert_resolver(resolver);
 disable_client_resumption(&mut config);
 ```
 
-The verifier owns only certificate verification. Your configuration must:
+Your configuration must:
 
 * disable session resumption, because rustls does not call the verifier on a
   resumed handshake. Pass client configurations through `disable_client_resumption`
   and server configurations through `disable_server_resumption`, after any other
   change to their session settings. The server helper also removes the ticketer,
   which would otherwise issue TLS 1.2 tickets;
-* use the verifier's crypto provider, so the signature schemes it advertises are
-  ones it can check.
+* use the same crypto provider as the verifiers and resolvers: the verifiers
+  advertise the signature schemes they can check, and the resolvers load the SVID
+  key with their provider.
 
 The client verifier always requires a client certificate. The source must have a
-usable X.509-SVID, as for `tls_client`. Use `build_with_status` to observe the
-verifier's material.
+usable X.509-SVID, also for a verifier, which presents none. A resolver presents no
+certificate while the source has no usable SVID, or after the source closes under
+the default `TerminalSourcePolicy::FailClosed`, so the handshake fails. Use
+`build_with_status` to observe each piece's material. Each verifier and resolver
+watches the source separately.
+
+To add a check that SPIFFE authentication does not make, for example a revocation
+list, wrap the verifier in your own `ServerCertVerifier` or `ClientCertVerifier`:
+call it first, then run your check, and delegate the other methods. The
+`SpiffeServerCertVerifier` documentation has a complete example.
 
 Without rustls, or to verify a chain outside a handshake, use
 `spiffe::svid::x509::verify_chain` (feature `x509-verify` of `spiffe`).
@@ -647,7 +667,7 @@ Performance characteristics:
 ## Architecture
 
 `spiffe-rustls` builds `rustls::ClientConfig` and `rustls::ServerConfig` from `spiffe::X509Source`,
-or only the certificate verifiers for configurations you build.
+or only the certificate verifiers and resolvers for configurations you build.
 Authorization is applied **after** TLS verification succeeds, ensuring cryptographic security before policy checks.
 
 ---

@@ -725,6 +725,107 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 /// [`Error`] documentation.
 ///
 /// Clones share their caches and their source material.
+///
+/// # Adding a check
+///
+/// To check something SPIFFE authentication does not, wrap the verifier in your
+/// own [`ServerCertVerifier`](rustls::client::danger::ServerCertVerifier). Run your
+/// check only after `verify_server_cert` succeeds, and delegate the other methods,
+/// so the handshake signatures are still checked with this verifier's provider. The
+/// same works for [`SpiffeClientCertVerifier`] and
+/// [`ClientCertVerifier`](rustls::server::danger::ClientCertVerifier).
+///
+/// This example also rejects servers whose leaf serial number is on a revocation
+/// list the application keeps, using `x509-parser` to read the serial number:
+///
+/// ```no_run
+/// use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+/// use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+/// use rustls::{CertificateError, DigitallySignedStruct, Error, SignatureScheme};
+/// use spiffe_rustls::{authorizer, server_cert_verifier, SpiffeServerCertVerifier};
+/// use std::collections::HashSet;
+/// use std::sync::{Arc, RwLock};
+///
+/// #[derive(Debug)]
+/// struct WithRevocationList {
+///     spiffe: Arc<SpiffeServerCertVerifier>,
+///     revoked_serials: Arc<RwLock<HashSet<Vec<u8>>>>,
+/// }
+///
+/// impl ServerCertVerifier for WithRevocationList {
+///     fn verify_server_cert(
+///         &self,
+///         end_entity: &CertificateDer<'_>,
+///         intermediates: &[CertificateDer<'_>],
+///         server_name: &ServerName<'_>,
+///         ocsp_response: &[u8],
+///         now: UnixTime,
+///     ) -> Result<ServerCertVerified, Error> {
+///         // SPIFFE authentication and authorization come first.
+///         let verified = self.spiffe.verify_server_cert(
+///             end_entity,
+///             intermediates,
+///             server_name,
+///             ocsp_response,
+///             now,
+///         )?;
+///         let (_, leaf) = x509_parser::parse_x509_certificate(end_entity)
+///             .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+///         let revoked = self
+///             .revoked_serials
+///             .read()
+///             .map_err(|_| Error::General("revocation list unavailable".into()))?
+///             .contains(leaf.raw_serial());
+///         if revoked {
+///             return Err(Error::InvalidCertificate(CertificateError::Revoked));
+///         }
+///         Ok(verified)
+///     }
+///
+///     fn verify_tls12_signature(
+///         &self,
+///         message: &[u8],
+///         cert: &CertificateDer<'_>,
+///         dss: &DigitallySignedStruct,
+///     ) -> Result<HandshakeSignatureValid, Error> {
+///         self.spiffe.verify_tls12_signature(message, cert, dss)
+///     }
+///
+///     fn verify_tls13_signature(
+///         &self,
+///         message: &[u8],
+///         cert: &CertificateDer<'_>,
+///         dss: &DigitallySignedStruct,
+///     ) -> Result<HandshakeSignatureValid, Error> {
+///         self.spiffe.verify_tls13_signature(message, cert, dss)
+///     }
+///
+///     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+///         self.spiffe.supported_verify_schemes()
+///     }
+/// }
+///
+/// # #[cfg(feature = "ring")]
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = spiffe::X509Source::new().await?;
+/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let spiffe = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
+///     .crypto_provider(Arc::clone(&provider))
+///     .build()?;
+/// let verifier = WithRevocationList {
+///     spiffe,
+///     revoked_serials: Arc::new(RwLock::new(HashSet::new())),
+/// };
+///
+/// let mut config = rustls::ClientConfig::builder_with_provider(provider)
+///     .with_safe_default_protocol_versions()?
+///     .dangerous()
+///     .with_custom_certificate_verifier(Arc::new(verifier))
+///     .with_no_client_auth();
+/// spiffe_rustls::disable_client_resumption(&mut config);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct SpiffeServerCertVerifier {
     provider: Arc<dyn MaterialProvider>,
