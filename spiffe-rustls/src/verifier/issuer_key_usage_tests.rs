@@ -26,6 +26,8 @@ macro_rules! fixture {
 mod leaf_basic_constraints_tests;
 #[path = "rejection_mapping_tests.rs"]
 mod rejection_mapping_tests;
+#[path = "verify_chain_parity_tests.rs"]
+mod verify_chain_parity_tests;
 
 #[derive(Clone, Copy, Debug)]
 enum Role {
