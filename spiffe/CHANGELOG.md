@@ -15,6 +15,7 @@
 
 ### Added
 
+- `x509-verify` feature with `svid::x509::verify_chain`, which verifies a peer's X.509-SVID certificate chain, like go-spiffe's `x509svid.Verify`. It validates the leaf as an X509-SVID leaf, selects only the bundle of the leaf's trust domain from a `BundleSource`, and validates the path with `rustls-webpki` at a configurable time. It returns a `VerifiedX509Svid` with the peer's SPIFFE ID and the path that verified. Intermediates whose `KeyUsage` lacks `keyCertSign` are not used, as in `spiffe-rustls`. `X509VerifyOptions` takes the allowed signature algorithms (the feature adds no crypto backend), the time, and an `X509KeyPurpose` (any EKU by default, or the TLS server or client role). `X509SvidError` gains the feature-gated variants `BundleNotFound`, `BundleSourceError`, `InvalidChain` (with `X509VerificationError` and `X509VerificationErrorKind`) and `InvalidVerificationTime`. The function does not authorize the peer.
 - `X509SourceState::last_rejection()` and `consecutive_rejections()` report rejected Workload API responses after initial synchronization. Rejections retain the current material and revision. The next accepted response clears the diagnostic, even if it carries unchanged material.
 - `MetricsErrorKind::NoIdentityIssued` (`"no_identity_issued"`) for `X509Source` and `JwtSource`, recorded when the material RPC reports that no identity is issued, during initial synchronization and steady state. `InitialSyncFailed` is still recorded once per failed initial attempt.
 

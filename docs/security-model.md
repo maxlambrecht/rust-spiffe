@@ -58,12 +58,24 @@ anchor is outside the protection this library can provide.
 - `X509Svid::parse_from_der` checks the SPIFFE certificate profile, but does not
   by itself establish chain trust, verify certificate signatures, prove that the
   private key matches the leaf, or reject a certificate solely because its
-  validity window is not current. Callers must use a validating consumer such as
-  the rustls integration when authenticating a peer.
+  validity window is not current. Callers must use a validating consumer, such as
+  the rustls integration or `svid::x509::verify_chain`, when authenticating a peer.
 - X.509 bundles remain associated with an explicit `TrustDomain`. Bundle parsing
   validates certificate encoding; cryptographic path validation is performed by
-  the TLS verifier against the bundle selected for the presented SPIFFE ID's
-  trust domain.
+  the `spiffe-rustls` verifiers or `svid::x509::verify_chain`, against the bundle
+  selected for the presented SPIFFE ID's trust domain.
+- `svid::x509::verify_chain` (`x509-verify` feature) rejects chains longer than
+  16 certificates before parsing, applies the X509-SVID leaf profile above to the
+  first certificate, and fetches only the bundle of the leaf's trust domain; a
+  bundle source error or missing bundle fails closed. `rustls-webpki` validates
+  the path to that bundle with the caller's signature algorithms at one time
+  observation, which must not precede the Unix epoch. The intermediate `KeyUsage`
+  rule of the TLS verifiers below applies, and an intermediate this crate cannot
+  parse is not used either. URI name constraints are unsupported and reject. The
+  extended key usage is not checked unless the caller requests a TLS role, as in
+  go-spiffe. The function authenticates only: it neither authorizes the SPIFFE ID
+  nor restricts trust domains beyond the bundle source, and it does not check
+  revocation or DNS names.
 
 ### JWT-SVIDs and JWT bundles
 

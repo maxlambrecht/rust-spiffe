@@ -112,6 +112,38 @@ while let Some(update) = stream.next().await {
 }
 ```
 
+### Verify a peer's X.509-SVID chain
+
+With the `x509-verify` feature, `svid::x509::verify_chain` authenticates a
+certificate chain a peer presented, for example in your own rustls verifier or
+another TLS stack. It is the counterpart of go-spiffe's `x509svid.Verify`. It
+validates the leaf as an X509-SVID leaf (exactly one URI SAN, no CA or signing
+usage, `digitalSignature` set), takes only the bundle of the leaf's trust
+domain from a `BundleSource` such as `X509Source` or `X509BundleSet`, and
+validates the path to that bundle with `rustls-webpki`.
+
+The feature adds no crypto backend: pass the signature algorithms, for example
+from the rustls `CryptoProvider` your TLS configuration uses.
+
+```rust
+use spiffe::svid::x509::{verify_chain, X509KeyPurpose, X509VerifyOptions};
+
+// `peer_chain`: the presented certificates, leaf first, as DER.
+let options = X509VerifyOptions::new(provider.signature_verification_algorithms.all)
+    .key_purpose(X509KeyPurpose::ClientAuth);
+let peer = verify_chain(&peer_chain, &source, &options)?;
+
+// Authorize the peer before trusting it: a federated bundle set
+// authenticates IDs from other trust domains too.
+if peer.spiffe_id().trust_domain().as_str() != "example.org" {
+    return Err("unexpected trust domain".into());
+}
+```
+
+`verify_chain` does not authorize the peer, check revocation, or match DNS names.
+With `rustls`, `spiffe-rustls` provides complete verifiers that also apply an
+authorizer and follow source updates.
+
 ---
 
 ## `X509Source` (recommended)
@@ -490,6 +522,12 @@ All features are additive and opt-in. The crate has **no default features** (`de
 Enables X.509 SVID and bundle types plus parsing. Gates X.509 dependencies (`x509-parser`, `pkcs8`, `zeroize`).
 
 **Note:** Most users should enable `x509-source` instead, which includes this feature automatically.
+
+#### `x509-verify`
+
+Enables `svid::x509::verify_chain`, which verifies a peer's X.509-SVID chain against the bundle of its trust
+domain. Includes `x509` and adds `rustls-webpki` and `rustls-pki-types` without a crypto backend; callers pass the
+signature algorithms.
 
 #### `transport`
 
