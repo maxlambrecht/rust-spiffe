@@ -41,6 +41,13 @@
 //!
 //! To add other metadata to each request, use [`SecurityHeader::with_interceptor`].
 //!
+//! The `broker-api-server` feature adds the generated server: the `pb::spiffe::broker::api_server`
+//! module, with the `Api` trait and the `ApiServer` service. A provider implements `Api`, and so
+//! does a fake provider in a broker's tests. Each method of `Api` that the provider does not
+//! implement answers `Unimplemented`, so an RPC added to the Broker API does not break a provider.
+//! The generated server does not check the security header or the caller's SPIFFE ID. The
+//! provider must check both.
+//!
 //! `broker-api` is experimental and may change in a semver-incompatible release. While
 //! `spiffe` remains pre-1.0, breaking changes require a minor version bump; patch releases
 //! remain compatible. The generated types also expose `prost` and `tonic`, so a major upgrade
@@ -75,6 +82,17 @@ use tonic::metadata::{Ascii, MetadataKey, MetadataValue};
     missing_docs,
     unused_qualifications,
     unused_results
+)]
+// The generated server, which compiles only with `broker-api-server`.
+#[cfg_attr(
+    feature = "broker-api-server",
+    expect(
+        clippy::allow_attributes,
+        clippy::clone_on_ref_ptr,
+        clippy::default_trait_access,
+        clippy::missing_const_for_fn,
+        clippy::too_many_lines
+    )
 )]
 pub mod pb {
     pub mod spiffe {
@@ -416,5 +434,75 @@ mod tests {
             .expect_err("interceptor should fail");
         assert_eq!(err.code(), tonic::Code::Internal);
         assert_eq!(err.message(), "token expired");
+    }
+
+    // A broker can test against a fake provider that implements only the RPCs it needs. The
+    // generated client calls the generated server in-process, through the security header,
+    // and an RPC that the provider does not implement answers `Unimplemented`.
+    #[cfg(feature = "broker-api-server")]
+    #[tokio::test]
+    async fn generated_server_serves_the_generated_client() {
+        use crate::broker_api::pb::spiffe::broker::api_client::ApiClient;
+        use crate::broker_api::pb::spiffe::broker::api_server::{Api, ApiServer};
+        use crate::broker_api::pb::spiffe::broker::{
+            FetchJwtsvidRequest, SubscribeToX509svidRequest,
+        };
+        use tonic::codegen::{tokio_stream, BoxStream};
+        use tonic::{Request, Response, Status};
+
+        struct Provider;
+
+        #[tonic::async_trait]
+        impl Api for Provider {
+            async fn subscribe_to_x509svid(
+                &self,
+                request: Request<SubscribeToX509svidRequest>,
+            ) -> Result<Response<BoxStream<SubscribeToX509svidResponse>>, Status> {
+                if request.metadata().get(BROKER_HEADER_KEY) != Some(&*PARSED_HEADER_VALUE) {
+                    return Err(Status::unauthenticated("no security header"));
+                }
+                if request.into_inner().reference != Some(WorkloadReference::from(pod())) {
+                    return Err(Status::invalid_argument("unexpected reference"));
+                }
+                let svid = X509svid {
+                    spiffe_id: "spiffe://example.org/web".into(),
+                    ..Default::default()
+                };
+                let response = SubscribeToX509svidResponse {
+                    svids: vec![svid],
+                    ..Default::default()
+                };
+                Ok(Response::new(Box::pin(tokio_stream::iter([Ok(response)]))))
+            }
+        }
+
+        let mut client =
+            ApiClient::with_interceptor(ApiServer::new(Provider), SecurityHeader::new());
+        let request = SubscribeToX509svidRequest {
+            reference: Some(WorkloadReference::from(pod())),
+        };
+        let mut stream = client
+            .subscribe_to_x509svid(request)
+            .await
+            .expect("subscribe")
+            .into_inner();
+        let message = stream
+            .message()
+            .await
+            .expect("message")
+            .expect("one message");
+        let ids: Vec<&str> = message
+            .svids
+            .iter()
+            .map(|svid| svid.spiffe_id.as_str())
+            .collect();
+        assert_eq!(ids, ["spiffe://example.org/web"]);
+        assert!(stream.message().await.expect("end of stream").is_none());
+
+        let status = client
+            .fetch_jwtsvid(FetchJwtsvidRequest::default())
+            .await
+            .expect_err("not implemented by the provider");
+        assert_eq!(status.code(), tonic::Code::Unimplemented);
     }
 }

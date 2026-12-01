@@ -148,7 +148,7 @@ secret-inventory: lock-check
 # -----------------------------------------------------------------------------
 # spiffe: dev lanes should be meaningful (spiffe has no default features).
 SPIFFE_DEV_FEATURES := \
-  x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,tracing,broker-api
+  x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,tracing,broker-api-server
 
 # The no-features lane builds spiffe-rustls without a crypto backend, as an
 # application supplying its own rustls CryptoProvider (for example FIPS) does.
@@ -189,7 +189,8 @@ SPIFFE_ALL_FEATURES := \
   x509-source,x509-verify \
   jwt-source,logging \
   jwt-source,tracing \
-  broker-api
+  broker-api \
+  broker-api-server
 
 RUSTLS_ALL_FEATURES := \
   $(DEFAULT_LANE) \
@@ -211,6 +212,7 @@ SPIFFE_CI_FEATURES := \
   x509 \
   x509-verify \
   broker-api \
+  broker-api-server \
   jwt \
   jwt-verify-rust-crypto \
   jwt-verify-aws-lc-rs \
@@ -225,7 +227,7 @@ RUSTLS_TOKIO_CI_FEATURES := $(RUSTLS_TOKIO_ALL_FEATURES)
 SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES := x509-source,jwt-source,jwt,workload-api
 
 # Literal commas split GNU Make call arguments; expand these lists after argument parsing.
-SPIFFE_MSRV_FEATURES := x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,broker-api
+SPIFFE_MSRV_FEATURES := x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,broker-api-server
 RUSTLS_MSRV_PARKING_LOT_FEATURES := ring,parking-lot
 
 # Release lanes. The primary lane is the supported, docs.rs-published feature
@@ -235,7 +237,7 @@ RUSTLS_MSRV_PARKING_LOT_FEATURES := ring,parking-lot
 # mutually exclusive, so no lane enables both.
 RELEASE_CRATES := spiffe spire-api spiffe-rustls spiffe-rustls-tokio
 
-RELEASE_FEATURES_spiffe              := x509-source,x509-verify,jwt-source,jwt-verify-rust-crypto,broker-api
+RELEASE_FEATURES_spiffe              := x509-source,x509-verify,jwt-source,jwt-verify-rust-crypto,broker-api,broker-api-server
 RELEASE_FEATURES_spire-api           := $(DEFAULT_LANE)
 RELEASE_FEATURES_spiffe-rustls       := $(DEFAULT_LANE)
 RELEASE_FEATURES_spiffe-rustls-tokio := $(DEFAULT_LANE)

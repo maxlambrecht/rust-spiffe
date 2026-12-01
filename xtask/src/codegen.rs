@@ -28,6 +28,8 @@ struct Target {
     /// Rust edition for `rustfmt`.
     edition: &'static str,
     transport: bool,
+    /// Also generate the server, in a module that compiles only with this crate feature.
+    server_feature: Option<&'static str>,
     /// Generate full type URLs. Broker API references are packed into
     /// `google.protobuf.Any`, and SPIRE matches the full URL.
     type_urls: bool,
@@ -42,6 +44,7 @@ const TARGETS: &[Target] = &[
         outputs: &[("_.rs", "workload.rs")],
         edition: "2021",
         transport: true,
+        server_feature: None,
         type_urls: false,
     },
     Target {
@@ -54,6 +57,8 @@ const TARGETS: &[Target] = &[
         // The Broker Endpoint requires mTLS, so the broker client gets no plaintext
         // `connect`.
         transport: false,
+        // For a provider, or a fake provider in a broker's tests.
+        server_feature: Some("broker-api-server"),
         type_urls: true,
     },
     Target {
@@ -70,6 +75,7 @@ const TARGETS: &[Target] = &[
         ],
         edition: "2024",
         transport: true,
+        server_feature: None,
         type_urls: false,
     },
 ];
@@ -118,10 +124,17 @@ impl Target {
         )?);
 
         reset_dir(staging)?;
-        tonic_prost_build::configure()
+        let mut builder = tonic_prost_build::configure()
             .build_client(true)
-            .build_server(false)
-            .build_transport(self.transport)
+            .build_server(self.server_feature.is_some())
+            // Each server method answers `Unimplemented` until a provider implements it, so
+            // an RPC added to the proto does not break existing providers.
+            .generate_default_stubs(self.server_feature.is_some())
+            .build_transport(self.transport);
+        if let Some(feature) = self.server_feature {
+            builder = builder.server_mod_attribute(".", format!("#[cfg(feature = \"{feature}\")]"));
+        }
+        builder
             .out_dir(staging)
             .compile_fds_with_config(descriptors, config)
             .with_context(|| format!("failed to generate code for {}", self.proto))?;
@@ -343,6 +356,7 @@ mod tests {
             outputs: &[],
             edition: "2021",
             transport: false,
+            server_feature: None,
             type_urls: false,
         }
     }

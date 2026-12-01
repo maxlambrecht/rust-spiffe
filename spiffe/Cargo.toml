@@ -14,7 +14,7 @@ keywords = ["spiffe", "spire", "identity", "x509", "jwt"]
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["x509-source", "x509-verify", "jwt-source", "jwt-verify-rust-crypto", "broker-api"]
+features = ["x509-source", "x509-verify", "jwt-source", "jwt-verify-rust-crypto", "broker-api", "broker-api-server"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
@@ -144,6 +144,10 @@ jwt-source = ["workload-api-jwt", "futures/std"]
 # and workload-reference helpers. It is experimental, because SPIRE ships the
 # Broker API under its `experimental` configuration.
 broker-api = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:prost-types"]
+
+# The generated Broker API server trait and service, for a provider or for a fake
+# provider in a broker's tests. Experimental, like `broker-api`.
+broker-api-server = ["broker-api"]
 
 # --- JWT signature verification backends (select exactly one) ---
 
