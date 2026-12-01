@@ -1,7 +1,6 @@
 use crate::authorizer::Authorizer;
 use crate::error::{CryptoProviderError, Error, Result};
 use crate::policy::TrustDomainPolicy;
-use crate::resolve::MaterialWatcher;
 use crate::verifier::SpiffeClientCertVerifier;
 use rustls::crypto::CryptoProvider;
 use rustls::ServerConfig;
@@ -449,11 +448,10 @@ impl TlsServerConfigBuilder {
         self,
         client_verification: Option<(Arc<dyn Authorizer>, TrustDomainPolicy)>,
     ) -> Result<(ServerConfig, crate::TlsStatus)> {
-        let crypto = crate::crypto::resolve_provider(self.crypto_provider)?;
-        let watcher = MaterialWatcher::spawn(
+        let (crypto, watcher) = crate::cert_verifier::watch_source(
             self.source,
             self.terminal_source_policy,
-            Arc::clone(&crypto),
+            self.crypto_provider,
         )?;
         let status = watcher.status();
         let builder = ServerConfig::builder_with_provider(Arc::clone(&crypto))
