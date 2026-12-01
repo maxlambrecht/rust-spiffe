@@ -468,10 +468,9 @@ impl TlsServerConfigBuilder {
         } else {
             builder.with_no_client_auth()
         };
-        let mut cfg =
-            builder.with_cert_resolver(Arc::new(resolve_server::SpiffeServerCertResolver {
-                watcher,
-            }));
+        let mut cfg = builder.with_cert_resolver(Arc::new(
+            resolve_server::SpiffeServerCertResolver::new(watcher),
+        ));
 
         cfg.alpn_protocols = self.alpn_protocols;
 
@@ -496,9 +495,36 @@ pub(crate) mod resolve_server {
     use rustls::sign::CertifiedKey;
     use std::sync::Arc;
 
-    #[derive(Clone, Debug)]
-    pub(crate) struct SpiffeServerCertResolver {
-        pub watcher: MaterialWatcher,
+    /// A rustls [`ResolvesServerCert`] that presents the source's current X.509-SVID.
+    ///
+    /// This is the resolver [`crate::mtls_server`] and [`crate::tls_server`] install.
+    /// Build one with [`crate::server_cert_resolver`] to install it in a
+    /// [`rustls::ServerConfig`] you build yourself.
+    ///
+    /// Each handshake gets the SVID of the newest source revision the resolver has
+    /// converted, so rotation needs no reconfiguration. It ignores the client's
+    /// server name indication: the server is identified by its SPIFFE ID. While no
+    /// usable material is available (a revision still converting, a withdrawn or
+    /// unconvertible SVID, or a closed source under
+    /// [`crate::TerminalSourcePolicy::FailClosed`]), it resolves no certificate and
+    /// rustls fails the handshake.
+    ///
+    /// Clones share their source material.
+    #[derive(Clone)]
+    pub struct SpiffeServerCertResolver {
+        watcher: MaterialWatcher,
+    }
+
+    impl SpiffeServerCertResolver {
+        pub(crate) const fn new(watcher: MaterialWatcher) -> Self {
+            Self { watcher }
+        }
+    }
+
+    impl std::fmt::Debug for SpiffeServerCertResolver {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("SpiffeServerCertResolver").finish()
+        }
     }
 
     impl ResolvesServerCert for SpiffeServerCertResolver {

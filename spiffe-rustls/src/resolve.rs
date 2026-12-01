@@ -881,9 +881,7 @@ mod tests {
                 ),
             ))
             .with_client_cert_resolver(Arc::new(
-                crate::client::resolve_client::SpiffeClientCertResolver {
-                    watcher: watcher.clone(),
-                },
+                crate::client::resolve_client::SpiffeClientCertResolver::new(watcher.clone()),
             ));
         client.resumption = rustls::client::Resumption::disabled();
         let mut server = rustls::ServerConfig::builder()
@@ -895,9 +893,7 @@ mod tests {
                 ),
             ))
             .with_cert_resolver(Arc::new(
-                crate::server::resolve_server::SpiffeServerCertResolver {
-                    watcher: watcher.clone(),
-                },
+                crate::server::resolve_server::SpiffeServerCertResolver::new(watcher.clone()),
             ));
         server.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         server.send_tls13_tickets = 0;
