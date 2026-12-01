@@ -304,10 +304,17 @@ logs, so they must not contain secrets.
 The verifiers report a failure to rustls in one of two forms, each wrapping a
 `spiffe_rustls::Error` in a `rustls::OtherError`:
 
-| Cause | `rustls::Error` | Alert sent to the peer |
-| --- | --- | --- |
-| The peer's certificate: `MissingSpiffeId`, `CertParse`, `InvalidLeaf`, `TrustDomainNotAllowed`, `NoBundle`, `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
-| This side cannot verify, such as `SourceClosed` or `PendingRevision` | `Other(_)` | `handshake_failure` |
+| Cause | `spiffe_rustls::Error` | `rustls::Error` | Alert sent to the peer |
+| --- | --- | --- | --- |
+| The peer's certificate is defective | `MissingSpiffeId`, `CertParse`, `InvalidLeaf` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| The peer's identity is not acceptable | `TrustDomainNotAllowed`, `NoBundle`, `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| This side cannot verify | `SourceClosed`, `PendingRevision`, `MaterialUnavailable`, and any other variant | `Other(_)` | `handshake_failure` |
+
+`certificate_unknown` is the alert rustls sends for `CertificateError::Other`,
+which is the only certificate error that can carry the `spiffe_rustls::Error`
+for callers to downcast. `access_denied` (`ApplicationVerificationFailure`)
+would describe an unacceptable identity better, and `unknown_ca`
+(`UnknownIssuer`) a missing bundle, but those rustls variants carry no payload.
 
 Failures that rustls detects itself, such as an unknown issuer or an expired
 certificate, keep their own `rustls::Error` and alert. To read the reason of a

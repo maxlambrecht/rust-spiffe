@@ -252,13 +252,13 @@ impl Exact {
     where
         I: IntoIterator,
         I::Item: TryInto<SpiffeId>,
-        <I::Item as TryInto<SpiffeId>>::Error: fmt::Display,
+        <I::Item as TryInto<SpiffeId>>::Error: std::error::Error + Send + Sync + 'static,
     {
         let mut allowed = BTreeSet::new();
 
         for id in ids {
             let spiffe_id = id.try_into().map_err(|e| {
-                AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::new(e.to_string()))
+                AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::conversion(e))
             })?;
             allowed.insert(spiffe_id);
         }
@@ -302,14 +302,14 @@ impl IdPrefix {
     pub fn new<T>(prefix: T) -> Result<Self>
     where
         T: TryInto<SpiffeId>,
-        T::Error: fmt::Display,
+        T::Error: std::error::Error + Send + Sync + 'static,
     {
         let prefix = prefix.try_into().map_err(|e| {
-            AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::new(e.to_string()))
+            AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::conversion(e))
         })?;
         if prefix.path().is_empty() {
             return Err(
-                AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::new(
+                AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::rejected(
                     "ID prefix has no path; use trust_domains to accept a whole trust domain",
                 ))
                 .into(),
@@ -444,7 +444,7 @@ pub fn exact<I>(ids: I) -> Result<Exact>
 where
     I: IntoIterator,
     I::Item: TryInto<SpiffeId>,
-    <I::Item as TryInto<SpiffeId>>::Error: fmt::Display,
+    <I::Item as TryInto<SpiffeId>>::Error: std::error::Error + Send + Sync + 'static,
 {
     Exact::new(ids)
 }
@@ -472,7 +472,7 @@ where
 pub fn id_prefix<T>(prefix: T) -> Result<IdPrefix>
 where
     T: TryInto<SpiffeId>,
-    T::Error: fmt::Display,
+    T::Error: std::error::Error + Send + Sync + 'static,
 {
     IdPrefix::new(prefix)
 }
@@ -674,13 +674,47 @@ mod tests {
     }
 
     #[test]
+    fn spiffe_id_inputs_of_every_supported_type_build_authorizers() {
+        // `&str` and `String` convert with `SpiffeIdError`, and `SpiffeId` with
+        // `Infallible`; all satisfy the `Error + Send + Sync + 'static` bound.
+        let id = SpiffeId::new("spiffe://example.org/api").unwrap();
+        let exacts = [
+            exact(["spiffe://example.org/api"]).unwrap(),
+            exact([String::from("spiffe://example.org/api")]).unwrap(),
+            exact([id.clone()]).unwrap(),
+            Exact::new(vec![id.clone()]).unwrap(),
+        ];
+        let prefixes = [
+            id_prefix("spiffe://example.org/api").unwrap(),
+            id_prefix(String::from("spiffe://example.org/api")).unwrap(),
+            id_prefix(id.clone()).unwrap(),
+            IdPrefix::new(id.clone()).unwrap(),
+        ];
+        for auth in &exacts {
+            assert!(allows(auth, &id));
+        }
+        for auth in &prefixes {
+            assert!(allows(auth, &id));
+        }
+    }
+
+    #[test]
     fn invalid_spiffe_id_errors_carry_the_reason() {
         let cause = SpiffeId::new("not-a-spiffe-id").unwrap_err();
         let Err(crate::Error::AuthorizerConfig(error)) = exact(["not-a-spiffe-id"]) else {
             panic!("expected an authorizer configuration error");
         };
-        assert!(matches!(error, AuthorizerConfigError::InvalidSpiffeId(_)));
-        assert_eq!(error.to_string(), format!("invalid SPIFFE ID: {cause}"));
+        let AuthorizerConfigError::InvalidSpiffeId(reason) = &error else {
+            panic!("expected InvalidSpiffeId, got {error:?}");
+        };
+        let source = std::error::Error::source(reason)
+            .and_then(|source| source.downcast_ref::<spiffe::SpiffeIdError>());
+        assert_eq!(source, Some(&cause));
+        assert_eq!(
+            error.to_string(),
+            format!("invalid SPIFFE ID: conversion failed: {cause}")
+        );
+        assert!(std::error::Error::source(&error).is_none());
 
         let Err(crate::Error::AuthorizerConfig(AuthorizerConfigError::InvalidSpiffeId(reason))) =
             id_prefix("spiffe://example.org")

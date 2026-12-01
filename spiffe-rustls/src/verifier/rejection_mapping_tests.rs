@@ -120,3 +120,30 @@ fn local_failures_are_other_errors_and_send_handshake_failure() {
         rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure)
     );
 }
+
+/// Characterization: an identity this side has no bundle for is a peer rejection.
+#[test]
+fn missing_bundle_is_a_certificate_error_and_sends_certificate_unknown() {
+    let verifier = SpiffeServerCertVerifier::for_test(
+        material(&[fixture!("root")], "other.org"),
+        crate::authorizer::any(),
+        TrustDomainPolicy::any_in_bundle_set(),
+    );
+    let (client_error, server_error) = client_rejects_server(verifier, || {});
+
+    let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = &client_error
+    else {
+        panic!("expected InvalidCertificate(CertificateError::Other(..)), got {client_error:?}");
+    };
+    assert!(
+        matches!(
+            other.0.downcast_ref::<Error>(),
+            Some(Error::NoBundle(domain)) if domain.to_string() == "example.org"
+        ),
+        "got {other:?}"
+    );
+    assert_eq!(
+        server_error,
+        rustls::Error::AlertReceived(rustls::AlertDescription::CertificateUnknown)
+    );
+}
