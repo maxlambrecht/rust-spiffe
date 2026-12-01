@@ -333,6 +333,10 @@ fn leaf_constraint_check(
 /// Whether an issuer candidate's `KeyUsage` permits certificate signing.
 /// Missing KU remains eligible under RFC 5280 section 6.1.4(n). Parsing failures
 /// and duplicate extensions must never be interpreted as missing KU.
+///
+/// Keep this function and `key_usage_allows_certificate_signing` in sync with
+/// their counterparts in `spiffe/src/svid/x509/verify.rs` (`x509-verify`), which
+/// applies the same rule in `verify_chain`.
 fn issuer_allows_certificate_signing(issuer: &CertificateDer<'_>) -> bool {
     use x509_parser::nom::Parser as _;
 

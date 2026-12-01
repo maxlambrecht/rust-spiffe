@@ -7,7 +7,7 @@ neither is a Rust build or test dependency. Ed25519 and deterministic ECDSA
 (RFC 6979) signatures make regeneration byte-for-byte reproducible.
 
 Verification time is **2030-01-01 00:00:00 UTC** (Unix 1893456000). Certificates
-are valid from 2025-01-01 through 2035-01-01 unless their name says otherwise.
+are valid from 2025-01-01 through 2125-01-01 unless their name says otherwise.
 
 Unless noted, leaves use one Ed25519 key, identify `spiffe://example.org/workload`,
 and have critical `BasicConstraints` with `cA=false`, critical `KeyUsage` with
@@ -23,8 +23,13 @@ and have critical `BasicConstraints` with `cA=false`, critical `KeyUsage` with
 | `intermediate-a-no-key-cert-sign.der` | `KeyUsage` without `keyCertSign` (ineligible) |
 | `intermediate-a-not-ca.der` | `cA=false` |
 | `intermediate-a-uri-constraint.der` | Permitted URI name constraint `.example.org` |
+| `intermediate-a-path-len-zero.der` | `pathLenConstraint` 0 |
+| `intermediate-a-client-eku.der` | EKU `clientAuth` only |
+| `intermediate-a-unknown-critical.der` | An unrecognized critical extension (`1.3.6.1.4.1.55555.1`) |
+| `intermediate-a2.der` | example.org second-level intermediate, issued by `intermediate-a` |
 | `leaf.der` | Issued by `intermediate-a` |
 | `leaf-direct.der` | Issued by `root-a` |
+| `leaf-below-a2.der` | Issued by `intermediate-a2` |
 | `leaf-other.der` | `spiffe://other.org/workload`, issued by `intermediate-b` |
 | `leaf-domain-mismatch.der` | `spiffe://example.org/workload`, issued by `intermediate-b` |
 | `leaf-two-uris.der`, `leaf-two-spiffe-ids.der` | A SPIFFE ID plus an `https` URI, or two SPIFFE IDs |

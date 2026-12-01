@@ -65,6 +65,7 @@
 //! | Feature | Description |
 //! |---------|-------------|
 //! | `x509` | X.509 SVID and bundle types + parsing (gates heavy ASN.1/X.509 deps) |
+//! | `x509-verify` | Peer X.509-SVID chain verification (`svid::x509::verify_chain`) with `rustls-webpki`; the caller supplies the signature algorithms |
 //! | `transport` | Endpoint parsing (no runtime deps) |
 //! | `transport-grpc` | gRPC connector |
 //! | `jwt` | JWT SVID and bundle types + parsing |

@@ -166,6 +166,16 @@ impl X509VerificationError {
             E::RequiredEkuNotFound | E::RequiredEkuNotFoundContext(_) => {
                 X509VerificationErrorKind::KeyPurposeNotAllowed
             }
+            E::EndEntityUsedAsCa => X509VerificationErrorKind::IssuerNotCa,
+            E::NameConstraintViolation | E::UnsupportedNameType => {
+                X509VerificationErrorKind::NameConstraintViolated
+            }
+            E::PathLenConstraintViolated | E::MaximumPathDepthExceeded => {
+                X509VerificationErrorKind::PathTooLong
+            }
+            E::UnsupportedCriticalExtension => {
+                X509VerificationErrorKind::UnsupportedCriticalExtension
+            }
             _ => X509VerificationErrorKind::Other,
         }
     }
@@ -190,7 +200,22 @@ pub enum X509VerificationErrorKind {
     UnsupportedSignatureAlgorithm,
     /// A certificate on the path does not permit the requested [`X509KeyPurpose`].
     KeyPurposeNotAllowed,
+    /// A certificate used as an issuer on the path is not a CA certificate.
+    IssuerNotCa,
+    /// The leaf violates a name constraint on the path, or the path has a name
+    /// constraint that cannot be evaluated, such as a URI constraint. Both fail
+    /// closed.
+    NameConstraintViolated,
+    /// The path is longer than a `pathLenConstraint` on it allows, or has more
+    /// intermediates than the verifier supports.
+    PathTooLong,
+    /// A certificate on the path has a critical extension the verifier does not
+    /// understand.
+    UnsupportedCriticalExtension,
     /// Another verification failure. The error source provides details.
+    ///
+    /// This is still a rejection. Do not treat it as recoverable: future
+    /// releases may classify some of these failures under a more specific kind.
     Other,
 }
 
@@ -224,6 +249,11 @@ pub enum X509VerificationErrorKind {
 /// callers must check [`VerifiedX509Svid::spiffe_id`], including its trust
 /// domain. It does not check revocation, and it does not match DNS names or IP
 /// addresses.
+///
+/// It also does not prove that the peer holds the leaf's private key. A chain is
+/// public data, so a successful return only says the chain is a valid X509-SVID
+/// chain for that SPIFFE ID. In TLS the handshake proves possession of the key;
+/// any other protocol must do so itself before treating the peer as that SPIFFE ID.
 ///
 /// Requires the `x509-verify` feature.
 ///
@@ -403,6 +433,11 @@ fn eligible_intermediate(der: &CertificateDer<'_>) -> Option<Certificate> {
 /// Missing `KeyUsage` remains eligible under RFC 5280 section 6.1.4(n). Parsing
 /// failures and duplicate extensions are never read as missing. This is the
 /// rule `spiffe-rustls` applies to peer intermediates.
+///
+/// Keep this function and [`key_usage_allows_certificate_signing`] in sync with
+/// their counterparts in `spiffe-rustls/src/verifier.rs`. `spiffe` cannot depend
+/// on `spiffe-rustls`, so the parser is duplicated until the `spiffe-rustls`
+/// verifiers call [`verify_chain`].
 fn issuer_allows_certificate_signing(der: &[u8]) -> bool {
     use x509_parser::nom::Parser as _;
 
