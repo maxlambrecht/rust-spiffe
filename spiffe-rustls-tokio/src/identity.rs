@@ -1,6 +1,6 @@
 //! Peer identity extraction from TLS connections.
 
-use crate::error::Error;
+use crate::error::{CertParseError, Error};
 use rustls::client::ClientConnection;
 use rustls::server::ServerConnection;
 use spiffe::cert::error::CertificateError as CE;
@@ -93,7 +93,7 @@ fn extract_peer_identity_impl(
         Err(CE::MissingX509Extension(extension)) if extension.as_str() == SUBJECT_ALT_NAME_OID => {
             Ok(PeerIdentity::new(None))
         }
-        Err(e) => Err(Error::CertParse(e.to_string())),
+        Err(e) => Err(Error::CertParse(CertParseError::new(e))),
     }
 }
 
@@ -136,10 +136,26 @@ mod tests {
                 .spiffe_id()
                 .is_none());
         }
-        assert!(matches!(
-            extract_peer_identity_impl(Some(std::slice::from_ref(&multiple_uri))),
-            Err(crate::Error::CertParse(_))
-        ));
+        let error =
+            extract_peer_identity_impl(Some(std::slice::from_ref(&multiple_uri))).unwrap_err();
+        let crate::Error::CertParse(payload) = &error else {
+            panic!("expected Error::CertParse, got {error:?}");
+        };
+        let source = std::error::Error::source(payload)
+            .and_then(|source| source.downcast_ref::<spiffe::cert::error::CertificateError>());
+        assert!(
+            matches!(
+                source,
+                Some(spiffe::cert::error::CertificateError::MultipleUriSanEntries)
+            ),
+            "got {source:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "failed parsing peer certificate: cannot read the SPIFFE ID: certificate contains \
+             multiple URI SAN entries"
+        );
+        assert!(std::error::Error::source(&error).is_none());
         let garbage = CertificateDer::from(vec![0x30, 0x03, 0x01, 0x01, 0x00]);
         assert!(matches!(
             extract_peer_identity_impl(Some(std::slice::from_ref(&garbage))),

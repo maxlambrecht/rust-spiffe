@@ -9,7 +9,7 @@
 //! surface minimal and avoids leaking rustls implementation details.
 
 use crate::authorizer::{Authorizer, PeerContext, PeerRole};
-use crate::error::{Error, Result};
+use crate::error::{CertParseError, Error, InvalidLeafError, Result, VerifierBuilderError};
 use crate::material::MaterialSnapshot;
 use crate::policy::TrustDomainPolicy;
 use crate::prelude::{debug, error};
@@ -79,7 +79,7 @@ fn condvar_wait<'a, T>(
 #[derive(Clone, Debug)]
 struct CachedLeaf {
     spiffe_id: SpiffeId,
-    leaf_check: std::result::Result<(), String>,
+    leaf_check: std::result::Result<(), InvalidLeafError>,
 }
 
 /// Bounded certificate parse cache with simple LRU eviction.
@@ -221,7 +221,7 @@ fn lookup_or_parse_leaf(
                 Error::MissingSpiffeId
             }
             CE::MissingSpiffeId => Error::MissingSpiffeId,
-            _ => Error::CertParse(e.to_string()),
+            _ => Error::CertParse(CertParseError::new(e)),
         }
     })?;
 
@@ -269,50 +269,61 @@ fn extract_spiffe_id_with_cache(
 /// require checking them at validation time. The critical bit on the extension is
 /// not checked here.
 ///
-/// Returns `Ok(())` for a valid leaf, or `Err(reason)` describing the violation
+/// Returns `Ok(())` for a valid leaf, or an error describing the violation
 /// (or a parse failure, which fails closed).
 fn leaf_constraint_check(
     leaf: &CertificateDer<'_>,
     spiffe_id: &SpiffeId,
-) -> std::result::Result<(), String> {
-    let (_, cert) =
-        x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|e| e.to_string())?;
+) -> std::result::Result<(), InvalidLeafError> {
+    use x509_parser::error::X509Error;
+
+    let violation = InvalidLeafError::violation;
+    let (_, cert) = x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|e| {
+        InvalidLeafError::parse(match e {
+            x509_parser::nom::Err::Error(e) | x509_parser::nom::Err::Failure(e) => e,
+            x509_parser::nom::Err::Incomplete(_) => X509Error::InvalidCertificate,
+        })
+    })?;
 
     // basic_constraints() also returns None for malformed values. Check presence
     // separately so malformed extensions retain rustls's path-validation error.
     if cert
         .get_extension_unique(&oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS)
-        .map_err(|e| e.to_string())?
+        .map_err(InvalidLeafError::parse)?
         .is_none()
     {
-        return Err("basic constraints extension is missing".into());
+        return Err(violation("basic constraints extension is missing"));
     }
 
-    if let Some(bc) = cert.basic_constraints().map_err(|e| e.to_string())? {
+    if let Some(bc) = cert.basic_constraints().map_err(InvalidLeafError::parse)? {
         if bc.value.ca {
-            return Err("basic constraints CA is set to true (signing certificate)".into());
+            return Err(violation(
+                "basic constraints CA is set to true (signing certificate)",
+            ));
         }
     }
 
     let extension = cert
         .get_extension_unique(&oid_registry::OID_X509_EXT_KEY_USAGE)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "key usage extension is missing".to_owned())?;
+        .map_err(InvalidLeafError::parse)?
+        .ok_or_else(|| violation("key usage extension is missing"))?;
     let Ok(([], ku)) = KeyUsage::from_der(extension.value) else {
-        return Err(x509_parser::error::X509Error::InvalidExtensions.to_string());
+        return Err(InvalidLeafError::parse(X509Error::InvalidExtensions));
     };
     if ku.key_cert_sign() {
-        return Err("keyCertSign key usage is set".into());
+        return Err(violation("keyCertSign key usage is set"));
     }
     if ku.crl_sign() {
-        return Err("cRLSign key usage is set".into());
+        return Err(violation("cRLSign key usage is set"));
     }
     if !ku.digital_signature() {
-        return Err("digitalSignature key usage is not set".into());
+        return Err(violation("digitalSignature key usage is not set"));
     }
 
     if spiffe_id.path().is_empty() {
-        return Err("leaf SPIFFE ID must have a non-root path component".into());
+        return Err(violation(
+            "leaf SPIFFE ID must have a non-root path component",
+        ));
     }
 
     Ok(())
@@ -419,14 +430,44 @@ fn authorize_peer(
 ) -> std::result::Result<(), rustls::Error> {
     let peer = PeerContext::new(&spiffe_id, end_entity, role);
     let decision = authorizer.authorize(&peer);
-    decision.map_err(|error| other_err(Error::UnauthorizedSpiffeId { spiffe_id, error }))
+    decision.map_err(|error| rustls_error(Error::UnauthorizedSpiffeId { spiffe_id, error }))
 }
 
-fn other_err<E>(e: E) -> rustls::Error
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    rustls::Error::Other(rustls::OtherError(Arc::new(e)))
+/// Converts a verifier failure into the `rustls::Error` returned to rustls.
+///
+/// This mapping is part of the public contract. Rejections caused by the peer's
+/// certificate become `InvalidCertificate(CertificateError::Other(..))`, so rustls
+/// sends the peer a `certificate_unknown` alert. Failures on this side, such as
+/// unavailable TLS material, become `rustls::Error::Other(..)`, so rustls sends
+/// `handshake_failure`. Both wrap the crate [`Error`] in a `rustls::OtherError`
+/// for callers to downcast.
+fn rustls_error(error: Error) -> rustls::Error {
+    // Exhaustive on purpose: a new variant must choose a side.
+    let peer_caused = match &error {
+        Error::MissingSpiffeId
+        | Error::CertParse(_)
+        | Error::InvalidLeaf(_)
+        | Error::TrustDomainNotAllowed(_)
+        | Error::NoBundle(_)
+        | Error::UnauthorizedSpiffeId { .. } => true,
+        Error::SourceClosed
+        | Error::AuthorizerConfig(_)
+        | Error::TrustDomainPolicy(_)
+        | Error::CertifiedKey(_)
+        | Error::VerifierBuilder(_)
+        | Error::Source(_)
+        | Error::PendingRevision { .. }
+        | Error::MaterialUnavailable(_)
+        | Error::Internal(_)
+        | Error::NoTokioRuntime
+        | Error::NoUsableRootStores => false,
+    };
+    let other = rustls::OtherError(Arc::new(error));
+    if peer_caused {
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))
+    } else {
+        rustls::Error::Other(other)
+    }
 }
 
 /// Provides access to the current material snapshot.
@@ -597,7 +638,7 @@ fn build_server_verifier(
 ) -> Result<Arc<dyn rustls::client::danger::ServerCertVerifier>> {
     let v = rustls::client::WebPkiServerVerifier::builder(roots)
         .build()
-        .map_err(|e| Error::VerifierBuilder(e.to_string()))?;
+        .map_err(|e| Error::VerifierBuilder(VerifierBuilderError::rustls(e)))?;
 
     let v: Arc<dyn rustls::client::danger::ServerCertVerifier> = v;
 
@@ -608,7 +649,9 @@ fn build_server_cache_value(roots: Arc<rustls::RootCertStore>) -> Result<ServerV
     let verifier = build_server_verifier(Arc::clone(&roots))?;
     let schemes = verifier.supported_verify_schemes();
     let supported_algs = rustls::crypto::CryptoProvider::get_default()
-        .ok_or_else(|| Error::VerifierBuilder("rustls crypto provider is not installed".into()))?
+        .ok_or(Error::VerifierBuilder(
+            VerifierBuilderError::no_crypto_provider(),
+        ))?
         .signature_verification_algorithms;
 
     Ok(ServerVerifierCacheValue {
@@ -624,7 +667,7 @@ fn build_client_verifier(
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
     let v = rustls::server::WebPkiClientVerifier::builder(roots)
         .build()
-        .map_err(|e| Error::VerifierBuilder(e.to_string()))?;
+        .map_err(|e| Error::VerifierBuilder(VerifierBuilderError::rustls(e)))?;
 
     let v: Arc<dyn rustls::server::danger::ClientCertVerifier> = v;
 
@@ -843,17 +886,19 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         let CachedLeaf {
             spiffe_id,
             leaf_check,
-        } = lookup_or_parse_leaf(end_entity, Some(&self.parse_cache)).map_err(other_err)?;
+        } = lookup_or_parse_leaf(end_entity, Some(&self.parse_cache)).map_err(rustls_error)?;
 
         // Step 2: Derive trust domain from SPIFFE ID
         let trust_domain = spiffe_id.trust_domain();
 
         // Step 3: Get or build verifier for this trust domain
-        let verifier = self.get_or_build_inner(trust_domain).map_err(other_err)?;
+        let verifier = self
+            .get_or_build_inner(trust_domain)
+            .map_err(rustls_error)?;
 
         // Step 4: Enforce SPIFFE-specific peer leaf constraints.
         if let Err(reason) = leaf_check {
-            return Err(other_err(Error::InvalidLeaf(reason)));
+            return Err(rustls_error(Error::InvalidLeaf(reason)));
         }
 
         // Step 5: Verify certificate chain.
@@ -887,9 +932,11 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         // Extract trust domain from cert for signature verification
         let spiffe_id =
-            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(other_err)?;
+            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
-        let inner = self.get_or_build_inner(trust_domain).map_err(other_err)?;
+        let inner = self
+            .get_or_build_inner(trust_domain)
+            .map_err(rustls_error)?;
         inner.verifier.verify_tls12_signature(message, cert, dss)
     }
 
@@ -901,9 +948,11 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         // Extract trust domain from cert for signature verification
         let spiffe_id =
-            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(other_err)?;
+            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
-        let inner = self.get_or_build_inner(trust_domain).map_err(other_err)?;
+        let inner = self
+            .get_or_build_inner(trust_domain)
+            .map_err(rustls_error)?;
         inner.verifier.verify_tls13_signature(message, cert, dss)
     }
 
@@ -1103,17 +1152,19 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         let CachedLeaf {
             spiffe_id,
             leaf_check,
-        } = lookup_or_parse_leaf(end_entity, Some(&self.parse_cache)).map_err(other_err)?;
+        } = lookup_or_parse_leaf(end_entity, Some(&self.parse_cache)).map_err(rustls_error)?;
 
         // Step 2: Derive trust domain from SPIFFE ID
         let trust_domain = spiffe_id.trust_domain();
 
         // Step 3: Get or build verifier for this trust domain
-        let inner = self.get_or_build_inner(trust_domain).map_err(other_err)?;
+        let inner = self
+            .get_or_build_inner(trust_domain)
+            .map_err(rustls_error)?;
 
         // Step 4: Enforce SPIFFE-specific peer leaf constraints.
         if let Err(reason) = leaf_check {
-            return Err(other_err(Error::InvalidLeaf(reason)));
+            return Err(rustls_error(Error::InvalidLeaf(reason)));
         }
 
         // Step 5: Verify certificate chain cryptographically
@@ -1141,9 +1192,11 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         // Extract trust domain from cert for signature verification
         let spiffe_id =
-            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(other_err)?;
+            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
-        let inner = self.get_or_build_inner(trust_domain).map_err(other_err)?;
+        let inner = self
+            .get_or_build_inner(trust_domain)
+            .map_err(rustls_error)?;
         inner.verify_tls12_signature(message, cert, dss)
     }
 
@@ -1155,9 +1208,11 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         // Extract trust domain from cert for signature verification
         let spiffe_id =
-            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(other_err)?;
+            extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
-        let inner = self.get_or_build_inner(trust_domain).map_err(other_err)?;
+        let inner = self
+            .get_or_build_inner(trust_domain)
+            .map_err(rustls_error)?;
         inner.verify_tls13_signature(message, cert, dss)
     }
 
@@ -1496,23 +1551,22 @@ mod tests {
         })))
     }
 
+    /// Returns the crate error inside a peer rejection, which rustls reports to
+    /// the peer as `certificate_unknown`.
     fn assert_other_downcasts_to_error(err: &rustls::Error) -> &Error {
         match err {
-            rustls::Error::Other(other) => {
-                let dyn_err: &(dyn std::error::Error + Send + Sync + 'static) = other.0.as_ref();
-
-                dyn_err
-                    .downcast_ref::<Error>()
-                    .expect("rustls::Error::Other must wrap crate::Error in these tests")
-            }
-            _ => panic!("expected rustls::Error::Other(..), got: {err:?}"),
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => other
+                .0
+                .downcast_ref::<Error>()
+                .expect("a peer rejection must wrap crate::Error"),
+            _ => panic!("expected InvalidCertificate(CertificateError::Other(..)), got: {err:?}"),
         }
     }
 
     fn assert_pathless_leaf_error(error: &Error) {
         match error {
             Error::InvalidLeaf(reason) => assert!(
-                reason.contains(PATHLESS_LEAF_REASON),
+                reason.to_string().contains(PATHLESS_LEAF_REASON),
                 "expected pathless leaf reason, got {reason:?}"
             ),
             other => panic!("expected Error::InvalidLeaf, got {other:?}"),
@@ -1538,18 +1592,32 @@ mod tests {
     }
 
     #[test]
-    fn verifier_builder_errors_use_the_rustls_message() {
+    fn verifier_builder_errors_keep_the_rustls_error_as_source() {
         ensure_provider();
-        let expected = rustls::server::VerifierBuilderError::NoRootAnchors.to_string();
+        let expected = rustls::server::VerifierBuilderError::NoRootAnchors;
         let empty = || Arc::new(RootCertStore::empty());
         for error in [
             build_server_verifier(empty()).err(),
             build_client_verifier(empty()).err(),
         ] {
-            match error {
-                Some(Error::VerifierBuilder(message)) => assert_eq!(message, expected),
-                other => panic!("expected VerifierBuilder, got {other:?}"),
-            }
+            let Some(error @ Error::VerifierBuilder(payload)) = &error else {
+                panic!("expected VerifierBuilder, got {error:?}");
+            };
+            let source = std::error::Error::source(payload)
+                .and_then(|source| source.downcast_ref::<rustls::server::VerifierBuilderError>());
+            assert!(
+                matches!(
+                    source,
+                    Some(rustls::server::VerifierBuilderError::NoRootAnchors)
+                ),
+                "got {source:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "rustls verifier builder error: rustls cannot build the verifier: {expected}"
+                )
+            );
         }
     }
 
@@ -1583,7 +1651,42 @@ mod tests {
         let leaf = CertificateDer::from(
             include_bytes!("../tests/fixtures/multiple_uri_leaf.der").as_slice(),
         );
-        assert!(matches!(peer_spiffe_id(&[leaf]), Err(Error::CertParse(_))));
+        let error = peer_spiffe_id(&[leaf]).unwrap_err();
+        let Error::CertParse(payload) = &error else {
+            panic!("expected Error::CertParse, got {error:?}");
+        };
+        let source = std::error::Error::source(payload)
+            .and_then(|source| source.downcast_ref::<spiffe::cert::error::CertificateError>());
+        assert!(
+            matches!(
+                source,
+                Some(spiffe::cert::error::CertificateError::MultipleUriSanEntries)
+            ),
+            "got {source:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "failed parsing peer certificate: cannot read the SPIFFE ID: certificate contains \
+             multiple URI SAN entries"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn leaf_constraint_check_keeps_the_parser_error_as_source() {
+        let garbage = CertificateDer::from(vec![0x30, 0x03, 0x01, 0x01, 0x00]);
+        let id = SpiffeId::new("spiffe://example.org/service").unwrap();
+        let reason = leaf_constraint_check(&garbage, &id).unwrap_err();
+        let source = std::error::Error::source(&reason)
+            .and_then(|source| source.downcast_ref::<x509_parser::error::X509Error>())
+            .expect("the parser error is the source");
+        assert_eq!(
+            Error::InvalidLeaf(reason.clone()).to_string(),
+            format!(
+                "peer leaf certificate is not a valid X509-SVID leaf: the certificate or one of \
+                 its extensions cannot be parsed: {source}"
+            )
+        );
     }
 
     #[test]
@@ -1612,10 +1715,11 @@ mod tests {
         let cert = cert_with_pathless_spiffe_id();
         let id = extract_spiffe_id(&cert).unwrap();
         let reason = leaf_constraint_check(&cert, &id).unwrap_err();
-        assert!(
-            reason.contains(PATHLESS_LEAF_REASON),
-            "expected pathless leaf reason, got {reason:?}"
+        assert_eq!(
+            reason.to_string(),
+            "leaf SPIFFE ID must have a non-root path component"
         );
+        assert!(std::error::Error::source(&reason).is_none());
     }
 
     #[test]
@@ -2407,14 +2511,14 @@ mod tests {
         let first = lookup_or_parse_leaf(&cert, Some(&cache)).unwrap();
         let first_reason = first.leaf_check.unwrap_err();
         assert!(
-            first_reason.contains(PATHLESS_LEAF_REASON),
+            first_reason.to_string().contains(PATHLESS_LEAF_REASON),
             "first (miss) must report a pathless leaf: {first_reason:?}"
         );
 
         let second = lookup_or_parse_leaf(&cert, Some(&cache)).unwrap();
         let second_reason = second.leaf_check.unwrap_err();
         assert!(
-            second_reason.contains(PATHLESS_LEAF_REASON),
+            second_reason.to_string().contains(PATHLESS_LEAF_REASON),
             "second (hit) must report a pathless leaf: {second_reason:?}"
         );
         assert_eq!(first.spiffe_id, second.spiffe_id);

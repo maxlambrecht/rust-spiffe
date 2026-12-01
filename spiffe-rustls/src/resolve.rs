@@ -731,12 +731,22 @@ mod tests {
             rustls::crypto::CryptoProvider::get_default().unwrap(),
         )
         .unwrap_err();
-        let expected = rustls_error.to_string();
         let err = certified_key_from_chain_and_key(chain, key).unwrap_err();
-        assert!(
-            matches!(&err, Error::CertifiedKey(message) if *message == expected),
-            "expected the rustls message {expected:?}, got {err:?}"
+        let Error::CertifiedKey(payload) = &err else {
+            panic!("expected Error::CertifiedKey, got {err:?}");
+        };
+        let source = std::error::Error::source(payload)
+            .and_then(|source| source.downcast_ref::<rustls::Error>())
+            .expect("the rustls error is the source");
+        assert_eq!(source, &rustls_error);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "failed building rustls certified key: rustls rejected the certificate chain or \
+                 private key: {rustls_error}"
+            )
         );
+        assert!(std::error::Error::source(&err).is_none());
     }
     fn configs_for_watcher(
         watcher: &MaterialWatcher,

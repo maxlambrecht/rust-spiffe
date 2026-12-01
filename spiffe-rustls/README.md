@@ -297,10 +297,26 @@ let auth = authorizer::from_fn(|peer| {
 A rejection fails the handshake with a `rustls::Error` whose payload is
 `Error::UnauthorizedSpiffeId`, which carries the peer SPIFFE ID and the
 `AuthorizationError`; its message includes the reason. Reasons appear in errors and
-logs, so they must not contain secrets. To read the reason, downcast the payload:
+logs, so they must not contain secrets.
+
+### Handshake errors
+
+The verifiers report a failure to rustls in one of two forms, each wrapping a
+`spiffe_rustls::Error` in a `rustls::OtherError`:
+
+| Cause | `rustls::Error` | Alert sent to the peer |
+| --- | --- | --- |
+| The peer's certificate: `MissingSpiffeId`, `CertParse`, `InvalidLeaf`, `TrustDomainNotAllowed`, `NoBundle`, `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| This side cannot verify, such as `SourceClosed` or `PendingRevision` | `Other(_)` | `handshake_failure` |
+
+Failures that rustls detects itself, such as an unknown issuer or an expired
+certificate, keep their own `rustls::Error` and alert. To read the reason of a
+rejection, downcast the payload:
 
 ```rust
-if let rustls::Error::Other(other) = &handshake_error {
+use rustls::{CertificateError, Error as TlsError};
+
+if let TlsError::InvalidCertificate(CertificateError::Other(other)) = &handshake_error {
     if let Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, error, .. }) =
         other.0.downcast_ref::<spiffe_rustls::Error>()
     {

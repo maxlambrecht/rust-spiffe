@@ -696,7 +696,8 @@ mod probes {
                 .contains("recording authorizer rejects every peer"),
             "handshake error must carry the authorizer's reason: {error}"
         );
-        let rustls::Error::Other(other) = error else {
+        let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = error
+        else {
             panic!("expected a SPIFFE authorization error, got {error:?}");
         };
         match other.0.downcast_ref::<spiffe_rustls::Error>() {
@@ -800,7 +801,7 @@ mod probes {
             .build()
             .unwrap();
 
-        let rustls::Error::Other(error) =
+        let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(error)) =
             handshake(Arc::new(denied_by_authorizer), Arc::clone(&server)).unwrap_err()
         else {
             panic!("expected a SPIFFE authorization error");

@@ -1,4 +1,4 @@
-use crate::error::{Error, Result};
+use crate::error::{CertifiedKeyError, Error, Result};
 use crate::prelude::debug;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::RootCertStore;
@@ -54,10 +54,10 @@ pub(crate) fn certified_key_from_chain_and_key(
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private_key_pkcs8_der.to_vec()));
 
     let provider = rustls::crypto::CryptoProvider::get_default()
-        .ok_or_else(|| Error::CertifiedKey("rustls crypto provider is not installed".into()))?;
+        .ok_or(Error::CertifiedKey(CertifiedKeyError::no_crypto_provider()))?;
 
     let certified_key = rustls::sign::CertifiedKey::from_der(cert_chain, key_der, provider)
-        .map_err(|e| Error::CertifiedKey(e.to_string()))?;
+        .map_err(|e| Error::CertifiedKey(CertifiedKeyError::rustls(e)))?;
 
     Ok(Arc::new(certified_key))
 }

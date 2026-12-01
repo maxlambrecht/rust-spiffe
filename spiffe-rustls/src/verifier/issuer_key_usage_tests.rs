@@ -24,6 +24,8 @@ macro_rules! fixture {
 
 #[path = "leaf_basic_constraints_tests.rs"]
 mod leaf_basic_constraints_tests;
+#[path = "rejection_mapping_tests.rs"]
+mod rejection_mapping_tests;
 
 #[derive(Clone, Copy, Debug)]
 enum Role {
@@ -590,7 +592,13 @@ fn existing_identity_domain_and_authorization_checks() {
                 &calls,
             )
             .unwrap_err();
-            assert!(matches!(err, rustls::Error::Other(_)));
+            assert!(
+                matches!(
+                    err,
+                    rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_))
+                ),
+                "{err:?}"
+            );
             assert_eq!(calls.load(Ordering::SeqCst), usize::from(!authorized));
         }
         let wrong_eku = match role {
@@ -923,14 +931,18 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
                 (role, failed_role),
                 (Role::Server, Role::Server) | (Role::Client, Role::Client)
             ));
-            if certificate_error {
-                assert!(
-                    matches!(err, rustls::Error::InvalidCertificate(_)),
-                    "{err:?}"
-                );
-            } else {
-                assert!(matches!(err, rustls::Error::Other(_)), "{err:?}");
-            }
+            // rustls's own certificate errors and SPIFFE rejections are both
+            // certificate errors; only SPIFFE rejections wrap a crate error.
+            let spiffe_rejection = matches!(
+                &err,
+                rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))
+                    if other.0.downcast_ref::<Error>().is_some()
+            );
+            assert!(
+                matches!(err, rustls::Error::InvalidCertificate(_)),
+                "{err:?}"
+            );
+            assert_eq!(spiffe_rejection, !certificate_error, "{err:?}");
         }
     }
 }
