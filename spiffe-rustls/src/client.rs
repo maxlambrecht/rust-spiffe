@@ -408,7 +408,7 @@ impl ClientConfigBuilder {
         // server cert verifier on a resumed handshake, so a resumed session
         // would silently bypass SVID expiry and bundle/authorizer changes.
         // See the `build` doc for rationale and how to opt back in.
-        cfg.resumption = rustls::client::Resumption::disabled();
+        crate::disable_client_resumption(&mut cfg);
 
         // Apply customizer last
         if let Some(customizer) = self.config_customizer {

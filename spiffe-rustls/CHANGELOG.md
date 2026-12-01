@@ -26,6 +26,7 @@
 
 ### Added
 
+- `disable_client_resumption` and `disable_server_resumption`, which turn off TLS session resumption on a rustls configuration you build, since rustls skips the verifier on a resumed handshake. The built-in configurations use them too, with unchanged behavior.
 - `server_cert_verifier` and `client_cert_verifier`, which build the SPIFFE verifiers, `SpiffeServerCertVerifier` and `SpiffeClientCertVerifier` (now public), for rustls configurations you build yourself. They are the verifiers the built-in configurations use, with the same checks and source lifecycle. Your configuration must keep session resumption disabled; see the builder docs.
 - `crypto_provider(Arc<CryptoProvider>)` on the configuration builders, and support for building with neither `ring` nor `aws-lc-rs`, for example with a FIPS provider. Without a provider, `build()` returns `Error::NoCryptoProvider`; a provider rustls rejects returns `Error::CryptoProvider` instead of panicking.
 - `tls_client` and `tls_server` for one-way TLS with a live SPIFFE source, and `TlsServerConfigBuilder`.
