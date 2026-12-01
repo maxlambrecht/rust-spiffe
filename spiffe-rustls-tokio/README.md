@@ -8,7 +8,7 @@
 Tokio-native async accept/connect helpers for [`spiffe-rustls`](https://crates.io/crates/spiffe-rustls) configs.
 
 Integrates `tokio-rustls` with automatic peer SPIFFE ID extraction. Provides `TlsAcceptor` and
-`TlsConnector` that return `(TlsStream, PeerIdentity)` after successful handshakes. Runtime-agnostic
+`TlsConnector` that return `(TlsStream, PeerIdentity)` after successful handshakes. Transport-agnostic
 TLS configuration remains in `spiffe-rustls`.
 
 ---
@@ -70,7 +70,6 @@ assert!(identity.spiffe_id().is_some());
 use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client};
 use spiffe_rustls_tokio::TlsConnector;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 #[tokio::main]
@@ -81,11 +80,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
 
     let connector = TlsConnector::new(Arc::new(client_config));
-    let addr: SocketAddr = "127.0.0.1:8443".parse()?;
     let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
 
     // connect_addr combines TCP connection and TLS handshake
-    match connector.connect_addr(addr, server_name).await {
+    // and accepts a SocketAddr, "host:port" or (host, port)
+    match connector.connect_addr(server_name, "127.0.0.1:8443").await {
         Ok((tls_stream, peer_identity)) => {
             if let Some(spiffe_id) = peer_identity.spiffe_id() {
                 println!("Connected (SPIFFE ID: {})", spiffe_id);
@@ -159,7 +158,7 @@ The examples will:
 The server listens on `127.0.0.1:8443` by default. Both examples demonstrate:
 
 - Authorization policies (trust domains, exact SPIFFE IDs)
-- Trust domain policies (`local_only`, `allow_list`)
+- Trust domain policies (`allow_list` in the client, `only` in the server; without federation, prefer `own_trust_domain`)
 - Peer identity extraction using `PeerIdentity::spiffe_id()`
 - Error handling for TLS and identity extraction failures
 

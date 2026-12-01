@@ -5,8 +5,8 @@
 //!
 //! The default policy is [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
 //! trust domain present in the source bundle set. For non-federated deployments,
-//! prefer [`TrustDomainPolicy::local_only`] or [`TrustDomainPolicy::own_trust_domain`]
-//! to restrict verification to the local trust domain.
+//! prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
+//! workload's own trust domain, or [`TrustDomainPolicy::only`] to pin a named one.
 //!
 //! # Examples
 //!
@@ -19,15 +19,16 @@
 //! // Restrict to specific trust domains
 //! let policy = TrustDomainPolicy::allow_list(["broker.example", "stockmarket.example"])?;
 //!
-//! // Only trust a single trust domain
-//! let policy = TrustDomainPolicy::local_only("example.org".try_into()?);
-//!
 //! // Only trust the trust domain of the workload's own SVID
 //! let policy = TrustDomainPolicy::own_trust_domain();
+//!
+//! // Pin a single named trust domain
+//! let policy = TrustDomainPolicy::only("example.org".try_into()?);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use crate::authorizer::TryIntoAllowListTrustDomain;
+use crate::error::TrustDomainPolicyError;
+use crate::trust_domain_entry::{parse_entry, TrustDomainEntry};
 use spiffe::TrustDomain;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -47,8 +48,8 @@ use std::fmt;
 ///
 /// **Default**: [`Self::any_in_bundle_set`] - use all bundles provided by the
 /// Workload API. This accepts any trust domain present in the source bundle set.
-/// For non-federated deployments, prefer [`Self::local_only`] or
-/// [`Self::own_trust_domain`].
+/// For non-federated deployments, prefer [`Self::own_trust_domain`], or
+/// [`Self::only`] to pin a named trust domain.
 ///
 /// # Examples
 ///
@@ -60,7 +61,17 @@ use std::fmt;
 ///
 /// // Restrict to specific trust domains
 /// let policy = TrustDomainPolicy::allow_list(["broker.example"])?;
-/// # Ok::<(), spiffe_rustls::Error>(())
+/// # Ok::<(), spiffe_rustls::TrustDomainPolicyError>(())
+/// ```
+///
+/// A policy cannot be queried on its own, because [`Self::own_trust_domain`]
+/// depends on the source's current SVID. The verifiers apply it:
+///
+/// ```compile_fail,E0624
+/// use spiffe_rustls::{TrustDomain, TrustDomainPolicy};
+///
+/// let td = TrustDomain::new("example.org").unwrap();
+/// TrustDomainPolicy::default().allows(&td);
 /// ```
 #[derive(Clone, Default)]
 pub struct TrustDomainPolicy {
@@ -72,7 +83,7 @@ enum PolicyKind {
     #[default]
     AnyInBundleSet,
     AllowList(BTreeSet<TrustDomain>),
-    LocalOnly(TrustDomain),
+    Only(TrustDomain),
     OwnTrustDomain,
 }
 
@@ -85,21 +96,25 @@ impl TrustDomainPolicy {
     /// peer's SPIFFE ID. No additional configuration is needed for federation
     /// to work.
     ///
-    /// For non-federated deployments, prefer [`Self::local_only`] or
-    /// [`Self::own_trust_domain`] to restrict verification to the local trust domain.
+    /// For non-federated deployments, prefer [`Self::own_trust_domain`] to restrict
+    /// verification to the workload's own trust domain, or [`Self::only`] to pin a
+    /// named one.
     pub const fn any_in_bundle_set() -> Self {
         Self {
             kind: PolicyKind::AnyInBundleSet,
         }
     }
 
-    /// Only trusts the given trust domain.
+    /// Trusts only the given trust domain.
     ///
-    /// Only the bundle for this trust domain is used, even if the Workload API
-    /// provides bundles for other trust domains.
-    pub const fn local_only(trust_domain: TrustDomain) -> Self {
+    /// Peers from any other trust domain are rejected, and only this trust
+    /// domain's bundle is used, even when the Workload API provides bundles for
+    /// others. To trust the workload's own trust domain, prefer
+    /// [`Self::own_trust_domain`], which follows the source's SVID instead of a
+    /// fixed name.
+    pub const fn only(trust_domain: TrustDomain) -> Self {
         Self {
-            kind: PolicyKind::LocalOnly(trust_domain),
+            kind: PolicyKind::Only(trust_domain),
         }
     }
 
@@ -107,12 +122,10 @@ impl TrustDomainPolicy {
     ///
     /// The trust domain is read from the SVID of the source's current accepted
     /// revision, so callers need not repeat it and it follows source updates.
-    /// Like [`Self::local_only`], bundles for other trust domains are ignored.
+    /// Like [`Self::only`], bundles for other trust domains are ignored.
     ///
     /// Fails closed: when the source has no usable SVID, no material is
     /// available and every handshake fails, exactly as for the other policies.
-    /// [`Self::allows`] cannot see the source and always returns `false` for
-    /// this policy.
     pub const fn own_trust_domain() -> Self {
         Self {
             kind: PolicyKind::OwnTrustDomain,
@@ -129,16 +142,17 @@ impl TrustDomainPolicy {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::Error::AuthorizerConfig`] if an entry is invalid,
-    /// including a SPIFFE ID with a path.
-    pub fn allow_list<I>(domains: I) -> crate::Result<Self>
+    /// Returns [`TrustDomainPolicyError::InvalidTrustDomain`] if an entry is
+    /// invalid, including a SPIFFE ID with a path.
+    pub fn allow_list<I>(domains: I) -> Result<Self, TrustDomainPolicyError>
     where
         I: IntoIterator,
-        I::Item: TryIntoAllowListTrustDomain,
+        I::Item: TrustDomainEntry,
     {
         let mut allowed = BTreeSet::new();
         for domain in domains {
-            allowed.insert(domain.try_into_allow_list_trust_domain()?);
+            allowed
+                .insert(parse_entry(domain).map_err(TrustDomainPolicyError::InvalidTrustDomain)?);
         }
         Ok(Self {
             kind: PolicyKind::AllowList(allowed),
@@ -148,12 +162,12 @@ impl TrustDomainPolicy {
     /// Checks if a trust domain is allowed by this policy.
     ///
     /// Returns `false` for [`Self::own_trust_domain`], which depends on the
-    /// source's current SVID and is resolved only during verification.
-    pub fn allows(&self, trust_domain: &TrustDomain) -> bool {
+    /// source's current SVID; verification uses [`Self::allows_for`].
+    pub(crate) fn allows(&self, trust_domain: &TrustDomain) -> bool {
         match &self.kind {
             PolicyKind::AnyInBundleSet => true,
             PolicyKind::AllowList(allowed) => allowed.contains(trust_domain),
-            PolicyKind::LocalOnly(local) => trust_domain == local,
+            PolicyKind::Only(local) => trust_domain == local,
             PolicyKind::OwnTrustDomain => false,
         }
     }
@@ -176,9 +190,7 @@ impl fmt::Debug for TrustDomainPolicy {
                 .debug_tuple("AllowList")
                 .field(&DomainNames(allowed))
                 .finish(),
-            PolicyKind::LocalOnly(local) => {
-                f.debug_tuple("LocalOnly").field(&local.as_str()).finish()
-            }
+            PolicyKind::Only(local) => f.debug_tuple("Only").field(&local.as_str()).finish(),
             PolicyKind::OwnTrustDomain => f.write_str("OwnTrustDomain"),
         }
     }
@@ -237,6 +249,33 @@ mod tests {
     }
 
     #[test]
+    fn allow_list_accepts_borrowed_collections() {
+        let names = vec![String::from("example.org"), String::from("other.org")];
+        let domains = vec![td("example.org"), td("other.org")];
+        let strs: &[&str] = &["example.org", "other.org"];
+        for policy in [
+            TrustDomainPolicy::allow_list(&names).unwrap(),
+            TrustDomainPolicy::allow_list(&domains).unwrap(),
+            TrustDomainPolicy::allow_list(strs).unwrap(),
+        ] {
+            assert!(policy.allows(&td("example.org")));
+            assert!(policy.allows(&td("other.org")));
+            assert!(!policy.allows(&td("third.org")));
+        }
+        let any = |td: &str| spiffe::SpiffeId::new(format!("spiffe://{td}/w")).unwrap();
+        for auth in [
+            crate::authorizer::trust_domains(&names).unwrap(),
+            crate::authorizer::trust_domains(&domains).unwrap(),
+            crate::authorizer::trust_domains(strs).unwrap(),
+        ] {
+            let leaf = rustls::pki_types::CertificateDer::from(&b"leaf"[..]);
+            let peer = any("other.org");
+            let context = crate::PeerContext::new(&peer, &leaf, crate::PeerRole::Client);
+            crate::Authorizer::authorize(&auth, &context).unwrap();
+        }
+    }
+
+    #[test]
     fn allow_list_constructor_rejects_what_trust_domains_rejects() {
         for bad in [
             "spiffe://example.org/workload",
@@ -245,10 +284,25 @@ mod tests {
         ] {
             assert!(matches!(
                 TrustDomainPolicy::allow_list([bad]),
-                Err(crate::Error::AuthorizerConfig(_))
+                Err(TrustDomainPolicyError::InvalidTrustDomain(_))
             ));
             crate::authorizer::trust_domains([bad]).unwrap_err();
         }
+    }
+
+    #[test]
+    fn allow_list_errors_convert_into_the_crate_error() {
+        fn build(domain: &str) -> crate::Result<TrustDomainPolicy> {
+            Ok(TrustDomainPolicy::allow_list([domain])?)
+        }
+
+        build("example.org").unwrap();
+        assert!(matches!(
+            build("not a td"),
+            Err(crate::Error::TrustDomainPolicy(
+                TrustDomainPolicyError::InvalidTrustDomain(_)
+            ))
+        ));
     }
 
     #[test]
@@ -266,16 +320,16 @@ mod tests {
         let own = td("example.org");
         let other = td("other.org");
         assert!(TrustDomainPolicy::any_in_bundle_set().allows_for(&other, &own));
-        assert!(!TrustDomainPolicy::local_only(other.clone()).allows_for(&own, &own));
-        assert!(TrustDomainPolicy::local_only(other.clone()).allows_for(&other, &own));
+        assert!(!TrustDomainPolicy::only(other.clone()).allows_for(&own, &own));
+        assert!(TrustDomainPolicy::only(other.clone()).allows_for(&other, &own));
         assert!(!TrustDomainPolicy::allow_list([other])
             .unwrap()
             .allows_for(&own, &own));
     }
 
     #[test]
-    fn test_local_only() {
-        let policy = TrustDomainPolicy::local_only(td("example.org"));
+    fn test_only_policy() {
+        let policy = TrustDomainPolicy::only(td("example.org"));
         assert!(policy.allows(&td("example.org")));
         assert!(!policy.allows(&td("other.org")));
     }
@@ -294,8 +348,8 @@ mod tests {
             r#"AllowList({"broker.example", "stockmarket.example"})"#
         );
         assert_eq!(
-            format!("{:?}", TrustDomainPolicy::local_only(td("example.org"))),
-            r#"LocalOnly("example.org")"#
+            format!("{:?}", TrustDomainPolicy::only(td("example.org"))),
+            r#"Only("example.org")"#
         );
         assert_eq!(
             format!("{:?}", TrustDomainPolicy::own_trust_domain()),

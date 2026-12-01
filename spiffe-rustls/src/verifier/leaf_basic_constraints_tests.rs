@@ -104,21 +104,21 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
             let calls = Arc::new(AtomicUsize::new(0));
             // Count only the verifier under test, independently of the other peer.
             let other_calls = Arc::new(AtomicUsize::new(0));
-            let server_verifier = Arc::new(SpiffeServerCertVerifier::new(
+            let server_verifier = Arc::new(SpiffeServerCertVerifier::for_test(
                 Arc::clone(&trusted),
                 authorizer(match role {
                     Role::Server => &calls,
                     Role::Client => &other_calls,
                 }),
-                TrustDomainPolicy::local_only("example.org".try_into().unwrap()),
+                TrustDomainPolicy::only("example.org".try_into().unwrap()),
             ));
-            let client_verifier = Arc::new(SpiffeClientCertVerifier::new(
+            let client_verifier = Arc::new(SpiffeClientCertVerifier::for_test(
                 trusted,
                 authorizer(match role {
                     Role::Client => &calls,
                     Role::Server => &other_calls,
                 }),
-                TrustDomainPolicy::local_only("example.org".try_into().unwrap()),
+                TrustDomainPolicy::only("example.org".try_into().unwrap()),
             ));
             assert!(client_verifier.offer_client_auth());
             assert!(client_verifier.client_auth_mandatory());

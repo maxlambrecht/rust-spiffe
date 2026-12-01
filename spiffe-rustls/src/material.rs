@@ -25,22 +25,16 @@ pub(crate) struct MaterialSnapshot {
 
 /// Build a `RootCertStore` from DER-encoded certificate authorities.
 ///
-/// # Errors
-///
-/// Returns [`Error::EmptyRootStore`] if no certificates are accepted into the store.
-/// This can occur if the certificates are malformed, expired, or otherwise invalid.
-pub(crate) fn roots_from_certs(certs: &[CertificateDer<'static>]) -> Result<Arc<RootCertStore>> {
+/// Returns `None` if rustls accepts none of the certificates, for example
+/// because they are malformed.
+pub(crate) fn roots_from_certs(certs: &[CertificateDer<'static>]) -> Option<Arc<RootCertStore>> {
     let mut store = RootCertStore::empty();
 
     let added = store.add_parsable_certificates(certs.iter().cloned());
 
     debug!("loaded root cert(s): {added:?}");
 
-    if store.is_empty() {
-        return Err(Error::EmptyRootStore);
-    }
-
-    Ok(Arc::new(store))
+    (!store.is_empty()).then(|| Arc::new(store))
 }
 
 /// Build a rustls `CertifiedKey` from a cert chain and a PKCS#8 private key.
@@ -63,7 +57,7 @@ pub(crate) fn certified_key_from_chain_and_key(
         .ok_or_else(|| Error::CertifiedKey("rustls crypto provider is not installed".into()))?;
 
     let certified_key = rustls::sign::CertifiedKey::from_der(cert_chain, key_der, provider)
-        .map_err(|e| Error::CertifiedKey(format!("{e:?}")))?;
+        .map_err(|e| Error::CertifiedKey(e.to_string()))?;
 
     Ok(Arc::new(certified_key))
 }

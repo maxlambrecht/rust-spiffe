@@ -385,19 +385,19 @@ mod probes {
         async fn applied(&mut self, revision: u64) {
             for status in [&mut self.client_status, &mut self.server_status] {
                 tokio::time::timeout(Duration::from_secs(5), async {
-                    while status.current().applied_revision < revision {
+                    while status.current().applied_revision() < revision {
                         status.changed().await.unwrap();
                     }
                 })
                 .await
                 .expect("TLS revision acknowledgment");
-                assert_eq!(status.current().applied_revision, revision);
+                assert_eq!(status.current().applied_revision(), revision);
             }
         }
         async fn terminated(&mut self) {
             for status in [&mut self.client_status, &mut self.server_status] {
                 tokio::time::timeout(Duration::from_secs(5), async {
-                    while status.current().refreshing {
+                    while status.current().is_refreshing() {
                         status.changed().await.unwrap();
                     }
                 })
@@ -467,7 +467,7 @@ mod probes {
             .terminal_source_policy(TerminalSourcePolicy::FailClosed)
             .build_with_status()
             .unwrap();
-        assert!(status.current().available);
+        assert!(status.current().is_available());
         let server = Arc::new(server);
 
         let (client_conn, server_conn) =
@@ -499,40 +499,52 @@ mod probes {
         );
 
         source.shutdown().await;
-        assert!(!status.current().available);
+        assert!(!status.current().is_available());
         handshake(client, server).expect_err("closed source must stop serving its SVID");
         server_task.abort();
     }
 
+    /// A plain rustls server presenting `A` that does not ask for a client certificate.
+    fn one_way_peer_server() -> Arc<rustls::ServerConfig> {
+        Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert(A)], key(KA))
+                .unwrap(),
+        )
+    }
+
     #[tokio::test]
     async fn default_terminal_policy_fails_new_handshakes_after_source_shutdown() {
-        use spiffe_rustls::{authorizer, mtls_client, mtls_server, Error};
+        use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_client, Error};
 
         ensure_provider();
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
-        let (client, mut client_status) = mtls_client(source.clone(), authorizer::any())
+        let (client, client_status) = mtls_client(source.clone(), authorizer::any())
             .build_with_status()
             .unwrap();
-        let (server, mut server_status) = mtls_server(source.clone(), authorizer::any())
+        let (server, server_status) = mtls_server(source.clone(), authorizer::any())
             .build_with_status()
             .unwrap();
-        let (client, server) = (Arc::new(client), Arc::new(server));
+        let (one_way, one_way_status) = tls_client(source.clone(), authorizer::any())
+            .build_with_status()
+            .unwrap();
+        let (client, server, one_way) = (Arc::new(client), Arc::new(server), Arc::new(one_way));
         both_accept(&client, &server, A, KA);
+        handshake(Arc::clone(&one_way), one_way_peer_server()).unwrap();
 
+        // shutdown() marks the source closed before it returns.
         source.shutdown().await;
-        for status in [&mut client_status, &mut server_status] {
-            while status.current().refreshing {
-                status.changed().await.unwrap();
-            }
+        for status in [&client_status, &server_status, &one_way_status] {
             let current = status.current();
-            assert!(!current.available);
-            assert!(matches!(
-                current.error.as_deref(),
-                Some(Error::SourceClosed)
-            ));
+            assert!(!current.is_refreshing());
+            assert!(!current.is_available());
+            assert!(matches!(current.error(), Some(Error::SourceClosed)));
         }
         both_reject(&client, &server, A, KA);
+        handshake(one_way, one_way_peer_server())
+            .expect_err("a one-way client must fail closed by default after shutdown");
         server_task.abort();
     }
 
@@ -543,23 +555,23 @@ mod probes {
         ensure_provider();
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
-        let (client, mut client_status) = mtls_client(source.clone(), authorizer::any())
+        let (client, client_status) = mtls_client(source.clone(), authorizer::any())
             .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
             .build_with_status()
             .unwrap();
-        let (server, mut server_status) = mtls_server(source.clone(), authorizer::any())
+        let (server, server_status) = mtls_server(source.clone(), authorizer::any())
             .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
             .build_with_status()
             .unwrap();
         let (client, server) = (Arc::new(client), Arc::new(server));
         both_accept(&client, &server, A, KA);
 
+        // shutdown() marks the source closed before it returns.
         source.shutdown().await;
-        for status in [&mut client_status, &mut server_status] {
-            while status.current().refreshing {
-                status.changed().await.unwrap();
-            }
-            assert!(status.current().available);
+        for status in [&client_status, &server_status] {
+            let current = status.current();
+            assert!(!current.is_refreshing());
+            assert!(current.is_available());
         }
         both_accept(&client, &server, A, KA);
         server_task.abort();
@@ -567,8 +579,8 @@ mod probes {
 
     #[tokio::test]
     #[expect(deprecated, reason = "the deprecated names must keep forwarding")]
-    async fn deprecated_setter_names_forward_on_every_builder() {
-        use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_client, tls_server};
+    async fn deprecated_setter_names_forward_on_the_released_builders() {
+        use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_client};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let (source, _tx, _metrics, server_task) =
@@ -598,22 +610,14 @@ mod probes {
         assert_eq!(tls_client_cfg.alpn_protocols, [b"h2".to_vec()]);
 
         let hook = counter(&ran);
-        let mtls_server_cfg = mtls_server(source.clone(), authorizer::any())
+        let mtls_server_cfg = mtls_server(source, authorizer::any())
             .with_alpn_protocols([b"h2"])
             .with_config_customizer(move |_| hook())
             .build()
             .unwrap();
         assert_eq!(mtls_server_cfg.alpn_protocols, [b"h2".to_vec()]);
 
-        let hook = counter(&ran);
-        let tls_server_cfg = tls_server(source)
-            .with_alpn_protocols([b"h2"])
-            .with_config_customizer(move |_| hook())
-            .build()
-            .unwrap();
-        assert_eq!(tls_server_cfg.alpn_protocols, [b"h2".to_vec()]);
-
-        assert_eq!(count.load(Ordering::SeqCst), 4);
+        assert_eq!(count.load(Ordering::SeqCst), 3);
         server_task.abort();
     }
 
@@ -646,8 +650,8 @@ mod probes {
         server_task.abort();
     }
 
-    /// Peer SPIFFE ID, presented chain DER and role seen by an authorizer.
-    type SeenPeer = (spiffe::SpiffeId, Vec<Vec<u8>>, spiffe_rustls::PeerRole);
+    /// Peer SPIFFE ID, leaf DER and role seen by an authorizer.
+    type SeenPeer = (spiffe::SpiffeId, Vec<u8>, spiffe_rustls::PeerRole);
 
     /// Records every context it sees and rejects the peer with a fixed reason.
     #[derive(Clone, Default)]
@@ -661,16 +665,20 @@ mod probes {
         ) -> Result<(), spiffe_rustls::AuthorizationError> {
             self.0.lock().unwrap().push((
                 peer.spiffe_id().clone(),
-                peer.cert_chain()
-                    .iter()
-                    .map(|cert| cert.as_ref().to_vec())
-                    .collect(),
+                peer.leaf().as_ref().to_vec(),
                 peer.role(),
             ));
             Err(spiffe_rustls::AuthorizationError::new(
                 "recording authorizer rejects every peer",
             ))
         }
+    }
+
+    /// Certificate lists a peer presents: the leaf alone, the leaf followed by its own
+    /// issuer, and the leaf followed by an unrelated CA certificate and then its issuer.
+    /// They cover zero, one and several certificates after the leaf.
+    fn presented_lists() -> [Vec<&'static [u8]>; 3] {
+        [vec![A], vec![A, CA], vec![A, CB, CA]]
     }
 
     fn assert_rejected_by_recording_authorizer(
@@ -703,8 +711,9 @@ mod probes {
         let seen = recorder.0.lock().unwrap();
         assert_eq!(
             *seen,
-            [(peer_id, vec![A.to_vec(), CA.to_vec()], role)],
-            "the authorizer must see the peer ID, the presented chain leaf first, and the role"
+            [(peer_id, A.to_vec(), role)],
+            "the authorizer must see the peer ID, the validated leaf and the role, \
+             whatever else the peer presents"
         );
     }
 
@@ -713,23 +722,29 @@ mod probes {
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
         ensure_provider();
-        let recorder = RecordingAuthorizer::default();
-        let client = spiffe_rustls::mtls_client(source.clone(), recorder.clone())
-            .build()
-            .unwrap();
-        let peer = Arc::new(
-            rustls::ServerConfig::builder()
-                .with_client_cert_verifier(
-                    rustls::server::WebPkiClientVerifier::builder(Arc::new(roots()))
-                        .build()
-                        .unwrap(),
-                )
-                .with_single_cert(vec![cert(A), cert(CA)], key(KA))
-                .unwrap(),
-        );
+        for presented in presented_lists() {
+            let recorder = RecordingAuthorizer::default();
+            let client = spiffe_rustls::mtls_client(source.clone(), recorder.clone())
+                .build()
+                .unwrap();
+            let peer = Arc::new(
+                rustls::ServerConfig::builder()
+                    .with_client_cert_verifier(
+                        rustls::server::WebPkiClientVerifier::builder(Arc::new(roots()))
+                            .build()
+                            .unwrap(),
+                    )
+                    .with_single_cert(presented.iter().map(|der| cert(der)).collect(), key(KA))
+                    .unwrap(),
+            );
 
-        let error = handshake(Arc::new(client), peer).unwrap_err();
-        assert_rejected_by_recording_authorizer(&error, &recorder, spiffe_rustls::PeerRole::Server);
+            let error = handshake(Arc::new(client), peer).unwrap_err();
+            assert_rejected_by_recording_authorizer(
+                &error,
+                &recorder,
+                spiffe_rustls::PeerRole::Server,
+            );
+        }
         source.shutdown().await;
         server_task.abort();
     }
@@ -739,32 +754,41 @@ mod probes {
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
         ensure_provider();
-        let recorder = RecordingAuthorizer::default();
-        let server = spiffe_rustls::mtls_server(source.clone(), recorder.clone())
-            .build()
-            .unwrap();
-        let peer = Arc::new(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(roots())
-                .with_client_auth_cert(vec![cert(A), cert(CA)], key(KA))
-                .unwrap(),
-        );
+        for presented in presented_lists() {
+            let recorder = RecordingAuthorizer::default();
+            let server = spiffe_rustls::mtls_server(source.clone(), recorder.clone())
+                .build()
+                .unwrap();
+            let peer = Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots())
+                    .with_client_auth_cert(presented.iter().map(|der| cert(der)).collect(), key(KA))
+                    .unwrap(),
+            );
 
-        let error = handshake(peer, Arc::new(server)).unwrap_err();
-        assert_rejected_by_recording_authorizer(&error, &recorder, spiffe_rustls::PeerRole::Client);
+            let error = handshake(peer, Arc::new(server)).unwrap_err();
+            assert_rejected_by_recording_authorizer(
+                &error,
+                &recorder,
+                spiffe_rustls::PeerRole::Client,
+            );
+        }
         source.shutdown().await;
         server_task.abort();
     }
 
     #[tokio::test]
     async fn one_way_tls_client_enforces_authorization_and_trust_domain_policy() {
-        use spiffe_rustls::{
-            authorizer, mtls_client, tls_client, tls_server, Error, TrustDomainPolicy,
-        };
+        use spiffe_rustls::{authorizer, mtls_client, tls_client, Error, TrustDomainPolicy};
 
         let (source, _tx, _metrics, server_task) =
             source(response(A, KA, CA, "", false), false).await;
-        let server = Arc::new(tls_server(source.clone()).build().unwrap());
+        // The public constructor and tls_server build the same one-way server.
+        let server = Arc::new(
+            spiffe_rustls::TlsServerConfigBuilder::new(source.clone())
+                .build()
+                .unwrap(),
+        );
         let denied_by_authorizer = tls_client(
             source.clone(),
             authorizer::exact(["spiffe://example.org/not-the-server"]).unwrap(),
@@ -772,9 +796,7 @@ mod probes {
         .build()
         .unwrap();
         let denied_by_domain = tls_client(source.clone(), authorizer::any())
-            .trust_domain_policy(TrustDomainPolicy::local_only(
-                "other.example".try_into().unwrap(),
-            ))
+            .trust_domain_policy(TrustDomainPolicy::only("other.example".try_into().unwrap()))
             .build()
             .unwrap();
 
@@ -790,9 +812,7 @@ mod probes {
         // An excluded trust domain leaves no signature schemes to advertise, so the
         // handshake fails before certificate verification, exactly as in mTLS.
         let mutual_denied_by_domain = mtls_client(source.clone(), authorizer::any())
-            .trust_domain_policy(TrustDomainPolicy::local_only(
-                "other.example".try_into().unwrap(),
-            ))
+            .trust_domain_policy(TrustDomainPolicy::only("other.example".try_into().unwrap()))
             .build()
             .unwrap();
         let one_way = handshake(Arc::new(denied_by_domain), Arc::clone(&server)).unwrap_err();
@@ -1060,8 +1080,8 @@ mod probes {
         let mut updates = source.updated();
         for status in [&configs.client_status, &configs.server_status] {
             let current = status.current();
-            assert_eq!(current.last_rejection, None);
-            assert_eq!(current.consecutive_rejections, 0);
+            assert_eq!(current.last_rejection(), None);
+            assert_eq!(current.consecutive_rejections(), 0);
         }
 
         let expected = spiffe::x509_source::X509UpdateRejection::ResourceLimitExceeded {
@@ -1075,24 +1095,27 @@ mod probes {
             metric(&mut metrics, "rejected").await;
             for status in [&configs.client_status, &configs.server_status] {
                 let current = status.current();
-                assert_eq!(current.last_rejection, Some(expected));
-                assert_eq!(current.consecutive_rejections, count);
+                assert_eq!(current.last_rejection(), Some(expected));
+                assert_eq!(current.consecutive_rejections(), count);
                 // Reported, not enforced: the accepted revision stays usable.
-                assert_eq!(current.source_revision, 0);
-                assert!(current.available);
-                assert!(current.error.is_none());
+                assert_eq!(current.source_revision(), 0);
+                assert!(current.is_available());
+                assert!(current.error().is_none());
             }
             configs.accept(A, KA);
         }
 
         let _previous = tx.send_replace(Ok(response(B, KB, CB, "", false)));
-        assert_eq!(updates.changed().await.unwrap(), 1);
+        let revision = tokio::time::timeout(Duration::from_secs(5), updates.changed())
+            .await
+            .expect("accepted update after rejections");
+        assert_eq!(revision.unwrap(), 1);
         configs.applied(1).await;
         for status in [&configs.client_status, &configs.server_status] {
             let current = status.current();
-            assert_eq!(current.last_rejection, None);
-            assert_eq!(current.consecutive_rejections, 0);
-            assert!(current.available);
+            assert_eq!(current.last_rejection(), None);
+            assert_eq!(current.consecutive_rejections(), 0);
+            assert!(current.is_available());
         }
         configs.accept(B, KB);
         source.shutdown().await;
@@ -1243,11 +1266,11 @@ mod probes {
             updates.changed().await.unwrap();
             configs.reject(A, KA);
             configs.applied(1).await;
-            assert!(!configs.client_status.current().available);
+            assert!(!configs.client_status.current().is_available());
             assert!(configs
                 .client_status
                 .current()
-                .error
+                .error()
                 .unwrap()
                 .to_string()
                 .contains("certified key"));
@@ -1331,8 +1354,8 @@ mod probes {
         .unwrap();
         assert!(source.state().is_closed());
         source.svid().unwrap_err();
-        assert!(!retain.client_status.current().refreshing);
-        assert!(!closed.server_status.current().refreshing);
+        assert!(!retain.client_status.current().is_refreshing());
+        assert!(!closed.server_status.current().is_refreshing());
         retain.accept(A, KA);
         closed.reject(A, KA);
         server.abort();
@@ -1420,27 +1443,27 @@ mod probes {
 
                 for status in [&configs.client_status, &configs.server_status] {
                     let final_state = status.current();
-                    assert_eq!(final_state.source_revision, revision);
-                    assert!(!final_state.refreshing);
+                    assert_eq!(final_state.source_revision(), revision);
+                    assert!(!final_state.is_refreshing());
                     match event {
                         0 => assert!(matches!(
-                            final_state.error.as_deref(),
+                            final_state.error(),
                             Some(spiffe_rustls::Error::Source(
                                 spiffe::x509_source::X509SourceError::Withdrawn(_)
                             ))
                         )),
                         1 if policy == spiffe_rustls::TerminalSourcePolicy::RetainFinal => {
-                            assert!(matches!(final_state.error.as_deref(), Some(
+                            assert!(matches!(final_state.error(), Some(
                                 spiffe_rustls::Error::MaterialUnavailable(cause)
                             ) if matches!(cause.as_ref(), spiffe_rustls::Error::CertifiedKey(_))));
                         }
                         _ if policy == spiffe_rustls::TerminalSourcePolicy::FailClosed => {
                             assert!(matches!(
-                                final_state.error.as_deref(),
+                                final_state.error(),
                                 Some(spiffe_rustls::Error::SourceClosed)
                             ));
                         }
-                        _ => assert!(final_state.available),
+                        _ => assert!(final_state.is_available()),
                     }
                 }
                 if event < 2 || policy == spiffe_rustls::TerminalSourcePolicy::FailClosed {
@@ -1634,7 +1657,7 @@ mod probes {
             let _previous = tx.send_replace(Ok(replacement));
             updates.changed().await.unwrap();
             configs.applied(1).await;
-            assert!(configs.client_status.current().available);
+            assert!(configs.client_status.current().is_available());
             configs.reject(FOREIGN, KB);
             configs.accept(A, KA);
             source.shutdown().await;

@@ -3,6 +3,7 @@
 use crate::error::Error;
 use rustls::client::ClientConnection;
 use rustls::server::ServerConnection;
+use spiffe::cert::error::CertificateError as CE;
 use spiffe::SpiffeId;
 
 /// SPIFFE ID extracted from the leaf certificate after a successful TLS handshake.
@@ -12,10 +13,10 @@ use spiffe::SpiffeId;
 /// requirements. With other TLS configurations, extraction has these outcomes.
 ///
 /// - `Some` when the leaf has a single URI SAN that parses as a SPIFFE ID.
-/// - `None` when there is no peer certificate, or a present SAN contains no
-///   SPIFFE URI and passes parsing.
-/// - [`Error::CertParse`] when the leaf has no SAN extension, has multiple URI
-///   SAN entries, or otherwise fails identity parsing.
+/// - `None` when there is no peer certificate, or the leaf carries no SPIFFE ID:
+///   it has no SAN extension, or its SANs contain no SPIFFE URI.
+/// - [`Error::CertParse`] when the leaf cannot be parsed, has multiple URI SAN
+///   entries, or otherwise fails identity parsing.
 ///
 /// Extraction alone performs no additional certificate trust or authorization
 /// checks. Use [`Self::spiffe_id`] or [`Self::require_spiffe_id`] to access the result.
@@ -67,6 +68,9 @@ pub(crate) fn extract_peer_identity_from_client(
     extract_peer_identity_impl(peer_certs)
 }
 
+/// Object identifier of the X.509 subject alternative name extension.
+const SUBJECT_ALT_NAME_OID: &str = "2.5.29.17";
+
 /// Applies the post-handshake extraction policy documented on [`PeerIdentity`].
 fn extract_peer_identity_impl(
     peer_certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
@@ -80,23 +84,16 @@ fn extract_peer_identity_impl(
         return Ok(PeerIdentity::new(None));
     };
 
-    // Extract SPIFFE ID from the leaf certificate
+    // A leaf without a SPIFFE ID, with or without a SAN extension, has no
+    // identity. Malformed leaves and several URI SANs stay errors. The
+    // spiffe-rustls verifiers reject all of these before the handshake ends.
     match spiffe::cert::spiffe_id_from_der(leaf_cert.as_ref()) {
         Ok(spiffe_id) => Ok(PeerIdentity::new(Some(spiffe_id))),
-        Err(e) => {
-            // Map certificate errors appropriately
-            use spiffe::cert::error::CertificateError as CE;
-            match e {
-                CE::MissingSpiffeId | CE::MultipleSpiffeIds => {
-                    // These are invalid per SPIFFE X.509-SVID spec, but we return None
-                    // rather than error to allow graceful handling. In SPIFFE-compliant
-                    // configurations using spiffe-rustls verifiers, these cases should be
-                    // unreachable as verifiers enforce exactly one SPIFFE ID.
-                    Ok(PeerIdentity::new(None))
-                }
-                _ => Err(Error::CertParse(e.to_string())),
-            }
+        Err(CE::MissingSpiffeId) => Ok(PeerIdentity::new(None)),
+        Err(CE::MissingX509Extension(extension)) if extension.as_str() == SUBJECT_ALT_NAME_OID => {
+            Ok(PeerIdentity::new(None))
         }
+        Err(e) => Err(Error::CertParse(e.to_string())),
     }
 }
 
@@ -133,18 +130,21 @@ mod tests {
                 .spiffe_id(),
             Some(&expected)
         );
-        assert!(
-            extract_peer_identity_impl(Some(std::slice::from_ref(&non_spiffe_uri)))
+        for cert in [&non_spiffe_uri, &no_san] {
+            assert!(extract_peer_identity_impl(Some(std::slice::from_ref(cert)))
                 .unwrap()
                 .spiffe_id()
-                .is_none()
-        );
-        for cert in [&multiple_uri, &no_san] {
-            assert!(matches!(
-                extract_peer_identity_impl(Some(std::slice::from_ref(cert))),
-                Err(crate::Error::CertParse(_))
-            ));
+                .is_none());
         }
+        assert!(matches!(
+            extract_peer_identity_impl(Some(std::slice::from_ref(&multiple_uri))),
+            Err(crate::Error::CertParse(_))
+        ));
+        let garbage = CertificateDer::from(vec![0x30, 0x03, 0x01, 0x01, 0x00]);
+        assert!(matches!(
+            extract_peer_identity_impl(Some(std::slice::from_ref(&garbage))),
+            Err(crate::Error::CertParse(_))
+        ));
     }
 
     #[test]

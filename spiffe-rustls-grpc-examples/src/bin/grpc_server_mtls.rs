@@ -70,11 +70,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // "broker.example",
     ];
 
-    // Example 2: Trust Domain Policy - local_only
+    // Example 2: Trust Domain Policy - only (pin a named trust domain)
     // Only trust certificates from a single trust domain, even if the Workload API
     // provides bundles for multiple trust domains (federation scenario).
-    // This is the most restrictive policy and ensures we only accept connections
-    // from our own trust domain.
+    // Use `TrustDomainPolicy::own_trust_domain()` instead to follow the
+    // workload's own SVID without naming the trust domain.
     let local_trust_domain: TrustDomain = "example.org".try_into()?;
 
     // Build rustls server config with:
@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         source.clone(),
         authorizer::trust_domains(allowed_trust_domains)?,
     )
-    .trust_domain_policy(TrustDomainPolicy::local_only(local_trust_domain))
+    .trust_domain_policy(TrustDomainPolicy::only(local_trust_domain))
     .alpn_protocols([b"h2"])
     .build()?;
 
@@ -94,7 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("gRPC server listening on https://{addr}");
     eprintln!("Server configured to:");
     eprintln!("  - Accept clients from trust domains: example.org");
-    eprintln!("  - Trust domain policy: local_only (example.org)");
+    eprintln!("  - Trust domain policy: only (example.org)");
 
     let mut server = Server::builder().tls_config(server_cfg)?;
 

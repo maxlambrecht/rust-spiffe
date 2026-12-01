@@ -61,32 +61,63 @@ impl std::fmt::Debug for TlsStatus {
 
 /// One observation of current TLS availability and conversion progress.
 ///
-/// Obtain it from [`TlsStatus::current`]. Fields may be added, so it cannot be
-/// built or destructured exhaustively outside this crate.
+/// Obtain it from [`TlsStatus::current`]. All values come from one source
+/// observation, so they are consistent with each other.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub struct TlsStatusSnapshot {
+    source_revision: u64,
+    applied_revision: u64,
+    refreshing: bool,
+    error: Option<Arc<Error>>,
+    last_rejection: Option<X509UpdateRejection>,
+    consecutive_rejections: u64,
+}
+
+impl TlsStatusSnapshot {
     /// Revision acquired from the authoritative source.
-    pub source_revision: u64,
+    pub const fn source_revision(&self) -> u64 {
+        self.source_revision
+    }
+
     /// Latest revision processed by the existing material watcher.
-    pub applied_revision: u64,
-    /// Whether source and material watcher can still refresh.
+    pub const fn applied_revision(&self) -> u64 {
+        self.applied_revision
+    }
+
+    /// Whether the source and the material watcher can still refresh.
+    ///
     /// This does not claim transport connectivity or bounded response age.
-    pub refreshing: bool,
-    /// Whether new material acquisition is currently permitted.
-    pub available: bool,
-    /// Current withdrawal, pending-revision, conversion, expiry, or terminal failure.
-    pub error: Option<Arc<Error>>,
+    pub const fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
+    /// Whether new material acquisition, and so a new handshake, is currently permitted.
+    pub const fn is_available(&self) -> bool {
+        self.error.is_none()
+    }
+
+    /// Why new material acquisition is blocked: withdrawal, a pending revision,
+    /// a conversion or expiry failure, or terminal closure. `None` when available.
+    pub fn error(&self) -> Option<&Error> {
+        self.error.as_deref()
+    }
+
     /// Reason the source rejected its latest Workload API response since the last
-    /// accepted one, if any. Mirrors [`spiffe::x509_source::X509SourceState::last_rejection`].
+    /// accepted one, if any. Mirrors
+    /// [`spiffe::x509_source::X509SourceState::last_rejection`].
     ///
     /// Diagnostic only: a rejected response leaves the accepted revision in use, so
-    /// it does not change [`Self::available`].
-    pub last_rejection: Option<X509UpdateRejection>,
+    /// it does not change [`Self::is_available`].
+    pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
+        self.last_rejection
+    }
+
     /// Number of responses the source rejected since the last accepted one. Mirrors
-    /// [`spiffe::x509_source::X509SourceState::consecutive_rejections`]; an accepted response
-    /// resets it to zero. Diagnostic only, like [`Self::last_rejection`].
-    pub consecutive_rejections: u64,
+    /// [`spiffe::x509_source::X509SourceState::consecutive_rejections`]; an accepted
+    /// response resets it to zero. Diagnostic only, like [`Self::last_rejection`].
+    pub const fn consecutive_rejections(&self) -> u64 {
+        self.consecutive_rejections
+    }
 }
 
 impl TlsStatus {
@@ -106,7 +137,6 @@ impl TlsStatus {
             source_revision,
             applied_revision: applied.source_revision,
             refreshing,
-            available: error.is_none(),
             error,
             last_rejection,
             consecutive_rejections,
@@ -114,12 +144,19 @@ impl TlsStatus {
     }
 
     /// Waits for a conversion publication or watcher termination acknowledgment.
-    /// Notifications coalesce; always inspect `current()` afterward.
+    ///
+    /// Notifications coalesce; always inspect [`Self::current`] afterward.
+    /// Rejected source responses do not notify; read them with [`Self::current`].
     ///
     /// # Errors
-    /// Returns an error when the watcher task has ended and no notification remains.
-    pub async fn changed(&mut self) -> std::result::Result<(), watch::error::RecvError> {
-        self.rx.changed().await
+    ///
+    /// Returns [`Error::SourceClosed`] when the watcher task has ended and no
+    /// notification remains.
+    pub async fn changed(&mut self) -> Result<()> {
+        self.rx
+            .changed()
+            .await
+            .map_err(|_closed| Error::SourceClosed)
     }
 
     fn acquire(&self) -> Result<Arc<MaterialSnapshot>> {
@@ -310,13 +347,10 @@ fn build_material(observation: SourceObservation, generation: u64) -> Result<Mat
                 .iter()
                 .map(spiffe::cert::Certificate::as_bytes),
         );
-        match roots_from_certs(&root_certs) {
-            Ok(roots) => {
-                roots_by_td.insert(trust_domain.clone(), roots);
-            }
-            Err(e) => {
-                warn!("Failed to build root cert store for trust domain {trust_domain}: {e}");
-            }
+        if let Some(roots) = roots_from_certs(&root_certs) {
+            roots_by_td.insert(trust_domain.clone(), roots);
+        } else {
+            warn!("No usable root certificate in the bundle for trust domain {trust_domain}");
         }
     }
     if roots_by_td.is_empty() {
@@ -450,7 +484,9 @@ mod tests {
                 material: material
                     .1
                     .clone()
-                    .ok_or(Error::NoSvid)
+                    .ok_or(Error::Source(
+                        spiffe::x509_source::X509SourceError::NoSuitableSvid,
+                    ))
                     .map(|svid| (svid, Arc::new(material.2.clone()))),
             }
         }
@@ -523,7 +559,10 @@ mod tests {
         let src = FakeSource::new(None, Some(Arc::new(make_bundle(td))));
 
         let err = build_material(src.observe(), 1).unwrap_err();
-        assert!(matches!(err, Error::NoSvid));
+        assert!(matches!(
+            err,
+            Error::Source(spiffe::x509_source::X509SourceError::NoSuitableSvid)
+        ));
     }
 
     #[test]
@@ -560,6 +599,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_reports_source_closed_once_the_watcher_has_ended() {
+        ensure_provider();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::new(make_fake_source()),
+            TerminalSourcePolicy::FailClosed,
+        )
+        .unwrap();
+        let mut status = watcher.status();
+        drop(watcher);
+        let wait = std::time::Duration::from_secs(5);
+        tokio::time::timeout(wait, status.changed())
+            .await
+            .expect("termination acknowledgment")
+            .unwrap();
+        let current = status.current();
+        assert!(!current.is_refreshing());
+        assert!(!current.is_available());
+        assert!(matches!(current.error(), Some(Error::SourceClosed)));
+        let closed = tokio::time::timeout(wait, status.changed())
+            .await
+            .expect("closed watcher channel");
+        assert!(matches!(closed, Err(Error::SourceClosed)), "got {closed:?}");
+    }
+
+    #[tokio::test]
     async fn spawn_watching_rebuilds_on_update() {
         ensure_provider();
 
@@ -573,7 +637,7 @@ mod tests {
         src.notify_update();
         status.changed().await.unwrap();
         assert_eq!(watcher.current().unwrap().generation, 2);
-        assert!(status.current().available);
+        assert!(status.current().is_available());
     }
 
     #[tokio::test]
@@ -592,7 +656,7 @@ mod tests {
         );
         status.changed().await.unwrap();
         assert_eq!(status.current().applied_revision, 1);
-        assert!(!status.current().available);
+        assert!(!status.current().is_available());
         src.set_svid(Some(Arc::new(make_svid())));
         src.notify_update();
         status.changed().await.unwrap();
@@ -661,8 +725,18 @@ mod tests {
         let chain = cert_chain_from_der_bytes([fixture_spiffe_leaf_der()]);
         let key = fixture_mismatched_key_pkcs8_der();
 
+        let rustls_error = rustls::sign::CertifiedKey::from_der(
+            chain.clone(),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(key.to_vec().into()),
+            rustls::crypto::CryptoProvider::get_default().unwrap(),
+        )
+        .unwrap_err();
+        let expected = rustls_error.to_string();
         let err = certified_key_from_chain_and_key(chain, key).unwrap_err();
-        assert!(matches!(err, Error::CertifiedKey(_)));
+        assert!(
+            matches!(&err, Error::CertifiedKey(message) if *message == expected),
+            "expected the rustls message {expected:?}, got {err:?}"
+        );
     }
     fn configs_for_watcher(
         watcher: &MaterialWatcher,
@@ -670,7 +744,7 @@ mod tests {
         let mut client = rustls::ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(
-                crate::verifier::SpiffeServerCertVerifier::new(
+                crate::verifier::SpiffeServerCertVerifier::for_test(
                     Arc::new(watcher.clone()),
                     crate::authorizer::any(),
                     crate::TrustDomainPolicy::default(),
@@ -683,11 +757,13 @@ mod tests {
             ));
         client.resumption = rustls::client::Resumption::disabled();
         let mut server = rustls::ServerConfig::builder()
-            .with_client_cert_verifier(Arc::new(crate::verifier::SpiffeClientCertVerifier::new(
-                Arc::new(watcher.clone()),
-                crate::authorizer::any(),
-                crate::TrustDomainPolicy::default(),
-            )))
+            .with_client_cert_verifier(Arc::new(
+                crate::verifier::SpiffeClientCertVerifier::for_test(
+                    Arc::new(watcher.clone()),
+                    crate::authorizer::any(),
+                    crate::TrustDomainPolicy::default(),
+                ),
+            ))
             .with_cert_resolver(Arc::new(
                 crate::server::resolve_server::SpiffeServerCertResolver {
                     watcher: watcher.clone(),
@@ -766,7 +842,7 @@ mod tests {
         gate.add_permits(1);
         late.changed().await.unwrap();
         assert_eq!(late.current().applied_revision, 2);
-        assert!(!late.current().available);
+        assert!(!late.current().is_available());
         src.set_svid(Some(Arc::new(make_svid())));
         src.notify_update();
         gate.add_permits(1);
@@ -783,7 +859,7 @@ mod tests {
         late.changed().await.unwrap(); // task-drop guard acknowledges watcher termination
         let stopped = late.current();
         assert!(!stopped.refreshing);
-        assert!(!stopped.available);
+        assert!(!stopped.is_available());
         assert!(matches!(
             stopped.error.as_deref(),
             Some(Error::PendingRevision {
@@ -870,7 +946,7 @@ mod tests {
         assert!(current
             .roots_by_td
             .contains_key(&TrustDomain::new("example.org").unwrap()));
-        assert!(status.current().available);
+        assert!(status.current().is_available());
     }
 
     #[test]

@@ -57,7 +57,7 @@ to keep using the final material instead.
 The resulting `ClientConfig` can be used directly with `rustls`, or integrated into
 [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio), `tokio-rustls`, `tonic-rustls`, or similar libraries.
 
-For non-federated deployments, also configure `TrustDomainPolicy::local_only(...)`.
+For non-federated deployments, also configure `TrustDomainPolicy::own_trust_domain()`.
 See “Trust Domain Policy” below for details.
 
 ---
@@ -68,6 +68,13 @@ Use `tls_client` and `tls_server` when only the server needs to authenticate
 with a SPIFFE identity. The client verifies and authorizes the server as an
 mTLS client would, without presenting a certificate. The server presents its
 live workload SVID without requesting a client certificate.
+
+`tls_client` still needs a source with a usable X.509-SVID, although it
+presents no certificate: TLS material is built from the source's SVID and
+bundles together, so building fails, and later handshakes fail, while the
+source has no usable SVID.
+
+`TlsServerConfigBuilder::new(source)` is the same as `tls_server(source)`.
 
 ```rust
 use spiffe_rustls::{authorizer, tls_client, tls_server};
@@ -106,6 +113,16 @@ retains only the final permitted, successfully converted revision, while that
 identity remains usable; it no longer receives rotations or bundle removals. Neither
 policy resurrects withdrawn, pending, expired, or failed material.
 
+The TLS material watcher runs on the Tokio runtime that is current when `build()` is
+called. If that runtime shuts down, the watcher stops and, under the default
+`FailClosed`, new handshakes fail. The handshake reports a generic rustls error, not
+the cause: use `build_with_status()` and read `TlsStatus::current().error()`, which
+reports `Error::SourceClosed`, or `Error::PendingRevision` once the source publishes
+another revision. Build the config on a runtime that outlives it. `RetainFinal` does
+not replace the watcher: it keeps the last converted revision only until the source
+publishes another revision or the SVID expires; after that, new handshakes fail and do
+not recover.
+
 ```rust
 use spiffe_rustls::{authorizer, mtls_client, TerminalSourcePolicy};
 
@@ -115,12 +132,13 @@ let (config, mut status) = mtls_client(source, authorizer::any())
     .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
     .build_with_status()?;
 let observation = status.current();
-// observation: source_revision, applied_revision, available, refreshing, error,
-// last_rejection, consecutive_rejections
-status.changed().await?; // conversion/termination acknowledgment; changes coalesce
+// observation: source_revision(), applied_revision(), is_available(), is_refreshing(),
+// error(), last_rejection(), consecutive_rejections()
+status.changed().await?; // conversion/termination acknowledgment; changes coalesce;
+                         // Error::SourceClosed once the watcher has ended
 ```
 
-`last_rejection` and `consecutive_rejections` mirror the source's diagnostics for
+`last_rejection()` and `consecutive_rejections()` mirror the source's diagnostics for
 Workload API responses it rejected since the last accepted one. They are reported,
 not enforced: a rejected response leaves the accepted revision in use, and the next
 accepted response clears them. Rejections do not notify `changed()`; read them with
@@ -128,7 +146,7 @@ accepted response clears them. Rejections do not notify `changed()`; read them w
 
 `current()` enforces availability immediately; `changed()` acknowledges watcher
 publication, so a stalled watcher can delay notifications without allowing old
-trust. `refreshing` describes lifecycle, not current connectivity or bounded
+trust. `is_refreshing()` describes lifecycle, not current connectivity or bounded
 response age. A status subscription retains the source for revision checks, but
 does not keep the TLS watcher alive after its configuration is dropped. Drop the
 subscription to release its source reference. Existing connections and already acquired credentials
@@ -174,7 +192,8 @@ delivered by the Workload API.
 
 By default, `spiffe-rustls` uses `TrustDomainPolicy::any_in_bundle_set()`. This accepts any
 trust domain present in the source bundle set. For non-federated deployments, configure
-`TrustDomainPolicy::local_only(...)` to restrict verification to the local trust domain.
+`TrustDomainPolicy::own_trust_domain()` to restrict verification to the workload's own trust
+domain. `TrustDomainPolicy::only(...)` pins a named trust domain instead.
 
 ```rust
 use spiffe_rustls::TrustDomainPolicy;
@@ -185,8 +204,8 @@ let policy = TrustDomainPolicy::any_in_bundle_set();
 // Restrict verification to a fixed set of trust domains
 let policy = TrustDomainPolicy::allow_list(["broker.example", "stockmarket.example"])?;
 
-// Restrict verification to exactly one trust domain
-let policy = TrustDomainPolicy::local_only("example.org".try_into()?);
+// Pin exactly one named trust domain
+let policy = TrustDomainPolicy::only("example.org".try_into()?);
 
 // Restrict verification to the trust domain of the workload's own SVID,
 // read from the source; fails closed when the source has no usable SVID
@@ -252,31 +271,45 @@ let auth = |peer: &SpiffeId| {
 Closures of type `Fn(&SpiffeId) -> bool` implement `Authorizer`. Returning
 `false` rejects the peer with a generic reason.
 
-For a specific rejection reason, or for access to the peer certificate chain
-and TLS role, implement `Authorizer` directly. It receives a `PeerContext`
-with the peer SPIFFE ID, the certificate chain as presented (leaf first,
-already validated against the bundle of the peer's trust domain), and whether
-the peer is the TLS server or client:
+For a specific rejection reason, or for access to the leaf certificate and
+TLS role, use `authorizer::from_fn` or implement `Authorizer` directly. Either
+receives a `PeerContext` with:
+
+* the peer SPIFFE ID;
+* `leaf()`, the leaf certificate, validated against the bundle of the peer's
+  trust domain before the authorizer runs;
+* `role()`, whether the peer is the TLS server or client.
 
 ```rust
-use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext, PeerRole};
+use spiffe_rustls::{authorizer, AuthorizationError, PeerRole};
 
-struct ApiServersOnly;
+let auth = authorizer::from_fn(|peer| {
+    if peer.role() == PeerRole::Server && peer.spiffe_id().path().starts_with("/api/") {
+        Ok(())
+    } else {
+        Err(AuthorizationError::new("only API servers are accepted"))
+    }
+});
+```
 
-impl Authorizer for ApiServersOnly {
-    fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
-        if peer.role() == PeerRole::Server && peer.spiffe_id().path().starts_with("/api/") {
-            Ok(())
-        } else {
-            Err(AuthorizationError::new("only API servers are accepted"))
-        }
+`PeerContext::new` builds a context for testing an authorizer. It verifies nothing.
+
+A rejection fails the handshake with a `rustls::Error` whose payload is
+`Error::UnauthorizedSpiffeId`, which carries the peer SPIFFE ID and the
+`AuthorizationError`; its message includes the reason. Reasons appear in errors and
+logs, so they must not contain secrets. To read the reason, downcast the payload:
+
+```rust
+if let rustls::Error::Other(other) = &handshake_error {
+    if let Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, error, .. }) =
+        other.0.downcast_ref::<spiffe_rustls::Error>()
+    {
+        eprintln!("{spiffe_id} rejected: {}", error.reason());
     }
 }
 ```
 
-A rejection fails the handshake with `Error::UnauthorizedSpiffeId`, which carries
-the peer SPIFFE ID and the `AuthorizationError`; its message includes the reason.
-Reasons appear in errors and logs, so they must not contain secrets.
+With `spiffe-rustls-tokio`, the `rustls::Error` is the payload of `Error::Rustls`.
 
 ---
 
@@ -300,9 +333,7 @@ let client_cfg = mtls_client(
     source,
     authorizer::exact(["spiffe://example.org/myservice"])?,
 )
-    .trust_domain_policy(
-        TrustDomainPolicy::local_only("example.org".try_into()?)
-    )
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
     .alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
     .build()?;
 ```
@@ -326,9 +357,7 @@ use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 let source = spiffe::X509Source::new().await?;
 
 let server_cfg = mtls_server(source, authorizer::trust_domains(["example.org"])?)
-    .trust_domain_policy(
-        TrustDomainPolicy::local_only("example.org".try_into()?)
-    )
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
     .alpn_protocols(&[b"h2"])  // Optional: for gRPC/HTTP/2
     .build()?;
 ```
@@ -376,8 +405,8 @@ let source = spiffe::X509Source::new().await?;
 
 let config = mtls_server(source, authorizer::any())
     .config_customizer(|cfg| {
-        // Example: adjust cipher suite preferences
-        // cfg.cipher_suites = ...;
+        // Example: cap the size of TLS records this side sends
+        cfg.max_fragment_size = Some(4096);
     })
     .build()?;
 ```
@@ -490,9 +519,8 @@ Performance characteristics:
 
 - **Zero-copy certificate access** — SVIDs and bundles accessed via `Arc` references
 - **Atomic updates** — New handshakes automatically use rotated material without locks
-- **Low-overhead authorization** — built-in authorizers and closures allocate nothing on
-  acceptance; the peer chain is borrowed, not copied
-- **Minimal overhead** — Authorization runs after TLS verification (no impact on handshake)
+- **Low-overhead authorization** — the peer context borrows the validated leaf; authorizing
+  allocates nothing
 - **Cached verifier reuse** — Verifiers are cached per trust domain and bundle generation,
   avoiding repeated construction under concurrent handshakes.
 

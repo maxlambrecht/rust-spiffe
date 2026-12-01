@@ -4,10 +4,9 @@ use crate::error::Error;
 use crate::identity::{extract_peer_identity_from_client, PeerIdentity};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, ToSocketAddrs};
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector as TokioTlsConnector;
 
@@ -113,8 +112,10 @@ impl TlsConnector {
     ///
     /// # Arguments
     ///
-    /// * `addr` - The socket address to connect to.
     /// * `server_name` - The server name to use for SNI (Server Name Indication).
+    /// * `addr` - The address to connect to: anything [`ToSocketAddrs`] accepts,
+    ///   such as a `SocketAddr`, `"127.0.0.1:8443"` or `("service.internal", 8443)`.
+    ///   Each resolved address is tried in turn, as in `TcpStream::connect`.
     ///
     /// See [`PeerIdentity`] for post-handshake extraction outcomes.
     ///
@@ -126,8 +127,8 @@ impl TlsConnector {
     /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
     pub async fn connect_addr(
         &self,
-        addr: SocketAddr,
         server_name: ServerName<'static>,
+        addr: impl ToSocketAddrs,
     ) -> Result<(TlsStream<TcpStream>, PeerIdentity), Error> {
         let stream = TcpStream::connect(addr).await?;
         self.connect(server_name, stream).await

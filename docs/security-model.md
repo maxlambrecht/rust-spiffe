@@ -169,9 +169,10 @@ anchor is outside the protection this library can provide.
 - SPIFFE leaf constraints are checked in addition to the cryptographic chain.
   Authorization runs only after chain validation succeeds, and an authorizer
   rejection fails the handshake. The authorizer receives the authenticated
-  SPIFFE ID, the chain as presented (leaf first) and the TLS role. Its
-  rejection reason is reported in the handshake error, so it must not contain
-  secrets.
+  SPIFFE ID, the validated leaf and the TLS role. The peer's other certificates
+  are peer-controlled and not necessarily on the validated path, so they are not exposed.
+  Its rejection reason is reported in the handshake error, so it must not
+  contain secrets.
 - The peer-authenticating builders (`mtls_client`, `mtls_server`, `tls_client`)
   require an explicit authorizer; none is applied implicitly. `authorizer::any()`
   remains available for callers that choose to accept every authenticated peer.

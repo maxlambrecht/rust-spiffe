@@ -202,7 +202,7 @@ fn verify(
         authorize
     };
     match role {
-        Role::Server => SpiffeServerCertVerifier::new(provider, authorizer, policy)
+        Role::Server => SpiffeServerCertVerifier::for_test(provider, authorizer, policy)
             .verify_server_cert(
                 leaf,
                 chain,
@@ -211,7 +211,7 @@ fn verify(
                 now(),
             )
             .map(|_| ()),
-        Role::Client => SpiffeClientCertVerifier::new(provider, authorizer, policy)
+        Role::Client => SpiffeClientCertVerifier::for_test(provider, authorizer, policy)
             .verify_client_cert(leaf, chain, now())
             .map(|_| ()),
     }
@@ -563,7 +563,7 @@ fn existing_identity_domain_and_authorization_checks() {
             (
                 fixture!("leaf-wrong-domain"),
                 "other.org",
-                TrustDomainPolicy::local_only("example.org".try_into().unwrap()),
+                TrustDomainPolicy::only("example.org".try_into().unwrap()),
                 true,
             ),
             (
@@ -688,7 +688,7 @@ fn handshake_to(
             .with_protocol_versions(&[version])
             .unwrap()
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(SpiffeServerCertVerifier::new(
+            .with_custom_certificate_verifier(Arc::new(SpiffeServerCertVerifier::for_test(
                 match constrained_role {
                     Role::Server => Arc::clone(&trusted),
                     Role::Client => Arc::clone(&other_trusted),
@@ -701,7 +701,7 @@ fn handshake_to(
     let mut server_config = rustls::ServerConfig::builder_with_details(crypto, Arc::new(FixedTime))
         .with_protocol_versions(&[version])
         .unwrap()
-        .with_client_cert_verifier(Arc::new(SpiffeClientCertVerifier::new(
+        .with_client_cert_verifier(Arc::new(SpiffeClientCertVerifier::for_test(
             match constrained_role {
                 Role::Client => trusted,
                 Role::Server => other_trusted,

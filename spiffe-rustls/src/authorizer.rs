@@ -1,8 +1,9 @@
 //! Authorization abstractions for SPIFFE ID-based access control.
 
 use crate::error::{AuthorizationError, AuthorizerConfigError, Result};
+use crate::trust_domain_entry::{parse_entry, TrustDomainEntry};
 use rustls::pki_types::CertificateDer;
-use spiffe::{spiffe_id::SPIFFE_SCHEME, SpiffeId, TrustDomain};
+use spiffe::{SpiffeId, TrustDomain};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -18,22 +19,27 @@ use std::sync::Arc;
 /// block. Implementations must be thread-safe.
 ///
 /// Closures and functions of type `Fn(&SpiffeId) -> bool` implement this trait;
-/// `false` rejects the peer with a generic [`AuthorizationError`].
+/// `false` rejects the peer with a generic [`AuthorizationError`]. For a closure
+/// that takes the whole [`PeerContext`] and returns its own reason, use
+/// [`from_fn`].
 ///
 /// # Examples
 ///
 /// ```rust
-/// use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext};
+/// use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext, PeerRole};
 ///
-/// /// Accepts only peers that present no intermediate certificates.
-/// struct LeafOnly;
+/// /// Accepts only workloads whose path starts with `/api/`, and only as servers.
+/// struct ApiServers;
 ///
-/// impl Authorizer for LeafOnly {
+/// impl Authorizer for ApiServers {
 ///     fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
-///         if peer.cert_chain().len() == 1 {
+///         if peer.role() != PeerRole::Server {
+///             return Err(AuthorizationError::new("only servers are accepted"));
+///         }
+///         if peer.spiffe_id().path().starts_with("/api/") {
 ///             Ok(())
 ///         } else {
-///             Err(AuthorizationError::new("peer presented intermediate certificates"))
+///             Err(AuthorizationError::new("peer is not an API workload"))
 ///         }
 ///     }
 /// }
@@ -60,25 +66,47 @@ pub enum PeerRole {
 
 /// The authenticated peer that an [`Authorizer`] decides on.
 ///
-/// A context is created only by the `spiffe-rustls` verifiers, after the peer
-/// has been authenticated.
+/// The `spiffe-rustls` verifiers create a context only after the peer has been
+/// authenticated. [`PeerContext::new`] lets callers build one, for example to
+/// test an authorizer; it verifies nothing.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct PeerContext<'a> {
     spiffe_id: &'a SpiffeId,
-    cert_chain: &'a [CertificateDer<'a>],
+    leaf: &'a CertificateDer<'a>,
     role: PeerRole,
 }
 
 impl<'a> PeerContext<'a> {
-    pub(crate) const fn new(
+    /// Creates a context from a SPIFFE ID, the peer's leaf certificate and the
+    /// peer's role.
+    ///
+    /// This performs no verification: it does not check that the leaf chains to
+    /// a trust bundle, that it carries `spiffe_id`, or anything else. A context
+    /// built this way is only as trustworthy as its inputs. Use it to unit-test
+    /// authorizers or to evaluate one on a connection that a `spiffe-rustls`
+    /// verifier already accepted.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use spiffe_rustls::{authorizer, Authorizer, PeerContext, PeerRole, SpiffeId};
+    /// use rustls::pki_types::CertificateDer;
+    ///
+    /// let id = SpiffeId::new("spiffe://example.org/api")?;
+    /// let leaf = CertificateDer::from(&b"leaf DER"[..]);
+    /// let peer = PeerContext::new(&id, &leaf, PeerRole::Server);
+    /// assert!(authorizer::id_prefix("spiffe://example.org/api")?.authorize(&peer).is_ok());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub const fn new(
         spiffe_id: &'a SpiffeId,
-        cert_chain: &'a [CertificateDer<'a>],
+        leaf: &'a CertificateDer<'a>,
         role: PeerRole,
     ) -> Self {
         Self {
             spiffe_id,
-            cert_chain,
+            leaf,
             role,
         }
     }
@@ -88,15 +116,14 @@ impl<'a> PeerContext<'a> {
         self.spiffe_id
     }
 
-    /// The certificate chain as the peer presented it, leaf first.
+    /// The peer's leaf certificate.
     ///
-    /// When the authorizer runs, the leaf has already been validated against
-    /// the bundle of the peer's trust domain, using the presented certificates
-    /// as candidate intermediates. The chain is never empty. Certificates after
-    /// the leaf that were not needed to build the validated path are included
-    /// unchanged; do not assume every entry is part of that path.
-    pub const fn cert_chain(&self) -> &'a [CertificateDer<'a>] {
-        self.cert_chain
+    /// In a context created by a verifier, this is the leaf that was validated
+    /// against the bundle of the peer's trust domain. The peer's other
+    /// certificates are not exposed: the peer controls them, and they are not
+    /// necessarily on the validated path.
+    pub const fn leaf(&self) -> &'a CertificateDer<'a> {
+        self.leaf
     }
 
     /// Whether the peer is the TLS server or the TLS client.
@@ -109,10 +136,56 @@ impl fmt::Debug for PeerContext<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PeerContext")
             .field("spiffe_id", self.spiffe_id)
-            .field("cert_chain_len", &self.cert_chain.len())
             .field("role", &self.role)
-            .finish()
+            .finish_non_exhaustive()
     }
+}
+
+/// Authorizer built from a closure that takes a [`PeerContext`]. See [`from_fn`].
+#[must_use]
+#[derive(Clone, Copy)]
+pub struct FromFn<F> {
+    f: F,
+}
+
+impl<F> fmt::Debug for FromFn<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FromFn").finish_non_exhaustive()
+    }
+}
+
+impl<F> Authorizer for FromFn<F>
+where
+    F: Fn(&PeerContext<'_>) -> std::result::Result<(), AuthorizationError> + Send + Sync + 'static,
+{
+    fn authorize(&self, peer: &PeerContext<'_>) -> std::result::Result<(), AuthorizationError> {
+        (self.f)(peer)
+    }
+}
+
+/// Returns an authorizer that calls `f` with the full [`PeerContext`].
+///
+/// Use it instead of a `Fn(&SpiffeId) -> bool` closure when the decision needs
+/// the peer's role or leaf certificate, or should report its own reason.
+///
+/// # Examples
+///
+/// ```rust
+/// use spiffe_rustls::{authorizer, AuthorizationError, PeerRole};
+///
+/// let auth = authorizer::from_fn(|peer| {
+///     if peer.role() == PeerRole::Server && peer.spiffe_id().path().starts_with("/api/") {
+///         Ok(())
+///     } else {
+///         Err(AuthorizationError::new("only API servers are accepted"))
+///     }
+/// });
+/// ```
+pub const fn from_fn<F>(f: F) -> FromFn<F>
+where
+    F: Fn(&PeerContext<'_>) -> std::result::Result<(), AuthorizationError> + Send + Sync + 'static,
+{
+    FromFn { f }
 }
 
 // ---- ergonomic blanket impl (closures / function pointers) ----
@@ -265,72 +338,12 @@ impl Authorizer for IdPrefix {
     }
 }
 
-/// Converts an entry for a [`TrustDomainAllowList`] into a trust domain.
-///
-/// Implementations for `&str` and `String` accept bare trust-domain names and
-/// pathless SPIFFE IDs. A [`TrustDomain`] is accepted directly.
-pub trait TryIntoAllowListTrustDomain {
-    /// Converts the entry to a validated trust domain for the allow-list.
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`AuthorizerConfigError`] if the entry is invalid.
-    fn try_into_allow_list_trust_domain(
-        self,
-    ) -> std::result::Result<TrustDomain, AuthorizerConfigError>;
-}
-
-impl TryIntoAllowListTrustDomain for &str {
-    fn try_into_allow_list_trust_domain(
-        self,
-    ) -> std::result::Result<TrustDomain, AuthorizerConfigError> {
-        if self
-            .split_once("://")
-            .is_some_and(|(scheme, authority_and_path)| {
-                scheme.eq_ignore_ascii_case(SPIFFE_SCHEME) && authority_and_path.contains('/')
-            })
-        {
-            return Err(AuthorizerConfigError::InvalidTrustDomain(
-                "SPIFFE ID contains a path".into(),
-            ));
-        }
-
-        TrustDomain::new(self).map_err(|e| AuthorizerConfigError::InvalidTrustDomain(e.to_string()))
-    }
-}
-
-impl TryIntoAllowListTrustDomain for String {
-    fn try_into_allow_list_trust_domain(
-        self,
-    ) -> std::result::Result<TrustDomain, AuthorizerConfigError> {
-        self.as_str().try_into_allow_list_trust_domain()
-    }
-}
-
-impl TryIntoAllowListTrustDomain for TrustDomain {
-    fn try_into_allow_list_trust_domain(
-        self,
-    ) -> std::result::Result<TrustDomain, AuthorizerConfigError> {
-        Ok(self)
-    }
-}
-
 /// Authorizes any SPIFFE ID whose trust domain is in the allow-list.
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct TrustDomainAllowList {
     allowed: BTreeSet<TrustDomain>,
 }
-
-/// Compatibility alias for [`TrustDomainAllowList`].
-///
-/// This type was renamed for clarity. New code should use
-/// [`TrustDomainAllowList`] directly.
-#[deprecated(
-    since = "0.4.1",
-    note = "Renamed to TrustDomainAllowList; TrustDomains remains as a compatibility alias."
-)]
-pub type TrustDomains = TrustDomainAllowList;
 
 impl TrustDomainAllowList {
     /// Creates a new `TrustDomainAllowList` authorizer.
@@ -349,12 +362,12 @@ impl TrustDomainAllowList {
     pub fn new<I>(domains: I) -> Result<Self>
     where
         I: IntoIterator,
-        I::Item: TryIntoAllowListTrustDomain,
+        I::Item: TrustDomainEntry,
     {
         let mut allowed = BTreeSet::new();
 
         for domain in domains {
-            allowed.insert(domain.try_into_allow_list_trust_domain()?);
+            allowed.insert(parse_entry(domain).map_err(AuthorizerConfigError::InvalidTrustDomain)?);
         }
 
         Ok(Self { allowed })
@@ -491,7 +504,7 @@ where
 pub fn trust_domains<I>(domains: I) -> Result<TrustDomainAllowList>
 where
     I: IntoIterator,
-    I::Item: TryIntoAllowListTrustDomain,
+    I::Item: TrustDomainEntry,
 {
     TrustDomainAllowList::new(domains)
 }
@@ -504,8 +517,8 @@ mod tests {
         auth: &impl Authorizer,
         id: &SpiffeId,
     ) -> std::result::Result<(), AuthorizationError> {
-        let chain = [CertificateDer::from(&b"leaf"[..])];
-        auth.authorize(&PeerContext::new(id, &chain, PeerRole::Client))
+        let leaf = CertificateDer::from(&b"leaf"[..]);
+        auth.authorize(&PeerContext::new(id, &leaf, PeerRole::Client))
     }
 
     fn allows(auth: &impl Authorizer, id: &SpiffeId) -> bool {
@@ -542,18 +555,52 @@ mod tests {
     }
 
     #[test]
+    fn peer_context_new_exposes_its_parts() {
+        let peer_id = id("spiffe://example.org/a");
+        let leaf = CertificateDer::from(&b"leaf"[..]);
+        let peer = PeerContext::new(&peer_id, &leaf, PeerRole::Client);
+        assert_eq!(peer.leaf().as_ref(), b"leaf");
+        assert_eq!(peer.spiffe_id(), &peer_id);
+        assert_eq!(peer.role(), PeerRole::Client);
+    }
+
+    #[test]
+    fn from_fn_sees_the_context_and_returns_its_reason() {
+        let auth = from_fn(|peer| {
+            if peer.role() == PeerRole::Server {
+                Ok(())
+            } else {
+                Err(AuthorizationError::new("custom reason"))
+            }
+        });
+        let peer_id = id("spiffe://example.org/a");
+        let leaf = CertificateDer::from(&b"leaf"[..]);
+        auth.authorize(&PeerContext::new(&peer_id, &leaf, PeerRole::Server))
+            .unwrap();
+        let error = auth
+            .authorize(&PeerContext::new(&peer_id, &leaf, PeerRole::Client))
+            .unwrap_err();
+        assert_eq!(error.reason(), "custom reason");
+    }
+
+    #[test]
     fn boxed_and_shared_authorizers_forward_the_decision() {
         let boxed: Box<dyn Authorizer> = Box::new(exact(["spiffe://example.org/a"]).unwrap());
         let shared: Arc<dyn Authorizer> = Arc::new(exact(["spiffe://example.org/a"]).unwrap());
         let both: [&dyn Authorizer; 2] = [&boxed, &shared];
         for auth in both {
-            let chain = [CertificateDer::from(&b"leaf"[..])];
+            let leaf = CertificateDer::from(&b"leaf"[..]);
             let allowed = id("spiffe://example.org/a");
             let denied = id("spiffe://example.org/b");
-            auth.authorize(&PeerContext::new(&allowed, &chain, PeerRole::Server))
+            auth.authorize(&PeerContext::new(&allowed, &leaf, PeerRole::Server))
                 .unwrap();
-            auth.authorize(&PeerContext::new(&denied, &chain, PeerRole::Server))
+            let error = auth
+                .authorize(&PeerContext::new(&denied, &leaf, PeerRole::Server))
                 .unwrap_err();
+            assert_eq!(
+                error.reason(),
+                "SPIFFE ID is not in the exact-match allow list"
+            );
         }
     }
 
@@ -758,10 +805,9 @@ mod tests {
     }
 
     #[test]
-    fn test_local_only_still_accepts_domain_converted_from_path() {
-        let policy = crate::TrustDomainPolicy::local_only(
-            "spiffe://example.org/workload".try_into().unwrap(),
-        );
+    fn test_only_still_accepts_domain_converted_from_path() {
+        let policy =
+            crate::TrustDomainPolicy::only("spiffe://example.org/workload".try_into().unwrap());
         assert!(policy.allows(&TrustDomain::new("example.org").unwrap()));
         assert!(!policy.allows(&TrustDomain::new("other.org").unwrap()));
     }
