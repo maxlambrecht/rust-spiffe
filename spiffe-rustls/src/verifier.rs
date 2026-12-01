@@ -5,8 +5,9 @@
 //! the TLS `server_name` to match DNS or IP subjectAltNames; peer identity comes from the SPIFFE ID
 //! (URI SAN).
 //!
-//! This module is internal to the crate. It intentionally keeps the public API
-//! surface minimal and avoids leaking rustls implementation details.
+//! The verifier types are public so callers can install them in their own rustls
+//! configurations; see [`crate::server_cert_verifier`] and
+//! [`crate::client_cert_verifier`]. Their fields and constructors stay internal.
 
 use crate::authorizer::{Authorizer, PeerContext, PeerRole};
 use crate::error::{CertParseError, Error, InvalidLeafError, Result, VerifierBuilderError};
@@ -703,8 +704,29 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 
 // ------------ Server verifier (client side) ------------
 
+/// A rustls [`ServerCertVerifier`](rustls::client::danger::ServerCertVerifier)
+/// that authenticates servers by SPIFFE ID.
+///
+/// This is the verifier [`crate::mtls_client`] and [`crate::tls_client`] install.
+/// Build one with [`crate::server_cert_verifier`] to install it in a
+/// [`rustls::ClientConfig`] you build yourself.
+///
+/// For each server certificate it:
+///
+/// 1. reads the SPIFFE ID from the leaf's single URI SAN;
+/// 2. applies the [`TrustDomainPolicy`] and selects the bundle of the ID's trust
+///    domain from the current source material, failing if none exists;
+/// 3. checks the X509-SVID leaf constraints;
+/// 4. validates the chain against that bundle only;
+/// 5. runs the [`Authorizer`] with [`PeerRole::Server`].
+///
+/// It does not match the TLS server name against DNS or IP SANs: the SPIFFE ID
+/// is the server's identity. Rejections are reported as described in the crate
+/// [`Error`] documentation.
+///
+/// Clones share their caches and their source material.
 #[derive(Clone)]
-pub(crate) struct SpiffeServerCertVerifier {
+pub struct SpiffeServerCertVerifier {
     provider: Arc<dyn MaterialProvider>,
     /// Builds the per-trust-domain `WebPki` verifiers and checks signatures.
     crypto: Arc<CryptoProvider>,
@@ -995,8 +1017,22 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
 
 // ------------ Client verifier (server side) ------------
 
+/// A rustls [`ClientCertVerifier`](rustls::server::danger::ClientCertVerifier)
+/// that authenticates clients by SPIFFE ID.
+///
+/// This is the verifier [`crate::mtls_server`] installs. Build one with
+/// [`crate::client_cert_verifier`] to install it in a [`rustls::ServerConfig`]
+/// you build yourself.
+///
+/// Client authentication is mandatory: a client that presents no certificate
+/// fails the handshake. Each client certificate goes through the same steps as
+/// in [`SpiffeServerCertVerifier`], and the [`Authorizer`] runs with
+/// [`PeerRole::Client`]. Rejections are reported as described in the crate
+/// [`Error`] documentation.
+///
+/// Clones share their caches and their source material.
 #[derive(Clone)]
-pub(crate) struct SpiffeClientCertVerifier {
+pub struct SpiffeClientCertVerifier {
     provider: Arc<dyn MaterialProvider>,
     /// Builds the per-trust-domain `WebPki` verifiers and checks signatures.
     crypto: Arc<CryptoProvider>,

@@ -26,6 +26,10 @@
 //! [`TrustDomainPolicy::own_trust_domain`]; [`TrustDomainPolicy::only`] pins a named
 //! trust domain instead.
 //!
+//! Applications that build their own rustls configuration can install only the SPIFFE
+//! verifier: [`server_cert_verifier`] and [`client_cert_verifier`] build the verifiers the
+//! configuration builders install, with the same checks and source lifecycle.
+//!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
 //!
@@ -85,6 +89,7 @@ compile_error!("Enable at most one crypto provider feature: `ring` or `aws-lc-rs
 
 pub mod authorizer;
 
+mod cert_verifier;
 mod crypto;
 mod error;
 mod material;
@@ -101,6 +106,7 @@ mod verifier;
 
 // Public re-exports
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
+pub use cert_verifier::{ClientCertVerifierBuilder, ServerCertVerifierBuilder};
 pub use client::ClientConfigBuilder;
 pub use error::{
     AuthorizationError, AuthorizerConfigError, CertParseError, CertifiedKeyError,
@@ -112,7 +118,7 @@ pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
 pub use spiffe::{SpiffeId, TrustDomain};
 pub use trust_domain_entry::TrustDomainEntry;
-pub use verifier::peer_spiffe_id;
+pub use verifier::{peer_spiffe_id, SpiffeClientCertVerifier, SpiffeServerCertVerifier};
 
 /// Builds one-way TLS client configurations from a live SPIFFE source.
 ///
@@ -261,4 +267,76 @@ pub fn mtls_server<A: Authorizer>(
     authorizer: A,
 ) -> ServerConfigBuilder {
     ServerConfigBuilder::new(source, authorizer)
+}
+
+/// Builds a server certificate verifier to install in your own [`rustls::ClientConfig`].
+///
+/// The verifier is the one [`mtls_client`] and [`tls_client`] install: it
+/// authenticates the server's X509-SVID against the bundle of its trust domain
+/// from the live source, then runs `authorizer`. Use it when your application
+/// owns the rest of the TLS configuration, for example its cipher suites,
+/// client certificate resolver or crypto provider.
+///
+/// Disable session resumption in that configuration; see
+/// [`ServerCertVerifierBuilder`] for this and the other requirements.
+///
+/// ```no_run
+/// use spiffe_rustls::{authorizer, server_cert_verifier};
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = spiffe::X509Source::new().await?;
+/// let verifier = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
+///     .build()?;
+/// # let _ = verifier;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Omitting the authorizer does not compile:
+///
+/// ```compile_fail,E0061
+/// # async fn example(source: spiffe::X509Source) {
+/// let _ = spiffe_rustls::server_cert_verifier(source);
+/// # }
+/// ```
+pub fn server_cert_verifier<A: Authorizer>(
+    source: spiffe::X509Source,
+    authorizer: A,
+) -> ServerCertVerifierBuilder {
+    ServerCertVerifierBuilder::new(source, authorizer)
+}
+
+/// Builds a client certificate verifier to install in your own [`rustls::ServerConfig`].
+///
+/// The verifier is the one [`mtls_server`] installs: it requires a client
+/// certificate, authenticates the client's X509-SVID against the bundle of its
+/// trust domain from the live source, then runs `authorizer`.
+///
+/// Disable session resumption in that configuration; see
+/// [`ClientCertVerifierBuilder`] for this and the other requirements.
+///
+/// ```no_run
+/// use spiffe_rustls::{authorizer, client_cert_verifier};
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = spiffe::X509Source::new().await?;
+/// let verifier = client_cert_verifier(source, authorizer::trust_domains(["example.org"])?)
+///     .build()?;
+/// # let _ = verifier;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Omitting the authorizer does not compile:
+///
+/// ```compile_fail,E0061
+/// # async fn example(source: spiffe::X509Source) {
+/// let _ = spiffe_rustls::client_cert_verifier(source);
+/// # }
+/// ```
+pub fn client_cert_verifier<A: Authorizer>(
+    source: spiffe::X509Source,
+    authorizer: A,
+) -> ClientCertVerifierBuilder {
+    ClientCertVerifierBuilder::new(source, authorizer)
 }
