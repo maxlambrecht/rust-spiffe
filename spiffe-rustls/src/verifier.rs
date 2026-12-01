@@ -14,6 +14,7 @@ use crate::material::MaterialSnapshot;
 use crate::policy::TrustDomainPolicy;
 use crate::prelude::{debug, error};
 use crate::resolve::MaterialWatcher;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use spiffe::SpiffeId;
@@ -164,6 +165,7 @@ impl CertParseCache {
 ///
 /// This is a convenience wrapper around `extract_spiffe_id_with_cache` for use in tests.
 #[cfg(test)]
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 pub(crate) fn extract_spiffe_id(leaf: &CertificateDer<'_>) -> Result<SpiffeId> {
     extract_spiffe_id_with_cache(leaf, None)
 }
@@ -460,7 +462,9 @@ fn rustls_error(error: Error) -> rustls::Error {
         | Error::MaterialUnavailable(_)
         | Error::Internal(_)
         | Error::NoTokioRuntime
-        | Error::NoUsableRootStores => false,
+        | Error::NoUsableRootStores
+        | Error::NoCryptoProvider
+        | Error::CryptoProvider(_) => false,
     };
     let other = rustls::OtherError(Arc::new(error));
     if peer_caused {
@@ -635,8 +639,9 @@ struct ClientVerifierCache {
 
 fn build_server_verifier(
     roots: Arc<rustls::RootCertStore>,
+    crypto: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn rustls::client::danger::ServerCertVerifier>> {
-    let v = rustls::client::WebPkiServerVerifier::builder(roots)
+    let v = rustls::client::WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(crypto))
         .build()
         .map_err(|e| Error::VerifierBuilder(VerifierBuilderError::rustls(e)))?;
 
@@ -645,14 +650,13 @@ fn build_server_verifier(
     Ok(v)
 }
 
-fn build_server_cache_value(roots: Arc<rustls::RootCertStore>) -> Result<ServerVerifierCacheValue> {
-    let verifier = build_server_verifier(Arc::clone(&roots))?;
+fn build_server_cache_value(
+    roots: Arc<rustls::RootCertStore>,
+    crypto: &Arc<CryptoProvider>,
+) -> Result<ServerVerifierCacheValue> {
+    let verifier = build_server_verifier(Arc::clone(&roots), crypto)?;
     let schemes = verifier.supported_verify_schemes();
-    let supported_algs = rustls::crypto::CryptoProvider::get_default()
-        .ok_or(Error::VerifierBuilder(
-            VerifierBuilderError::no_crypto_provider(),
-        ))?
-        .signature_verification_algorithms;
+    let supported_algs = crypto.signature_verification_algorithms;
 
     Ok(ServerVerifierCacheValue {
         verifier,
@@ -664,8 +668,9 @@ fn build_server_cache_value(roots: Arc<rustls::RootCertStore>) -> Result<ServerV
 
 fn build_client_verifier(
     roots: Arc<rustls::RootCertStore>,
+    crypto: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
-    let v = rustls::server::WebPkiClientVerifier::builder(roots)
+    let v = rustls::server::WebPkiClientVerifier::builder_with_provider(roots, Arc::clone(crypto))
         .build()
         .map_err(|e| Error::VerifierBuilder(VerifierBuilderError::rustls(e)))?;
 
@@ -681,6 +686,7 @@ fn build_client_verifier(
 /// chain-and-name verifier. SPIFFE peer authentication uses the configured trust bundle and the
 /// SPIFFE ID (URI SAN), not DNS/IP SAN matching to the dial target.
 #[cfg(test)]
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
     matches!(
         err,
@@ -696,6 +702,8 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 #[derive(Clone)]
 pub(crate) struct SpiffeServerCertVerifier {
     provider: Arc<dyn MaterialProvider>,
+    /// Builds the per-trust-domain `WebPki` verifiers and checks signatures.
+    crypto: Arc<CryptoProvider>,
     authorizer: Arc<dyn Authorizer>,
     policy: TrustDomainPolicy,
     cache: Arc<Mutex<VecDeque<ServerVerifierCache>>>,
@@ -706,11 +714,13 @@ pub(crate) struct SpiffeServerCertVerifier {
 impl SpiffeServerCertVerifier {
     pub(crate) fn new(
         provider: Arc<dyn MaterialProvider>,
+        crypto: Arc<CryptoProvider>,
         authorizer: Arc<dyn Authorizer>,
         policy: TrustDomainPolicy,
     ) -> Self {
         Self {
             provider,
+            crypto,
             authorizer,
             policy,
             cache: Arc::new(Mutex::new(VecDeque::with_capacity(VERIFIER_CACHE_CAPACITY))),
@@ -719,14 +729,21 @@ impl SpiffeServerCertVerifier {
         }
     }
 
-    /// Wraps `authorizer` once, for tests that pass a concrete authorizer.
+    /// Wraps `authorizer` once and uses the backend's provider, for tests that
+    /// pass a concrete authorizer.
     #[cfg(test)]
+    #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
     pub(crate) fn for_test(
         provider: Arc<dyn MaterialProvider>,
         authorizer: impl Authorizer,
         policy: TrustDomainPolicy,
     ) -> Self {
-        Self::new(provider, Arc::new(authorizer), policy)
+        Self::new(
+            provider,
+            crate::crypto::test_provider(),
+            Arc::new(authorizer),
+            policy,
+        )
     }
 
     /// Gets or builds a verifier for the given trust domain.
@@ -788,7 +805,7 @@ impl SpiffeServerCertVerifier {
                     let mut build_guard = ServerBuildGuard::new(&cell);
 
                     // Build without holding any locks.
-                    let value = build_server_cache_value(Arc::clone(&roots))?;
+                    let value = build_server_cache_value(Arc::clone(&roots), &self.crypto)?;
 
                     // Publish success and wake waiters.
                     let mut g = lock_mutex(&cell.state).map_err(|()| {
@@ -977,6 +994,8 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
 #[derive(Clone)]
 pub(crate) struct SpiffeClientCertVerifier {
     provider: Arc<dyn MaterialProvider>,
+    /// Builds the per-trust-domain `WebPki` verifiers and checks signatures.
+    crypto: Arc<CryptoProvider>,
     authorizer: Arc<dyn Authorizer>,
     policy: TrustDomainPolicy,
     cache: Arc<Mutex<VecDeque<ClientVerifierCache>>>,
@@ -987,11 +1006,13 @@ pub(crate) struct SpiffeClientCertVerifier {
 impl SpiffeClientCertVerifier {
     pub(crate) fn new(
         provider: Arc<dyn MaterialProvider>,
+        crypto: Arc<CryptoProvider>,
         authorizer: Arc<dyn Authorizer>,
         policy: TrustDomainPolicy,
     ) -> Self {
         Self {
             provider,
+            crypto,
             authorizer,
             policy,
             cache: Arc::new(Mutex::new(VecDeque::with_capacity(VERIFIER_CACHE_CAPACITY))),
@@ -1000,14 +1021,21 @@ impl SpiffeClientCertVerifier {
         }
     }
 
-    /// Wraps `authorizer` once, for tests that pass a concrete authorizer.
+    /// Wraps `authorizer` once and uses the backend's provider, for tests that
+    /// pass a concrete authorizer.
     #[cfg(test)]
+    #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
     pub(crate) fn for_test(
         provider: Arc<dyn MaterialProvider>,
         authorizer: impl Authorizer,
         policy: TrustDomainPolicy,
     ) -> Self {
-        Self::new(provider, Arc::new(authorizer), policy)
+        Self::new(
+            provider,
+            crate::crypto::test_provider(),
+            Arc::new(authorizer),
+            policy,
+        )
     }
 
     /// Gets or builds a verifier for the given trust domain.
@@ -1067,7 +1095,7 @@ impl SpiffeClientCertVerifier {
                     // (lock-free) build call.
                     let mut build_guard = ClientBuildGuard::new(&cell);
 
-                    let verifier = build_client_verifier(roots)?;
+                    let verifier = build_client_verifier(roots, &self.crypto)?;
 
                     let schemes = verifier.supported_verify_schemes();
                     let value = ClientVerifierCacheValue { verifier, schemes };
@@ -1310,10 +1338,12 @@ fn join_trust_domains<'a, I: Iterator<Item = &'a spiffe::TrustDomain>>(tds: I) -
 }
 
 #[cfg(test)]
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 #[path = "verifier/issuer_key_usage_tests.rs"]
 mod issuer_key_usage_tests;
 
 #[cfg(test)]
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 mod tests {
     use super::*;
     use rustls::client::danger::ServerCertVerifier as _;
@@ -1329,7 +1359,7 @@ mod tests {
 
     fn ensure_provider() {
         static ONCE: OnceLock<()> = OnceLock::new();
-        ONCE.get_or_init(crate::crypto::ensure_crypto_provider_installed);
+        ONCE.get_or_init(crate::crypto::install_test_default);
     }
 
     fn fixture_spiffe_leaf_der() -> &'static [u8] {
@@ -1478,8 +1508,7 @@ mod tests {
             fixture_leaf_key_pkcs8_der().to_vec(),
         ));
 
-        let provider = rustls::crypto::CryptoProvider::get_default()
-            .expect("rustls crypto provider must be installed");
+        let provider = crate::crypto::test_provider();
 
         let signing_key = provider
             .key_provider
@@ -1579,11 +1608,13 @@ mod tests {
         let shared: Arc<dyn Authorizer> = Arc::new(crate::authorizer::any());
         let server = SpiffeServerCertVerifier::new(
             static_provider_example_org(1),
+            crate::crypto::test_provider(),
             Arc::clone(&shared),
             TrustDomainPolicy::default(),
         );
         let client = SpiffeClientCertVerifier::new(
             static_provider_example_org(1),
+            crate::crypto::test_provider(),
             Arc::clone(&shared),
             TrustDomainPolicy::default(),
         );
@@ -1597,8 +1628,8 @@ mod tests {
         let expected = rustls::server::VerifierBuilderError::NoRootAnchors;
         let empty = || Arc::new(RootCertStore::empty());
         for error in [
-            build_server_verifier(empty()).err(),
-            build_client_verifier(empty()).err(),
+            build_server_verifier(empty(), &crate::crypto::test_provider()).err(),
+            build_client_verifier(empty(), &crate::crypto::test_provider()).err(),
         ] {
             let Some(error @ Error::VerifierBuilder(payload)) = &error else {
                 panic!("expected VerifierBuilder, got {error:?}");
@@ -1973,7 +2004,9 @@ mod tests {
     fn webpki_combined_verifier_reports_name_mismatch_for_valid_uri_only_svid() {
         ensure_provider();
 
-        let verifier = build_server_verifier(roots_with_ca_uri_only()).unwrap();
+        let verifier =
+            build_server_verifier(roots_with_ca_uri_only(), &crate::crypto::test_provider())
+                .unwrap();
         let err = verifier
             .verify_server_cert(
                 &cert_with_spiffe_uri_only(),

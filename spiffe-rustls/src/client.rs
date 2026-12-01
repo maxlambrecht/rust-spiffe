@@ -1,8 +1,9 @@
 use crate::authorizer::Authorizer;
-use crate::error::Result;
+use crate::error::{CryptoProviderError, Error, Result};
 use crate::policy::TrustDomainPolicy;
 use crate::resolve::MaterialWatcher;
 use crate::verifier::SpiffeServerCertVerifier;
+use rustls::crypto::CryptoProvider;
 use rustls::ClientConfig;
 use spiffe::X509Source;
 use std::sync::Arc;
@@ -92,6 +93,7 @@ pub struct ClientConfigBuilder {
     trust_domain_policy: TrustDomainPolicy,
     alpn_protocols: Vec<Vec<u8>>,
     terminal_source_policy: crate::TerminalSourcePolicy,
+    crypto_provider: Option<Arc<CryptoProvider>>,
     config_customizer: Option<ClientConfigCustomizer>,
 }
 
@@ -105,6 +107,7 @@ impl std::fmt::Debug for ClientConfigBuilder {
             .field("alpn_protocols", &self.alpn_protocols)
             .field("config_customizer", &self.config_customizer.is_some())
             .field("terminal_source_policy", &self.terminal_source_policy)
+            .field("crypto_provider", &self.crypto_provider.is_some())
             .finish()
     }
 }
@@ -161,6 +164,7 @@ impl ClientConfigBuilder {
             alpn_protocols: Vec::new(),
             config_customizer: None,
             terminal_source_policy: crate::TerminalSourcePolicy::default(),
+            crypto_provider: None,
         }
     }
 
@@ -180,6 +184,40 @@ impl ClientConfigBuilder {
     #[must_use]
     pub fn trust_domain_policy(mut self, policy: TrustDomainPolicy) -> Self {
         self.trust_domain_policy = policy;
+        self
+    }
+
+    /// Sets the rustls crypto provider for this configuration.
+    ///
+    /// The provider is used for the TLS configuration, for verifying the peer's
+    /// certificate chain and handshake signatures, and for loading every SVID
+    /// private key, including rotated ones. Without this setting, `build()` uses
+    /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
+    /// the provider of the enabled `ring` or `aws-lc-rs` feature, used for this
+    /// configuration only. `spiffe-rustls` never installs a process default.
+    ///
+    /// Use this to choose a provider per configuration, for example a FIPS
+    /// provider, with default features disabled.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "ring")]
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// use spiffe_rustls::{authorizer, mtls_client};
+    /// use std::sync::Arc;
+    ///
+    /// let source = spiffe::X509Source::new().await?;
+    /// let provider = Arc::new(rustls::crypto::ring::default_provider());
+    /// let config = mtls_client(source, authorizer::any())
+    ///     .crypto_provider(provider)
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
+        self.crypto_provider = Some(provider);
         self
     }
 
@@ -296,7 +334,9 @@ impl ClientConfigBuilder {
     ///
     /// Returns an error if:
     ///
-    /// * the Rustls crypto provider is not installed
+    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`]), or
+    ///   rustls rejects the chosen one ([`crate::Error::CryptoProvider`]); see
+    ///   [`Self::crypto_provider`]
     /// * no current X.509 SVID is available from the `X509Source`, also for a
     ///   one-way [`crate::tls_client`], which presents none
     /// * building the underlying Rustls certificate verifier fails
@@ -335,18 +375,25 @@ impl ClientConfigBuilder {
     /// # Errors
     /// Returns the same initialization errors as [`Self::build`].
     pub fn build_with_status(self) -> Result<(ClientConfig, crate::TlsStatus)> {
-        crate::crypto::ensure_crypto_provider_installed();
-
-        let watcher = MaterialWatcher::spawn(self.source, self.terminal_source_policy)?;
+        let crypto = crate::crypto::resolve_provider(self.crypto_provider)?;
+        let watcher = MaterialWatcher::spawn(
+            self.source,
+            self.terminal_source_policy,
+            Arc::clone(&crypto),
+        )?;
         let status = watcher.status();
+        let builder = ClientConfig::builder_with_provider(Arc::clone(&crypto))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Error::CryptoProvider(CryptoProviderError::rustls(e)))?;
 
         let verifier = Arc::new(SpiffeServerCertVerifier::new(
             Arc::new(watcher.clone()),
+            crypto,
             self.authorizer,
             self.trust_domain_policy,
         ));
 
-        let builder = ClientConfig::builder()
+        let builder = builder
             .dangerous()
             .with_custom_certificate_verifier(verifier);
         let mut cfg = if self.client_auth {

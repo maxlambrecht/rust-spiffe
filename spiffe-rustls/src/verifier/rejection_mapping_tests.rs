@@ -27,8 +27,8 @@ fn client_rejects_server(
     verifier: SpiffeServerCertVerifier,
     after_client_hello: impl FnOnce(),
 ) -> (rustls::Error, rustls::Error) {
-    crate::crypto::ensure_crypto_provider_installed();
-    let crypto = Arc::clone(rustls::crypto::CryptoProvider::get_default().unwrap());
+    crate::crypto::install_test_default();
+    let crypto = Arc::clone(CryptoProvider::get_default().unwrap());
     let client_config =
         rustls::ClientConfig::builder_with_details(Arc::clone(&crypto), Arc::new(FixedTime))
             .with_protocol_versions(&[&rustls::version::TLS13])

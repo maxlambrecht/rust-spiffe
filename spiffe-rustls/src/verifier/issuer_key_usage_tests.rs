@@ -41,12 +41,11 @@ fn now() -> UnixTime {
 
 #[test]
 fn selected_crypto_provider() {
-    crate::crypto::ensure_crypto_provider_installed();
     #[cfg(feature = "ring")]
     let expected = rustls::crypto::ring::default_provider();
     #[cfg(feature = "aws-lc-rs")]
     let expected = rustls::crypto::aws_lc_rs::default_provider();
-    let installed = rustls::crypto::CryptoProvider::get_default().unwrap();
+    let installed = crate::crypto::test_provider();
     assert_eq!(installed.cipher_suites, expected.cipher_suites);
     let actual = installed.signature_verification_algorithms.all;
     let expected = expected.signature_verification_algorithms.all;
@@ -154,8 +153,8 @@ fn candidate_parsing_fails_closed_and_borrows_der() {
 }
 
 fn key(chain: Vec<CertificateDer<'static>>) -> Arc<rustls::sign::CertifiedKey> {
-    crate::crypto::ensure_crypto_provider_installed();
-    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+    crate::crypto::install_test_default();
+    let provider = CryptoProvider::get_default().unwrap();
     let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         include_bytes!("../../tests/fixtures/issuer_key_usage/leaf.pkcs8").as_slice(),
     ));
@@ -677,8 +676,8 @@ fn handshake_to(
     version: &'static rustls::SupportedProtocolVersion,
     anchors: &[CertificateDer<'static>],
 ) -> std::result::Result<(), (Role, rustls::Error)> {
-    crate::crypto::ensure_crypto_provider_installed();
-    let crypto = Arc::clone(rustls::crypto::CryptoProvider::get_default().unwrap());
+    crate::crypto::install_test_default();
+    let crypto = Arc::clone(CryptoProvider::get_default().unwrap());
     let trusted = material(anchors, "example.org");
     // Trust the root too so the other, valid peer remains independent of the
     // constrained peer's explicit issuer-anchor control.

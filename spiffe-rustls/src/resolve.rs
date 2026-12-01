@@ -4,6 +4,7 @@ use crate::material::{
     roots_from_certs, MaterialSnapshot,
 };
 use crate::prelude::{error, info, warn};
+use rustls::crypto::CryptoProvider;
 use spiffe::x509_source::X509UpdateRejection;
 use spiffe::X509Source;
 use std::collections::BTreeMap;
@@ -225,11 +226,22 @@ impl Drop for TerminationGuard {
 }
 
 impl MaterialWatcher {
-    pub(crate) fn spawn(source: Arc<X509Source>, policy: TerminalSourcePolicy) -> Result<Self> {
-        Self::spawn_watching(source, policy)
+    /// Converts the source's current material and watches it for updates.
+    ///
+    /// `crypto` loads every SVID private key for the life of the watcher.
+    pub(crate) fn spawn(
+        source: Arc<X509Source>,
+        policy: TerminalSourcePolicy,
+        crypto: Arc<CryptoProvider>,
+    ) -> Result<Self> {
+        Self::spawn_watching(source, policy, crypto)
     }
 
-    fn spawn_watching<S>(source: Arc<S>, policy: TerminalSourcePolicy) -> Result<Self>
+    fn spawn_watching<S>(
+        source: Arc<S>,
+        policy: TerminalSourcePolicy,
+        crypto: Arc<CryptoProvider>,
+    ) -> Result<Self>
     where
         S: X509WatchSource + Send + Sync + 'static,
         S::Updates: Send + 'static,
@@ -242,7 +254,7 @@ impl MaterialWatcher {
             return Err(Error::SourceClosed);
         }
         let revision = initial_source.revision;
-        let initial = Arc::new(build_material(initial_source, revision + 1)?);
+        let initial = Arc::new(build_material(initial_source, revision + 1, &crypto)?);
         let (tx, rx) = watch::channel(Arc::new(MaterialState {
             source_revision: revision,
             material: Ok(initial),
@@ -265,7 +277,7 @@ impl MaterialWatcher {
                 // Reread even on closure: the final notification may have coalesced.
                 let observation = task_source.observe();
                 let source_revision = observation.revision;
-                let material = build_material(observation, source_revision + 1)
+                let material = build_material(observation, source_revision + 1, &crypto)
                     .map(Arc::new)
                     .map_err(Arc::new);
                 let published = Arc::new(MaterialState {
@@ -330,7 +342,11 @@ impl X509MaterialSource for X509Source {
     }
 }
 
-fn build_material(observation: SourceObservation, generation: u64) -> Result<MaterialSnapshot> {
+fn build_material(
+    observation: SourceObservation,
+    generation: u64,
+    crypto: &CryptoProvider,
+) -> Result<MaterialSnapshot> {
     let (svid, bundle_set) = observation.material?;
     let cert_chain = cert_chain_from_der_bytes(
         svid.cert_chain()
@@ -338,7 +354,7 @@ fn build_material(observation: SourceObservation, generation: u64) -> Result<Mat
             .map(spiffe::cert::Certificate::as_bytes),
     );
     let certified_key =
-        certified_key_from_chain_and_key(cert_chain, svid.private_key().as_bytes())?;
+        certified_key_from_chain_and_key(cert_chain, svid.private_key().as_bytes(), crypto)?;
     let mut roots_by_td = BTreeMap::new();
     for (trust_domain, bundle) in bundle_set.iter() {
         let root_certs = certs_from_der_bytes(
@@ -384,13 +400,14 @@ impl X509WatchSource for X509Source {
 }
 
 #[cfg(test)]
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 mod tests {
     use super::*;
     use spiffe::{TrustDomain, X509BundleSet};
     use std::sync::Mutex;
 
     fn ensure_provider() {
-        crate::crypto::ensure_crypto_provider_installed();
+        crate::crypto::install_test_default();
     }
 
     fn fixture_spiffe_leaf_der() -> &'static [u8] {
@@ -544,7 +561,7 @@ mod tests {
             Some(Arc::new(make_bundle(td.clone()))),
         );
 
-        let mat = build_material(src.observe(), 1).unwrap();
+        let mat = build_material(src.observe(), 1, &crate::crypto::test_provider()).unwrap();
 
         assert_ne!(mat.certified_key.cert, []);
         assert!(!mat.roots_by_td.is_empty());
@@ -558,7 +575,7 @@ mod tests {
         let td = TrustDomain::new("example.org").unwrap();
         let src = FakeSource::new(None, Some(Arc::new(make_bundle(td))));
 
-        let err = build_material(src.observe(), 1).unwrap_err();
+        let err = build_material(src.observe(), 1, &crate::crypto::test_provider()).unwrap_err();
         assert!(matches!(
             err,
             Error::Source(spiffe::x509_source::X509SourceError::NoSuitableSvid)
@@ -571,7 +588,7 @@ mod tests {
 
         let src = FakeSource::new(Some(Arc::new(make_svid())), None);
 
-        let err = build_material(src.observe(), 1).unwrap_err();
+        let err = build_material(src.observe(), 1, &crate::crypto::test_provider()).unwrap_err();
         assert!(matches!(err, Error::NoUsableRootStores));
     }
 
@@ -590,7 +607,11 @@ mod tests {
         ensure_provider();
         let src = Arc::new(make_fake_source());
         let err = std::thread::spawn(move || {
-            MaterialWatcher::spawn_watching(src, TerminalSourcePolicy::RetainFinal)
+            MaterialWatcher::spawn_watching(
+                src,
+                TerminalSourcePolicy::RetainFinal,
+                crate::crypto::test_provider(),
+            )
         })
         .join()
         .unwrap()
@@ -604,6 +625,7 @@ mod tests {
         let watcher = MaterialWatcher::spawn_watching(
             Arc::new(make_fake_source()),
             TerminalSourcePolicy::FailClosed,
+            crate::crypto::test_provider(),
         )
         .unwrap();
         let mut status = watcher.status();
@@ -628,9 +650,12 @@ mod tests {
         ensure_provider();
 
         let src = Arc::new(make_fake_source());
-        let watcher =
-            MaterialWatcher::spawn_watching(Arc::clone(&src), TerminalSourcePolicy::RetainFinal)
-                .unwrap();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         assert_eq!(watcher.current().unwrap().generation, 1);
 
         let mut status = watcher.status();
@@ -644,9 +669,12 @@ mod tests {
     async fn spawn_watching_blocks_failed_revision_and_recovers() {
         ensure_provider();
         let src = Arc::new(make_fake_source());
-        let watcher =
-            MaterialWatcher::spawn_watching(Arc::clone(&src), TerminalSourcePolicy::RetainFinal)
-                .unwrap();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         let mut status = watcher.status();
         src.set_svid(None);
         src.notify_update();
@@ -671,7 +699,12 @@ mod tests {
             TerminalSourcePolicy::FailClosed,
         ] {
             let src = Arc::new(make_fake_source());
-            let watcher = MaterialWatcher::spawn_watching(Arc::clone(&src), policy).unwrap();
+            let watcher = MaterialWatcher::spawn_watching(
+                Arc::clone(&src),
+                policy,
+                crate::crypto::test_provider(),
+            )
+            .unwrap();
             let mut status = watcher.status();
             src.close_updates();
             assert_eq!(
@@ -686,9 +719,12 @@ mod tests {
             );
         }
         let src = Arc::new(make_fake_source());
-        let watcher =
-            MaterialWatcher::spawn_watching(Arc::clone(&src), TerminalSourcePolicy::RetainFinal)
-                .unwrap();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         let mut status = watcher.status();
         src.set_svid(None);
         src.notify_update();
@@ -709,29 +745,113 @@ mod tests {
 
     #[test]
     fn certified_key_from_der_builds_key() {
-        ensure_provider();
-
         let chain = cert_chain_from_der_bytes([fixture_spiffe_leaf_der()]);
         let key = fixture_leaf_key_pkcs8_der();
 
-        let ck = certified_key_from_chain_and_key(chain, key).unwrap();
+        let ck =
+            certified_key_from_chain_and_key(chain, key, &crate::crypto::test_provider()).unwrap();
         assert_ne!(ck.cert, []);
+    }
+
+    #[derive(Debug)]
+    struct RejectingKeys;
+    impl rustls::crypto::KeyProvider for RejectingKeys {
+        fn load_private_key(
+            &self,
+            _key_der: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> std::result::Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            Err(rustls::Error::General(
+                "rejected by the test key provider".into(),
+            ))
+        }
+    }
+
+    #[test]
+    fn certified_key_and_watcher_load_keys_with_the_given_provider() {
+        let provider = CryptoProvider {
+            key_provider: &RejectingKeys,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        };
+        let expected = rustls::Error::General("rejected by the test key provider".into());
+
+        let chain = cert_chain_from_der_bytes([fixture_spiffe_leaf_der()]);
+        let err = certified_key_from_chain_and_key(chain, fixture_leaf_key_pkcs8_der(), &provider)
+            .unwrap_err();
+        let Error::CertifiedKey(payload) = &err else {
+            panic!("expected Error::CertifiedKey, got {err:?}");
+        };
+        let source = std::error::Error::source(payload)
+            .and_then(|source| source.downcast_ref::<rustls::Error>());
+        assert_eq!(source, Some(&expected));
+    }
+
+    /// Loads the first key with the backend's key provider and rejects later ones.
+    #[derive(Debug)]
+    struct FirstKeyOnly {
+        loads: std::sync::atomic::AtomicUsize,
+    }
+    impl rustls::crypto::KeyProvider for FirstKeyOnly {
+        fn load_private_key(
+            &self,
+            key_der: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> std::result::Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            if self.loads.fetch_add(1, Ordering::SeqCst) == 0 {
+                crate::crypto::test_provider()
+                    .key_provider
+                    .load_private_key(key_der)
+            } else {
+                Err(rustls::Error::General(
+                    "rejected by the test key provider".into(),
+                ))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn watcher_rebuilds_material_with_the_given_provider() {
+        static KEYS: FirstKeyOnly = FirstKeyOnly {
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let provider = Arc::new(CryptoProvider {
+            key_provider: &KEYS,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        });
+        let src = Arc::new(make_fake_source());
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::FailClosed,
+            provider,
+        )
+        .unwrap();
+        let mut status = watcher.status();
+        assert!(status.current().is_available());
+
+        src.notify_update();
+        status.changed().await.unwrap();
+        let snapshot = status.current();
+        let Some(Error::MaterialUnavailable(cause)) = snapshot.error() else {
+            panic!("expected blocked material, got {:?}", snapshot.error());
+        };
+        assert!(
+            matches!(cause.as_ref(), Error::CertifiedKey(_)),
+            "expected Error::CertifiedKey, got {cause:?}"
+        );
+        assert_eq!(KEYS.loads.load(Ordering::SeqCst), 2);
     }
 
     #[test]
     fn certified_key_from_der_rejects_mismatched_key() {
-        ensure_provider();
-
+        let provider = crate::crypto::test_provider();
         let chain = cert_chain_from_der_bytes([fixture_spiffe_leaf_der()]);
         let key = fixture_mismatched_key_pkcs8_der();
 
         let rustls_error = rustls::sign::CertifiedKey::from_der(
             chain.clone(),
             rustls::pki_types::PrivateKeyDer::Pkcs8(key.to_vec().into()),
-            rustls::crypto::CryptoProvider::get_default().unwrap(),
+            &provider,
         )
         .unwrap_err();
-        let err = certified_key_from_chain_and_key(chain, key).unwrap_err();
+        let err = certified_key_from_chain_and_key(chain, key, &provider).unwrap_err();
         let Error::CertifiedKey(payload) = &err else {
             panic!("expected Error::CertifiedKey, got {err:?}");
         };
@@ -827,13 +947,20 @@ mod tests {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         fake.gate = Some(Arc::clone(&gate));
         let src = Arc::new(fake);
-        let watcher =
-            MaterialWatcher::spawn_watching(Arc::clone(&src), TerminalSourcePolicy::RetainFinal)
-                .unwrap();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         let (client, server) = configs_for_watcher(&watcher);
         let peer_src = Arc::new(make_fake_source());
-        let peer_watcher =
-            MaterialWatcher::spawn_watching(peer_src, TerminalSourcePolicy::RetainFinal).unwrap();
+        let peer_watcher = MaterialWatcher::spawn_watching(
+            peer_src,
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         let (peer_client, peer_server) = configs_for_watcher(&peer_watcher);
         handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap();
         handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap(); // populate both verifier caches
@@ -885,14 +1012,18 @@ mod tests {
     async fn unusable_roots_and_domain_removal_never_restore_prior_roots() {
         ensure_provider();
         let src = Arc::new(make_fake_source());
-        let watcher =
-            MaterialWatcher::spawn_watching(Arc::clone(&src), TerminalSourcePolicy::RetainFinal)
-                .unwrap();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         let mut status = watcher.status();
         let (client, server) = configs_for_watcher(&watcher);
         let peer = MaterialWatcher::spawn_watching(
             Arc::new(make_fake_source()),
             TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
         )
         .unwrap();
         let (peer_client, peer_server) = configs_for_watcher(&peer);
@@ -934,9 +1065,12 @@ mod tests {
             .unwrap()
             .2
             .add_bundle(make_bundle(foreign.clone()));
-        let watcher =
-            MaterialWatcher::spawn_watching(Arc::clone(&src), TerminalSourcePolicy::RetainFinal)
-                .unwrap();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
         assert!(watcher
             .current()
             .unwrap()
@@ -971,7 +1105,12 @@ mod tests {
                 .build()
                 .unwrap();
             let watcher = runtime.block_on(async {
-                MaterialWatcher::spawn_watching(Arc::new(make_fake_source()), policy).unwrap()
+                MaterialWatcher::spawn_watching(
+                    Arc::new(make_fake_source()),
+                    policy,
+                    crate::crypto::test_provider(),
+                )
+                .unwrap()
             });
             drop(runtime);
             assert!(!watcher.status().current().refreshing);

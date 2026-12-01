@@ -439,13 +439,44 @@ use this hook for that purpose; build a custom rustls configuration instead.
 
 ---
 
+## Crypto provider
+
+Each built configuration uses one rustls `CryptoProvider`, chosen at `build()`, for the TLS
+configuration, for verifying peer certificates and handshake signatures, and for loading
+every SVID private key, including rotated ones. The builder uses, in order:
+
+1. the provider passed to `crypto_provider(...)` on the builder;
+2. the process default, `rustls::crypto::CryptoProvider::get_default()`;
+3. the provider of the enabled `ring` or `aws-lc-rs` feature, used for that configuration only.
+
+If none is available, `build()` returns `Error::NoCryptoProvider`. `spiffe-rustls` never
+installs a process-default provider, so the application decides whether and when one is
+installed.
+
+```rust
+use spiffe_rustls::{authorizer, mtls_client};
+use std::sync::Arc;
+
+let source = spiffe::X509Source::new().await?;
+
+// For example, a FIPS provider from another crate, with default features disabled.
+let provider: Arc<rustls::crypto::CryptoProvider> = my_fips_provider();
+
+let client_cfg = mtls_client(source, authorizer::any())
+    .crypto_provider(provider)
+    .build()?;
+```
+
+If rustls rejects the chosen provider, for example because it has no cipher suite for the
+default protocol versions, `build()` returns `Error::CryptoProvider`.
+
+---
+
 ## Features
 
 Most features are additive and opt-in.
 
-**Crypto provider features are mutually exclusive — exactly one must be enabled.**
-
-### Crypto providers
+### Crypto backends
 
 ```toml
 [features]
@@ -456,11 +487,23 @@ aws-lc-rs = ["rustls/aws_lc_rs"]
 
 * **Default:** `ring`
 * **Optional:** `aws-lc-rs`
+* **Neither:** disable default features and supply a provider as described in
+  [Crypto provider](#crypto-provider). No `ring` or `aws-lc-rs` code is then linked
+  through `spiffe-rustls`.
+
+Enabling both `ring` and `aws-lc-rs` is a compile-time error. A backend feature only sets the
+fallback; an explicit provider or a process default takes precedence.
 
 Example (AWS-LC):
 
 ```bash
 cargo add spiffe-rustls --no-default-features --features aws-lc-rs
+```
+
+Example (no backend; the application supplies the provider):
+
+```bash
+cargo add spiffe-rustls --no-default-features
 ```
 
 Provider choice affects only cryptographic primitives.

@@ -3,6 +3,8 @@
     unused_crate_dependencies,
     reason = "used in library or generated wire module"
 )]
+// Builds configs without passing a provider, so it needs a backend feature.
+#![cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 #[cfg(test)]
 mod probes {
     mod path_rotation {

@@ -126,6 +126,26 @@ pub enum Error {
     /// certificate that rustls accepts. Bundles without one are skipped and logged.
     #[error("no usable root certificate stores could be built from any trust domain bundle")]
     NoUsableRootStores,
+
+    /// No rustls crypto provider is available for the configuration.
+    ///
+    /// A builder uses, in order, the provider passed to its `crypto_provider`
+    /// method, the process default (`rustls::crypto::CryptoProvider::get_default`),
+    /// then the provider of the enabled `ring` or `aws-lc-rs` feature. This error
+    /// means none of them is available.
+    #[error(
+        "no rustls crypto provider: pass one to the builder, install a process default, \
+         or enable the `ring` or `aws-lc-rs` feature"
+    )]
+    NoCryptoProvider,
+
+    /// rustls cannot build a configuration with the chosen crypto provider.
+    ///
+    /// For example, the provider has no cipher suite for the default protocol
+    /// versions or no key exchange group. The `Display` text includes the payload
+    /// and its cause, as for [`Error::CertifiedKey`].
+    #[error("unusable rustls crypto provider: {}", WithCause(.0))]
+    CryptoProvider(CryptoProviderError),
 }
 
 /// Errors that occur when constructing a [`crate::TrustDomainPolicy`].
@@ -202,55 +222,61 @@ impl fmt::Display for WithCause<'_> {
     }
 }
 
-const NO_CRYPTO_PROVIDER: &str = "no rustls crypto provider is installed";
-
 /// Why SVID material could not become a rustls `CertifiedKey`.
 ///
 /// Carried by [`Error::CertifiedKey`]. [`source()`](StdError::source) returns
-/// the `rustls::Error` when rustls rejected the certificate chain or private key,
-/// for example because the key does not match the leaf certificate. The text
-/// never contains key material.
+/// the `rustls::Error` with which rustls rejected the certificate chain or
+/// private key, for example because the key does not match the leaf certificate
+/// or the crypto provider cannot load it. The text never contains key material.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct CertifiedKeyError {
-    repr: CertifiedKeyRepr,
-}
-
-#[derive(Debug, Clone)]
-enum CertifiedKeyRepr {
-    NoCryptoProvider,
-    Rustls(rustls::Error),
+    source: rustls::Error,
 }
 
 impl CertifiedKeyError {
-    pub(crate) const fn no_crypto_provider() -> Self {
-        Self {
-            repr: CertifiedKeyRepr::NoCryptoProvider,
-        }
-    }
-
     pub(crate) const fn rustls(error: rustls::Error) -> Self {
-        Self {
-            repr: CertifiedKeyRepr::Rustls(error),
-        }
+        Self { source: error }
     }
 }
 
 impl fmt::Display for CertifiedKeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.repr {
-            CertifiedKeyRepr::NoCryptoProvider => NO_CRYPTO_PROVIDER,
-            CertifiedKeyRepr::Rustls(_) => "rustls rejected the certificate chain or private key",
-        })
+        f.write_str("rustls rejected the certificate chain or private key")
     }
 }
 
 impl StdError for CertifiedKeyError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match &self.repr {
-            CertifiedKeyRepr::NoCryptoProvider => None,
-            CertifiedKeyRepr::Rustls(error) => Some(error),
-        }
+        Some(&self.source)
+    }
+}
+
+/// Why rustls cannot build a configuration with the chosen crypto provider.
+///
+/// Carried by [`Error::CryptoProvider`]. [`source()`](StdError::source) returns
+/// the `rustls::Error` with which rustls rejected the provider.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CryptoProviderError {
+    source: rustls::Error,
+}
+
+impl CryptoProviderError {
+    pub(crate) const fn rustls(error: rustls::Error) -> Self {
+        Self { source: error }
+    }
+}
+
+impl fmt::Display for CryptoProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("rustls rejected the crypto provider")
+    }
+}
+
+impl StdError for CryptoProviderError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(&self.source)
     }
 }
 
@@ -389,49 +415,29 @@ impl StdError for InvalidLeafError {
 /// Why a rustls `WebPki` verifier could not be built from a trust bundle.
 ///
 /// Carried by [`Error::VerifierBuilder`]. [`source()`](StdError::source)
-/// returns the `rustls::server::VerifierBuilderError` when rustls rejected the
-/// verifier configuration.
+/// returns the `rustls::server::VerifierBuilderError` with which rustls
+/// rejected the verifier configuration.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct VerifierBuilderError {
-    repr: VerifierBuilderRepr,
-}
-
-#[derive(Debug, Clone)]
-enum VerifierBuilderRepr {
-    NoCryptoProvider,
-    Rustls(rustls::server::VerifierBuilderError),
+    source: rustls::server::VerifierBuilderError,
 }
 
 impl VerifierBuilderError {
-    pub(crate) const fn no_crypto_provider() -> Self {
-        Self {
-            repr: VerifierBuilderRepr::NoCryptoProvider,
-        }
-    }
-
     pub(crate) const fn rustls(error: rustls::server::VerifierBuilderError) -> Self {
-        Self {
-            repr: VerifierBuilderRepr::Rustls(error),
-        }
+        Self { source: error }
     }
 }
 
 impl fmt::Display for VerifierBuilderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.repr {
-            VerifierBuilderRepr::NoCryptoProvider => NO_CRYPTO_PROVIDER,
-            VerifierBuilderRepr::Rustls(_) => "rustls cannot build the verifier",
-        })
+        f.write_str("rustls cannot build the verifier")
     }
 }
 
 impl StdError for VerifierBuilderError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match &self.repr {
-            VerifierBuilderRepr::NoCryptoProvider => None,
-            VerifierBuilderRepr::Rustls(error) => Some(error),
-        }
+        Some(&self.source)
     }
 }
 
