@@ -96,7 +96,7 @@ verifier. `server_cert_verifier` and `client_cert_verifier` build the verifiers 
 source lifecycle:
 
 ```rust
-use spiffe_rustls::{authorizer, server_cert_verifier};
+use spiffe_rustls::{authorizer, disable_client_resumption, server_cert_verifier};
 use std::sync::Arc;
 
 let source = spiffe::X509Source::new().await?;
@@ -111,14 +111,16 @@ let mut config = rustls::ClientConfig::builder_with_provider(provider)
     .dangerous()
     .with_custom_certificate_verifier(verifier)
     .with_client_cert_resolver(my_resolver);
-config.resumption = rustls::client::Resumption::disabled();
+disable_client_resumption(&mut config);
 ```
 
 The verifier owns only certificate verification. Your configuration must:
 
 * disable session resumption, because rustls does not call the verifier on a
-  resumed handshake: `Resumption::disabled()` on clients, and
-  `NoServerSessionStorage` with `send_tls13_tickets = 0` on servers;
+  resumed handshake. Pass client configurations through `disable_client_resumption`
+  and server configurations through `disable_server_resumption`, after any other
+  change to their session settings. The server helper also removes the ticketer,
+  which would otherwise issue TLS 1.2 tickets;
 * use the verifier's crypto provider, so the signature schemes it advertises are
   ones it can check.
 

@@ -201,10 +201,12 @@ anchor is outside the protection this library can provide.
   remains available for callers that choose to accept every authenticated peer.
 - `server_cert_verifier` and `client_cert_verifier` build the same verifier types
   through the same material path, for configurations the caller builds, and also
-  require an authorizer. The caller's configuration owns everything else: it must
-  disable session resumption, and a verifier whose crypto provider differs from the
-  configuration's may advertise signature schemes the handshake cannot use. The
-  client verifier always requires a client certificate.
+  require an authorizer. The caller's configuration owns everything else. It must
+  disable session resumption, with `disable_client_resumption` or
+  `disable_server_resumption`; the server helper also removes the ticketer, which
+  would otherwise issue TLS 1.2 tickets. A verifier whose crypto provider differs
+  from the configuration's may advertise signature schemes the handshake cannot
+  use. The client verifier always requires a client certificate.
 - No bundle from another trust domain is used as a fallback. Missing material,
   malformed identities, lock/cache failures that prevent safe validation, and
   unsupported algorithms fail closed.

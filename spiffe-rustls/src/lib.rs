@@ -28,7 +28,9 @@
 //!
 //! Applications that build their own rustls configuration can install only the SPIFFE
 //! verifier: [`server_cert_verifier`] and [`client_cert_verifier`] build the verifiers the
-//! configuration builders install, with the same checks and source lifecycle.
+//! configuration builders install, with the same checks and source lifecycle. Pass that
+//! configuration through [`disable_client_resumption`] or [`disable_server_resumption`],
+//! because rustls does not call the verifier on a resumed handshake.
 //!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
@@ -100,6 +102,7 @@ mod prelude;
 mod client;
 mod policy;
 mod resolve;
+mod resumption;
 mod server;
 mod trust_domain_entry;
 mod verifier;
@@ -115,6 +118,7 @@ pub use error::{
 };
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
+pub use resumption::{disable_client_resumption, disable_server_resumption};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
 pub use spiffe::{SpiffeId, TrustDomain};
 pub use trust_domain_entry::TrustDomainEntry;
@@ -277,7 +281,7 @@ pub fn mtls_server<A: Authorizer>(
 /// owns the rest of the TLS configuration, for example its cipher suites,
 /// client certificate resolver or crypto provider.
 ///
-/// Disable session resumption in that configuration; see
+/// Pass that configuration through [`disable_client_resumption`]; see
 /// [`ServerCertVerifierBuilder`] for this and the other requirements.
 ///
 /// ```no_run
@@ -312,7 +316,7 @@ pub fn server_cert_verifier<A: Authorizer>(
 /// certificate, authenticates the client's X509-SVID against the bundle of its
 /// trust domain from the live source, then runs `authorizer`.
 ///
-/// Disable session resumption in that configuration; see
+/// Pass that configuration through [`disable_server_resumption`]; see
 /// [`ClientCertVerifierBuilder`] for this and the other requirements.
 ///
 /// ```no_run

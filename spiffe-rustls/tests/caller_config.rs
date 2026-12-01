@@ -15,12 +15,16 @@ mod caller_config {
     use rustls::crypto::CryptoProvider;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
     use rustls::server::danger::ClientCertVerifier as _;
-    use rustls::{CertificateError, ClientConfig, ServerConfig, SignatureScheme};
+    use rustls::version::{TLS12, TLS13};
+    use rustls::{
+        CertificateError, ClientConfig, HandshakeKind, ServerConfig, SignatureScheme,
+        SupportedProtocolVersion,
+    };
     use spiffe::{SpiffeId, TrustDomain, X509Source};
     use spiffe_rustls::{
-        authorizer, client_cert_verifier, peer_spiffe_id, server_cert_verifier, Error,
-        SpiffeClientCertVerifier, SpiffeServerCertVerifier, TerminalSourcePolicy,
-        TrustDomainPolicy,
+        authorizer, client_cert_verifier, disable_client_resumption, disable_server_resumption,
+        peer_spiffe_id, server_cert_verifier, Error, SpiffeClientCertVerifier,
+        SpiffeServerCertVerifier, TerminalSourcePolicy, TrustDomainPolicy,
     };
     use std::io::Cursor;
     use std::{convert::Infallible, future::ready, sync::Arc, time::Duration};
@@ -137,7 +141,7 @@ mod caller_config {
         } else {
             builder.with_no_client_auth()
         };
-        config.resumption = rustls::client::Resumption::disabled();
+        disable_client_resumption(&mut config);
         Arc::new(config)
     }
 
@@ -153,8 +157,7 @@ mod caller_config {
             .with_client_cert_verifier(verifier)
             .with_single_cert(chain, key)
             .unwrap();
-        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-        config.send_tls13_tickets = 0;
+        disable_server_resumption(&mut config);
         Arc::new(config)
     }
 
@@ -516,6 +519,119 @@ mod caller_config {
             .build()
             .unwrap();
         assert_eq!(format!("{verifier:?}"), "SpiffeServerCertVerifier");
+
+        source.shutdown_configured().await.unwrap();
+        api.abort();
+    }
+
+    /// Configurations with rustls's resumption defaults, plus a server ticketer,
+    /// so a second connection resumes unless resumption is disabled.
+    fn resumable_configs(
+        provider: &Arc<CryptoProvider>,
+        version: &'static SupportedProtocolVersion,
+        server_verifier: Arc<SpiffeServerCertVerifier>,
+        client_verifier: Arc<SpiffeClientCertVerifier>,
+    ) -> (ClientConfig, ServerConfig) {
+        let (chain, key) = svid();
+        let client = ClientConfig::builder_with_provider(Arc::clone(provider))
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(server_verifier)
+            .with_client_auth_cert(chain.clone(), key.clone_key())
+            .unwrap();
+        let mut server = ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_client_cert_verifier(client_verifier)
+            .with_single_cert(chain, key)
+            .unwrap();
+        #[cfg(feature = "ring")]
+        let ticketer = rustls::crypto::ring::Ticketer::new();
+        #[cfg(feature = "aws-lc-rs")]
+        let ticketer = rustls::crypto::aws_lc_rs::Ticketer::new();
+        server.ticketer = ticketer.unwrap();
+        (client, server)
+    }
+
+    /// Connects twice with the same configurations and returns how the second
+    /// handshake completed.
+    fn second_handshake(client: &Arc<ClientConfig>, server: &Arc<ServerConfig>) -> HandshakeKind {
+        let mut kind = None;
+        for _ in 0..2 {
+            let mut client = rustls::ClientConnection::new(
+                Arc::clone(client),
+                "unrelated.invalid".try_into().unwrap(),
+            )
+            .unwrap();
+            let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
+            // Run past the handshake so TLS 1.3 tickets sent after it reach the client.
+            for _ in 0..32 {
+                let mut bytes = Vec::new();
+                client.write_tls(&mut bytes).unwrap();
+                if !bytes.is_empty() {
+                    server.read_tls(&mut Cursor::new(bytes)).unwrap();
+                    server.process_new_packets().unwrap();
+                }
+                let mut bytes = Vec::new();
+                server.write_tls(&mut bytes).unwrap();
+                if !bytes.is_empty() {
+                    client.read_tls(&mut Cursor::new(bytes)).unwrap();
+                    client.process_new_packets().unwrap();
+                }
+                if !client.is_handshaking() && !server.is_handshaking() && !server.wants_write() {
+                    break;
+                }
+            }
+            assert!(!client.is_handshaking() && !server.is_handshaking());
+            kind = client.handshake_kind();
+        }
+        kind.unwrap()
+    }
+
+    #[tokio::test]
+    async fn disabling_resumption_forces_full_handshakes() {
+        let (source, api) = source().await;
+        let provider = Arc::new(backend());
+        let server_verifier = server_cert_verifier(source.clone(), authorizer::any())
+            .crypto_provider(Arc::clone(&provider))
+            .build()
+            .unwrap();
+        let client_verifier = client_cert_verifier(source.clone(), authorizer::any())
+            .crypto_provider(Arc::clone(&provider))
+            .build()
+            .unwrap();
+
+        for version in [&TLS12, &TLS13] {
+            for (disable_client, disable_server) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let (mut client, mut server) = resumable_configs(
+                    &provider,
+                    version,
+                    Arc::clone(&server_verifier),
+                    Arc::clone(&client_verifier),
+                );
+                if disable_client {
+                    disable_client_resumption(&mut client);
+                }
+                if disable_server {
+                    disable_server_resumption(&mut server);
+                }
+                let kind = second_handshake(&Arc::new(client), &Arc::new(server));
+                // The control case shows the configurations would otherwise resume.
+                let expected = if disable_client || disable_server {
+                    HandshakeKind::Full
+                } else {
+                    HandshakeKind::Resumed
+                };
+                assert_eq!(
+                    kind, expected,
+                    "{:?}, client disabled: {disable_client}, server disabled: {disable_server}",
+                    version.version
+                );
+            }
+        }
 
         source.shutdown_configured().await.unwrap();
         api.abort();

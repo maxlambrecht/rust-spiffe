@@ -479,11 +479,7 @@ impl TlsServerConfigBuilder {
         // client cert verifier on a resumed handshake, so a resumed session
         // would silently bypass SVID expiry and bundle/authorizer changes.
         // See the `build` doc for rationale and how to opt back in.
-        // `session_storage` covers TLS 1.2 and stateful TLS 1.3 resumption;
-        // `send_tls13_tickets = 0` stops issuing TLS 1.3 tickets so clients
-        // cannot resume statelessly either.
-        cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-        cfg.send_tls13_tickets = 0;
+        crate::disable_server_resumption(&mut cfg);
 
         // Apply customizer last
         if let Some(customizer) = self.config_customizer {

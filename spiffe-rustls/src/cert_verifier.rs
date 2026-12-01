@@ -63,10 +63,10 @@ impl VerifierSettings {
 ///
 /// The verifier cannot control the rest of your configuration:
 ///
-/// * Disable session resumption (`config.resumption =
-///   rustls::client::Resumption::disabled()`). rustls does not call the verifier
-///   on a resumed handshake, so a resumed session would outlive the server's SVID
-///   and skip bundle and authorizer changes. [`crate::mtls_client`] disables it.
+/// * Disable session resumption with [`crate::disable_client_resumption`], after
+///   any other change to it. rustls does not call the verifier on a resumed
+///   handshake, so a resumed session would outlive the server's SVID and skip
+///   bundle and authorizer changes. [`crate::mtls_client`] disables it.
 /// * The verifier ignores the TLS server name: the server is identified by its
 ///   SPIFFE ID, so connecting to `localhost` or an IP address works.
 /// * Build the configuration with the same crypto provider as the verifier, so
@@ -92,7 +92,7 @@ impl VerifierSettings {
 ///     .dangerous()
 ///     .with_custom_certificate_verifier(verifier)
 ///     .with_no_client_auth();
-/// config.resumption = rustls::client::Resumption::disabled();
+/// spiffe_rustls::disable_client_resumption(&mut config);
 /// # Ok(())
 /// # }
 /// ```
@@ -209,11 +209,11 @@ impl ServerCertVerifierBuilder {
 ///
 /// The verifier cannot control the rest of your configuration:
 ///
-/// * Disable session resumption (`config.session_storage =
-///   Arc::new(rustls::server::NoServerSessionStorage {})` and
-///   `config.send_tls13_tickets = 0`). rustls does not call the verifier on a
-///   resumed handshake, so a resumed session would outlive the client's SVID and
-///   skip bundle and authorizer changes. [`crate::mtls_server`] disables both.
+/// * Disable session resumption with [`crate::disable_server_resumption`], after
+///   any other change to the session cache or tickets. rustls does not call the
+///   verifier on a resumed handshake, so a resumed session would outlive the
+///   client's SVID and skip bundle and authorizer changes. [`crate::mtls_server`]
+///   disables it.
 /// * Build the configuration with the same crypto provider as the verifier, so
 ///   the handshake signature schemes the verifier advertises are ones it can check.
 ///
@@ -237,8 +237,7 @@ impl ServerCertVerifierBuilder {
 ///     .with_safe_default_protocol_versions()?
 ///     .with_client_cert_verifier(verifier)
 ///     .with_cert_resolver(Arc::new(resolver));
-/// config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-/// config.send_tls13_tickets = 0;
+/// spiffe_rustls::disable_server_resumption(&mut config);
 /// # Ok(())
 /// # }
 /// ```
