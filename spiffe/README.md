@@ -737,6 +737,10 @@ The Broker Endpoint requires mutual TLS, so the generated client has no plaintex
 
 `broker-api` is experimental and may change in a semver-incompatible release. While `spiffe` remains pre-1.0, breaking changes require a minor version bump; patch releases remain compatible.
 
+#### `broker-api-server`
+
+`broker-api` plus the generated `spiffe.broker` server: the `Api` trait and the `ApiServer` service (`broker_api::pb::spiffe::broker::api_server`). A provider implements `Api`, and so does a fake provider in a broker's tests. Each method that the provider does not implement answers `Unimplemented`, so an RPC added to the Broker API does not break a provider. The generated server does not check the security header or the caller's SPIFFE ID; the provider must check both. It is experimental, like `broker-api`.
+
 ---
 
 ### Notes on JWT verification features
