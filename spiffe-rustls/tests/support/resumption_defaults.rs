@@ -68,7 +68,7 @@ fn assert_reauthorization(
 
     let error = result.unwrap_err();
     assert!(
-        matches!(&error, rustls::Error::Other(other)
+        matches!(&error, rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))
             if matches!(other.0.downcast_ref::<spiffe_rustls::Error>(),
                 Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id: peer, .. })
                     if peer == &SpiffeId::try_from("spiffe://foreign.example/service").unwrap())),

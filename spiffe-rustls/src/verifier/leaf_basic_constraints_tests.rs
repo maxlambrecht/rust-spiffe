@@ -20,24 +20,26 @@ fn assert_rejection(err: &rustls::Error, expected: Rejection) {
         );
         return;
     }
-    let rustls::Error::Other(other) = err else {
+    let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = err else {
         panic!("expected SPIFFE peer rejection ({expected:?}), got {err:?}");
     };
     let error = other.0.downcast_ref::<Error>().unwrap();
     match (expected, error) {
         (Rejection::Missing, Error::InvalidLeaf(reason)) => {
-            assert_eq!(reason, "basic constraints extension is missing");
+            assert_eq!(reason.to_string(), "basic constraints extension is missing");
         }
         (Rejection::Ca, Error::InvalidLeaf(reason)) => {
             assert_eq!(
-                reason,
+                reason.to_string(),
                 "basic constraints CA is set to true (signing certificate)"
             );
         }
         (Rejection::KeyUsageEncoding, Error::InvalidLeaf(reason)) => {
+            let source = std::error::Error::source(reason)
+                .and_then(|source| source.downcast_ref::<x509_parser::error::X509Error>());
             assert_eq!(
-                reason,
-                &x509_parser::error::X509Error::InvalidExtensions.to_string()
+                source,
+                Some(&x509_parser::error::X509Error::InvalidExtensions)
             );
         }
         (Rejection::Domain, Error::TrustDomainNotAllowed(domain)) => {
@@ -183,11 +185,11 @@ fn basic_constraints_cache_miss_and_hit() {
         (fixture!("leaf-basic-constraints"), Ok(())),
         (
             fixture!("leaf-no-basic-constraints"),
-            Err("basic constraints extension is missing".to_owned()),
+            Err("basic constraints extension is missing"),
         ),
         (
             fixture!("leaf-ca"),
-            Err("basic constraints CA is set to true (signing certificate)".to_owned()),
+            Err("basic constraints CA is set to true (signing certificate)"),
         ),
         // Malformed BC is rejected by rustls path validation.
         (fixture!("leaf-malformed-basic-constraints"), Ok(())),
@@ -195,15 +197,20 @@ fn basic_constraints_cache_miss_and_hit() {
         let cache = Mutex::new(CertParseCache::new());
         assert!(lock_mutex(&cache).unwrap().get(leaf.as_ref()).is_none());
         for _ in 0..2 {
+            let reason = |check: std::result::Result<(), InvalidLeafError>| {
+                check.map_err(|error| error.to_string())
+            };
             let parsed = lookup_or_parse_leaf(&leaf, Some(&cache)).unwrap();
-            assert_eq!(parsed.leaf_check, expected);
+            assert_eq!(reason(parsed.leaf_check), expected.map_err(str::to_owned));
             assert_eq!(
-                lock_mutex(&cache)
-                    .unwrap()
-                    .get(leaf.as_ref())
-                    .unwrap()
-                    .leaf_check,
-                expected
+                reason(
+                    lock_mutex(&cache)
+                        .unwrap()
+                        .get(leaf.as_ref())
+                        .unwrap()
+                        .leaf_check
+                ),
+                expected.map_err(str::to_owned)
             );
         }
     }

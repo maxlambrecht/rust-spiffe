@@ -37,5 +37,5 @@ mod identity;
 
 pub use acceptor::TlsAcceptor;
 pub use connector::TlsConnector;
-pub use error::Error;
+pub use error::{CertParseError, Error};
 pub use identity::PeerIdentity;

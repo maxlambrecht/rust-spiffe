@@ -83,7 +83,11 @@ mod verifier;
 // Public re-exports
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
 pub use client::ClientConfigBuilder;
-pub use error::{AuthorizationError, AuthorizerConfigError, Error, Result, TrustDomainPolicyError};
+pub use error::{
+    AuthorizationError, AuthorizerConfigError, CertParseError, CertifiedKeyError, Error,
+    InvalidLeafError, InvalidSpiffeIdError, Result, TrustDomainEntryError, TrustDomainPolicyError,
+    VerifierBuilderError,
+};
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};

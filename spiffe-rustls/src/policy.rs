@@ -306,6 +306,21 @@ mod tests {
     }
 
     #[test]
+    fn invalid_entry_text_includes_its_cause() {
+        let cause = TrustDomain::new("not a td").unwrap_err();
+        let error = TrustDomainPolicy::allow_list(["not a td"]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("invalid trust domain: not a trust domain name or pathless SPIFFE ID: {cause}")
+        );
+        let TrustDomainPolicyError::InvalidTrustDomain(entry) = &error;
+        let source = std::error::Error::source(entry)
+            .and_then(|source| source.downcast_ref::<spiffe::SpiffeIdError>());
+        assert_eq!(source, Some(&cause));
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
     fn own_trust_domain_resolves_only_against_the_svid_domain() {
         let own = td("example.org");
         let other = td("other.org");

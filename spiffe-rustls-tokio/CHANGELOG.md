@@ -10,6 +10,10 @@
 
 - `TlsConnector::connect_addr` takes `(server_name, addr)` instead of `(addr, server_name)`, matching `connect(server_name, stream)` and `tokio_rustls::TlsConnector::connect`, and `addr` is now `impl tokio::net::ToSocketAddrs` instead of `SocketAddr`. It accepts `"host:port"` and `(host, port)` as `TcpStream::connect` does, trying each resolved address. Swap the two arguments; a call with the old order does not compile. Pass the address string directly, as in `connect_addr(server_name, "127.0.0.1:8443")`, instead of `"...".parse()?`.
 
+- `Error::CertParse` carries the new opaque `CertParseError` instead of a `String`. It implements `Debug`, `Clone`, `Display` and `std::error::Error`, and its `source()` returns the `spiffe::cert::error::CertificateError`. The `Error` message still includes the payload and its cause, and the payload is not chained as the variant's `source()`. Patterns such as `Error::CertParse(_)` compile unchanged; call `to_string()` on the payload instead of reading the `String`.
+
+- With `spiffe-rustls` 0.12, a peer rejected by its verifiers fails the handshake with `Error::Rustls(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_)))` instead of `Error::Rustls(rustls::Error::Other(_))`. See the `spiffe-rustls` changelog.
+
 - Peer identity extraction returns `PeerIdentity` with no SPIFFE ID when the peer leaf has no subject alternative name extension, as it already did for a leaf whose SANs contain no SPIFFE URI. Previously it returned `Error::CertParse`. A leaf that cannot be parsed or has several URI SANs still returns `Error::CertParse`. With the `spiffe-rustls` verifiers, such peers are rejected during the handshake, so this affects only other TLS configurations. Call `identity.require_spiffe_id()`, which returns `Error::MissingSpiffeId`, instead of matching `Error::CertParse` for a leaf without a SAN extension.
 
 ### Changed

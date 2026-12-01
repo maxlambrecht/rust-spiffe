@@ -1,6 +1,6 @@
 //! Authorization abstractions for SPIFFE ID-based access control.
 
-use crate::error::{AuthorizationError, AuthorizerConfigError, Result};
+use crate::error::{AuthorizationError, AuthorizerConfigError, InvalidSpiffeIdError, Result};
 use crate::trust_domain_entry::{parse_entry, TrustDomainEntry};
 use rustls::pki_types::CertificateDer;
 use spiffe::{SpiffeId, TrustDomain};
@@ -257,9 +257,9 @@ impl Exact {
         let mut allowed = BTreeSet::new();
 
         for id in ids {
-            let spiffe_id = id
-                .try_into()
-                .map_err(|e| AuthorizerConfigError::InvalidSpiffeId(e.to_string()))?;
+            let spiffe_id = id.try_into().map_err(|e| {
+                AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::new(e.to_string()))
+            })?;
             allowed.insert(spiffe_id);
         }
 
@@ -304,14 +304,16 @@ impl IdPrefix {
         T: TryInto<SpiffeId>,
         T::Error: fmt::Display,
     {
-        let prefix = prefix
-            .try_into()
-            .map_err(|e| AuthorizerConfigError::InvalidSpiffeId(e.to_string()))?;
+        let prefix = prefix.try_into().map_err(|e| {
+            AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::new(e.to_string()))
+        })?;
         if prefix.path().is_empty() {
-            return Err(AuthorizerConfigError::InvalidSpiffeId(
-                "ID prefix has no path; use trust_domains to accept a whole trust domain".into(),
-            )
-            .into());
+            return Err(
+                AuthorizerConfigError::InvalidSpiffeId(InvalidSpiffeIdError::new(
+                    "ID prefix has no path; use trust_domains to accept a whole trust domain",
+                ))
+                .into(),
+            );
         }
         Ok(Self { prefix })
     }
@@ -672,6 +674,27 @@ mod tests {
     }
 
     #[test]
+    fn invalid_spiffe_id_errors_carry_the_reason() {
+        let cause = SpiffeId::new("not-a-spiffe-id").unwrap_err();
+        let Err(crate::Error::AuthorizerConfig(error)) = exact(["not-a-spiffe-id"]) else {
+            panic!("expected an authorizer configuration error");
+        };
+        assert!(matches!(error, AuthorizerConfigError::InvalidSpiffeId(_)));
+        assert_eq!(error.to_string(), format!("invalid SPIFFE ID: {cause}"));
+
+        let Err(crate::Error::AuthorizerConfig(AuthorizerConfigError::InvalidSpiffeId(reason))) =
+            id_prefix("spiffe://example.org")
+        else {
+            panic!("expected a pathless prefix to be rejected");
+        };
+        assert_eq!(
+            reason.to_string(),
+            "ID prefix has no path; use trust_domains to accept a whole trust domain"
+        );
+        assert!(std::error::Error::source(&reason).is_none());
+    }
+
+    #[test]
     fn test_exact_authorizer_rejects_invalid() {
         let result = Exact::new(["invalid-spiffe-id", "also-invalid"]);
         result.unwrap_err();
@@ -752,7 +775,7 @@ mod tests {
             result,
             Err(crate::Error::AuthorizerConfig(
                 AuthorizerConfigError::InvalidTrustDomain(message)
-            )) if message.contains("contains a path")
+            )) if message.to_string() == "SPIFFE ID contains a path"
         ));
     }
 
