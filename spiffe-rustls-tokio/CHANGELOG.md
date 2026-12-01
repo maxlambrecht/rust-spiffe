@@ -4,56 +4,21 @@
 
 ### Breaking changes
 
-- `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, such as a failed peer verification or authorization. Previously the rustls error was wrapped in `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`.
+- `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, such as a failed peer verification or authorization. Previously the rustls error was wrapped in `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`. Match `Error::Rustls` for a rejected handshake.
 
-  Code that matched `Error::Io` to detect a rejected handshake must match `Error::Rustls` instead.
+- `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`, so they accept any async transport, not only `TcpStream`. Calls that pass a `tokio::net::TcpStream` compile unchanged. Code that relied on the old `TcpStream` parameter type to infer a conversion, or that names the methods as values with an explicit function type, must now state the stream type. Convert a `std::net::TcpStream` with `tokio::net::TcpStream::from_std` instead of `try_into()`. `connect_addr` still connects over TCP.
 
-  Before:
+- `TlsConnector::connect_addr` takes `(server_name, addr)` instead of `(addr, server_name)`, matching `connect(server_name, stream)` and `tokio_rustls::TlsConnector::connect`, and `addr` is now `impl tokio::net::ToSocketAddrs` instead of `SocketAddr`. It accepts `"host:port"` and `(host, port)` as `TcpStream::connect` does, trying each resolved address. Swap the two arguments; a call with the old order does not compile. Pass the address string directly, as in `connect_addr(server_name, "127.0.0.1:8443")`, instead of `"...".parse()?`.
 
-  ```rust
-  match connector.connect(server_name, stream).await {
-      Err(Error::Io(io)) if io.kind() == std::io::ErrorKind::InvalidData => {
-          // peer rejected by the handshake, rustls error inside `io`
-      }
-      _ => {}
-  }
-  ```
+- Peer identity extraction returns `PeerIdentity` with no SPIFFE ID when the peer leaf has no subject alternative name extension, as it already did for a leaf whose SANs contain no SPIFFE URI. Previously it returned `Error::CertParse`. A leaf that cannot be parsed or has several URI SANs still returns `Error::CertParse`. With the `spiffe-rustls` verifiers, such peers are rejected during the handshake, so this affects only other TLS configurations. Call `identity.require_spiffe_id()`, which returns `Error::MissingSpiffeId`, instead of matching `Error::CertParse` for a leaf without a SAN extension.
 
-  After:
+### Changed
 
-  ```rust
-  match connector.connect(server_name, stream).await {
-      Err(Error::Rustls(error)) => {
-          // peer rejected by the handshake
-      }
-      Err(Error::Io(error)) => {
-          // transport failure
-      }
-      _ => {}
-  }
-  ```
-
-- `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`, so they accept any async transport, not only `TcpStream`. Calls that pass a `tokio::net::TcpStream` compile unchanged. Code that relied on the old `TcpStream` parameter type to infer a conversion, or that names the methods as values with an explicit function type, must now state the stream type. `connect_addr` still connects over TCP.
-
-  Before:
-
-  ```rust
-  let std_stream: std::net::TcpStream = /* ... */;
-  std_stream.set_nonblocking(true)?;
-  let (tls, peer) = acceptor.accept(std_stream.try_into()?).await?;
-  ```
-
-  After:
-
-  ```rust
-  let std_stream: std::net::TcpStream = /* ... */;
-  std_stream.set_nonblocking(true)?;
-  let stream = tokio::net::TcpStream::from_std(std_stream)?;
-  let (tls, peer) = acceptor.accept(stream).await?;
-  ```
+- Depends on `spiffe` with the `x509` feature only, instead of `x509-source`, so the library no longer pulls in the Workload API client (`tonic`, `prost`, `hyper`, `tower`). `X509Source` still comes from `spiffe`. A direct dependency on `spiffe-rustls` enables it as before; otherwise enable the `x509-source` feature of `spiffe` yourself.
 
 ### Docs
 
+- The README and crate docs call `spiffe-rustls` configuration transport-agnostic instead of runtime-agnostic: it needs a Tokio runtime, but not TCP.
 - README examples keep a clone of the `X509Source` passed to `mtls_client` and shut it down; established TLS sessions are not affected.
 - The README notes that new handshakes fail after that shutdown, because `spiffe-rustls` now defaults to `TerminalSourcePolicy::FailClosed`.
 

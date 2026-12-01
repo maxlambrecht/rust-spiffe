@@ -38,14 +38,15 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
 ///
 /// The default policy is [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
 /// trust domain present in the source bundle set. For non-federated deployments,
-/// prefer [`TrustDomainPolicy::local_only`] to restrict verification to the local
-/// trust domain.
+/// prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
+/// workload's own trust domain. [`TrustDomainPolicy::only`] pins a named one.
 ///
 /// ## Authorization
 ///
 /// Server authorization is performed by invoking the provided [`Authorizer`] with
 /// a [`crate::PeerContext`] holding the server's SPIFFE ID (from the certificate's
-/// URI SAN) and its validated certificate chain. A rejection fails the handshake
+/// URI SAN), and its leaf certificate. The authorizer runs after that leaf has been
+/// validated against the bundle of the peer's trust domain. A rejection fails the handshake
 /// with [`crate::Error::UnauthorizedSpiffeId`], which carries the reason.
 ///
 /// The authorizer is required and has no default. [`crate::authorizer::any`]
@@ -60,7 +61,7 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
 /// any server whose certificate validates is allowed. Production deployments
 /// should normally pass a specific [`Authorizer`] and an appropriate
 /// [`TrustDomainPolicy`] (via [`Self::trust_domain_policy`]);
-/// [`TrustDomainPolicy::local_only`] is suitable when federation is not required.
+/// [`TrustDomainPolicy::own_trust_domain`] is suitable when federation is not required.
 ///
 /// </div>
 ///
@@ -121,7 +122,7 @@ impl ClientConfigBuilder {
     /// - ALPN protocols: empty (no ALPN)
     ///
     /// Production deployments should normally set an appropriate trust domain
-    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::local_only`]
+    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::own_trust_domain`]
     /// is suitable when federation is not required.
     ///
     /// # Examples
@@ -174,8 +175,8 @@ impl ClientConfigBuilder {
     ///
     /// Defaults to [`TrustDomainPolicy::any_in_bundle_set`], which accepts any trust
     /// domain present in the source bundle set. For non-federated deployments,
-    /// prefer [`TrustDomainPolicy::local_only`] to restrict verification to the local
-    /// trust domain.
+    /// prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
+    /// workload's own trust domain. [`TrustDomainPolicy::only`] pins a named one.
     #[must_use]
     pub fn trust_domain_policy(mut self, policy: TrustDomainPolicy) -> Self {
         self.trust_domain_policy = policy;
@@ -243,7 +244,8 @@ impl ClientConfigBuilder {
     /// let source = spiffe::X509Source::new().await?;
     /// let config = mtls_client(source, authorizer::any())
     ///     .config_customizer(|cfg| {
-    ///         // Example: adjust cipher suite preferences
+    ///         // Example: cap the size of TLS records this side sends
+    ///         cfg.max_fragment_size = Some(4096);
     ///     })
     ///     .build()?;
     /// # Ok(())
@@ -295,8 +297,23 @@ impl ClientConfigBuilder {
     /// Returns an error if:
     ///
     /// * the Rustls crypto provider is not installed
-    /// * no current X.509 SVID is available from the `X509Source`
+    /// * no current X.509 SVID is available from the `X509Source`, also for a
+    ///   one-way [`crate::tls_client`], which presents none
     /// * building the underlying Rustls certificate verifier fails
+    ///
+    /// # Runtime
+    ///
+    /// The TLS material watcher runs on the Tokio runtime that is current when
+    /// `build` is called. If that runtime shuts down, the watcher stops and, under the
+    /// default [`crate::TerminalSourcePolicy::FailClosed`], new handshakes fail. The
+    /// handshake reports a generic rustls error, not the cause: use `build_with_status`
+    /// and read `TlsStatus::current().error()`, which reports
+    /// [`crate::Error::SourceClosed`], or [`crate::Error::PendingRevision`] once the
+    /// source publishes another revision. Build the config on a runtime that outlives
+    /// it. [`crate::TerminalSourcePolicy::RetainFinal`] does not replace the watcher:
+    /// it keeps the last converted revision only until the source publishes another
+    /// revision or the SVID expires; after that, new handshakes fail and do not
+    /// recover.
     pub fn build(self) -> Result<ClientConfig> {
         self.build_with_status().map(|(config, _)| config)
     }

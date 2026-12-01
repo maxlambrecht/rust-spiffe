@@ -98,8 +98,8 @@ async fn issuer_constraints_survive_failed_conversion_trust_rotation_and_reautho
     let _old = tx.send_replace(Ok(response(A, KB, issuer!("root-b"), "", false)));
     assert_eq!(updates.changed().await.unwrap(), 1);
     configs.applied(1).await;
-    assert!(!configs.client_status.current().available);
-    assert!(matches!(configs.client_status.current().error.as_deref(),
+    assert!(!configs.client_status.current().is_available());
+    assert!(matches!(configs.client_status.current().error(),
         Some(spiffe_rustls::Error::MaterialUnavailable(cause))
         if matches!(cause.as_ref(), spiffe_rustls::Error::CertifiedKey(_))));
 
@@ -114,7 +114,7 @@ async fn issuer_constraints_survive_failed_conversion_trust_rotation_and_reautho
 
     let _old = tx.send_replace(Err(tonic::Status::permission_denied("withdrawn")));
     assert_eq!(updates.changed().await.unwrap(), 3);
-    assert!(matches!(configs.server_status.current().error.as_deref(),
+    assert!(matches!(configs.server_status.current().error(),
         Some(spiffe_rustls::Error::Source(spiffe::x509_source::X509SourceError::Withdrawn(_)))));
     let _old = tx.send_replace(Ok(replacement));
     assert_eq!(updates.changed().await.unwrap(), 4);

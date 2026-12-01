@@ -3,7 +3,7 @@
 //! Tokio-native accept/connect helpers for [spiffe-rustls](https://docs.rs/spiffe-rustls) configs.
 //!
 //! Integrates `tokio-rustls` with automatic peer SPIFFE ID extraction. Provides `TlsAcceptor` and
-//! `TlsConnector` that return `(TlsStream, PeerIdentity)` after successful handshakes. Runtime-agnostic
+//! `TlsConnector` that return `(TlsStream, PeerIdentity)` after successful handshakes. Transport-agnostic
 //! TLS configuration remains in `spiffe-rustls`.
 //!
 //! ## Example

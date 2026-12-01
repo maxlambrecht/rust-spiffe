@@ -23,7 +23,8 @@
 //!
 //! By default, builders use [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
 //! trust domain present in the source bundle set. For non-federated deployments, use
-//! [`TrustDomainPolicy::local_only`].
+//! [`TrustDomainPolicy::own_trust_domain`]; [`TrustDomainPolicy::only`] pins a named
+//! trust domain instead.
 //!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
@@ -76,16 +77,18 @@ mod client;
 mod policy;
 mod resolve;
 mod server;
+mod trust_domain_entry;
 mod verifier;
 
 // Public re-exports
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
 pub use client::ClientConfigBuilder;
-pub use error::{AuthorizationError, AuthorizerConfigError, Error, Result};
+pub use error::{AuthorizationError, AuthorizerConfigError, Error, Result, TrustDomainPolicyError};
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
 pub use spiffe::{SpiffeId, TrustDomain};
+pub use trust_domain_entry::TrustDomainEntry;
 pub use verifier::peer_spiffe_id;
 
 /// Builds one-way TLS client configurations from a live SPIFFE source.
@@ -93,6 +96,11 @@ pub use verifier::peer_spiffe_id;
 /// Uses the same server verification, authorization, and source policies as
 /// [`mtls_client`], without presenting a client certificate. The `authorizer`
 /// decides which server SPIFFE IDs are accepted and is required.
+///
+/// The source must still have a usable X.509-SVID, although none is presented:
+/// TLS material is built from the source's SVID and bundles together. Without
+/// one, [`ClientConfigBuilder::build`] fails and, after the source loses it,
+/// new handshakes fail.
 ///
 /// ```no_run
 /// use spiffe_rustls::{authorizer, tls_client};
@@ -123,6 +131,7 @@ pub fn tls_client<A: Authorizer>(source: spiffe::X509Source, authorizer: A) -> C
 ///
 /// The server presents its current X.509 SVID. It does not request a client
 /// certificate. Use [`mtls_server`] to authenticate clients by SPIFFE ID.
+/// Equivalent to [`TlsServerConfigBuilder::new`].
 pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
     TlsServerConfigBuilder::new(source)
 }
@@ -134,7 +143,7 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 ///
 /// The trust-domain policy defaults to [`TrustDomainPolicy::any_in_bundle_set`], which
 /// accepts any trust domain present in the source bundle set. Non-federated
-/// deployments should usually configure [`TrustDomainPolicy::local_only`].
+/// deployments should usually configure [`TrustDomainPolicy::own_trust_domain`].
 ///
 /// # Examples
 ///
@@ -186,7 +195,7 @@ pub fn mtls_client<A: Authorizer>(
 ///
 /// The trust-domain policy defaults to [`TrustDomainPolicy::any_in_bundle_set`], which
 /// accepts any trust domain present in the source bundle set. Non-federated
-/// deployments should usually configure [`TrustDomainPolicy::local_only`].
+/// deployments should usually configure [`TrustDomainPolicy::own_trust_domain`].
 ///
 /// # Examples
 ///

@@ -48,10 +48,7 @@ async fn main() -> anyhow::Result<()> {
     let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
 
     // Use connect_addr convenience method that combines TCP connect + TLS handshake
-    match connector
-        .connect_addr("127.0.0.1:8443".parse()?, server_name)
-        .await
-    {
+    match connector.connect_addr(server_name, "127.0.0.1:8443").await {
         Ok((mut tls, peer_identity)) => {
             // Extract and display peer SPIFFE ID
             if let Some(spiffe_id) = peer_identity.spiffe_id() {

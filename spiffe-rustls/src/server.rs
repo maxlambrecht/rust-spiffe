@@ -34,14 +34,15 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
 ///
 /// The default policy is [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
 /// trust domain present in the source bundle set. For non-federated deployments,
-/// prefer [`TrustDomainPolicy::local_only`] to restrict verification to the local
-/// trust domain.
+/// prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
+/// workload's own trust domain. [`TrustDomainPolicy::only`] pins a named one.
 ///
 /// ## Authorization
 ///
 /// Client authorization is performed by invoking the provided [`Authorizer`] with
 /// a [`crate::PeerContext`] holding the client's SPIFFE ID (from the certificate's
-/// URI SAN) and its validated certificate chain. A rejection fails the handshake
+/// URI SAN), and its leaf certificate. The authorizer runs after that leaf has been
+/// validated against the bundle of the peer's trust domain. A rejection fails the handshake
 /// with [`crate::Error::UnauthorizedSpiffeId`], which carries the reason.
 ///
 /// The authorizer is required and has no default. [`crate::authorizer::any`]
@@ -56,26 +57,21 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
 /// any client whose certificate validates is allowed. Production deployments
 /// should normally pass a specific [`Authorizer`] and an appropriate
 /// [`TrustDomainPolicy`] (via [`Self::trust_domain_policy`]);
-/// [`TrustDomainPolicy::local_only`] is suitable when federation is not required.
+/// [`TrustDomainPolicy::own_trust_domain`] is suitable when federation is not required.
 ///
 /// </div>
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use spiffe::{TrustDomain, X509Source};
+/// use spiffe::X509Source;
 /// use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let source = X509Source::new().await?;
 ///
-/// // Pass string literals directly - trust_domains() will convert them
-/// let allowed_trust_domains = ["example.org"];
-///
-/// let local_trust_domain: TrustDomain = "example.org".try_into()?;
-///
-/// let server_config = mtls_server(source, authorizer::trust_domains(allowed_trust_domains)?)
-///     .trust_domain_policy(TrustDomainPolicy::local_only(local_trust_domain))
+/// let server_config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
+///     .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
 ///     .build()?;
 /// # Ok(())
 /// # }
@@ -112,7 +108,7 @@ impl ServerConfigBuilder {
     /// - ALPN protocols: empty (no ALPN)
     ///
     /// Production deployments should normally set an appropriate trust domain
-    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::local_only`]
+    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::own_trust_domain`]
     /// is suitable when federation is not required.
     ///
     /// # Examples
@@ -154,8 +150,8 @@ impl ServerConfigBuilder {
     ///
     /// Defaults to [`TrustDomainPolicy::any_in_bundle_set`], which accepts any trust
     /// domain present in the source bundle set. For non-federated deployments,
-    /// prefer [`TrustDomainPolicy::local_only`] to restrict verification to the local
-    /// trust domain.
+    /// prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
+    /// workload's own trust domain. [`TrustDomainPolicy::only`] pins a named one.
     #[must_use]
     pub fn trust_domain_policy(mut self, policy: TrustDomainPolicy) -> Self {
         self.trust_domain_policy = policy;
@@ -223,7 +219,8 @@ impl ServerConfigBuilder {
     /// let source = spiffe::X509Source::new().await?;
     /// let config = mtls_server(source, authorizer::any())
     ///     .config_customizer(|cfg| {
-    ///         // Example: adjust cipher suite preferences
+    ///         // Example: cap the size of TLS records this side sends
+    ///         cfg.max_fragment_size = Some(4096);
     ///     })
     ///     .build()?;
     /// # Ok(())
@@ -268,6 +265,20 @@ impl ServerConfigBuilder {
     /// * the SPIFFE `X509Source` does not currently have an SVID,
     /// * rustls crypto providers are not installed,
     /// * or the material watcher cannot be initialized.
+    ///
+    /// # Runtime
+    ///
+    /// The TLS material watcher runs on the Tokio runtime that is current when
+    /// `build` is called. If that runtime shuts down, the watcher stops and, under the
+    /// default [`crate::TerminalSourcePolicy::FailClosed`], new handshakes fail. The
+    /// handshake reports a generic rustls error, not the cause: use `build_with_status`
+    /// and read `TlsStatus::current().error()`, which reports
+    /// [`crate::Error::SourceClosed`], or [`crate::Error::PendingRevision`] once the
+    /// source publishes another revision. Build the config on a runtime that outlives
+    /// it. [`crate::TerminalSourcePolicy::RetainFinal`] does not replace the watcher:
+    /// it keeps the last converted revision only until the source publishes another
+    /// revision or the SVID expires; after that, new handshakes fail and do not
+    /// recover.
     pub fn build(self) -> Result<ServerConfig> {
         self.build_with_status().map(|(config, _)| config)
     }
@@ -316,7 +327,10 @@ impl std::fmt::Debug for TlsServerConfigBuilder {
 }
 
 impl TlsServerConfigBuilder {
-    pub(crate) fn new(source: X509Source) -> Self {
+    /// Creates a one-way TLS server builder from an `X509Source`.
+    ///
+    /// Equivalent to [`crate::tls_server`].
+    pub fn new(source: X509Source) -> Self {
         Self {
             source: Arc::new(source),
             alpn_protocols: Vec::new(),
@@ -336,17 +350,6 @@ impl TlsServerConfigBuilder {
         self
     }
 
-    /// Deprecated name for [`Self::alpn_protocols`].
-    #[deprecated(since = "0.12.0", note = "renamed to `alpn_protocols`")]
-    #[must_use]
-    pub fn with_alpn_protocols<I, P>(self, protocols: I) -> Self
-    where
-        I: IntoIterator<Item = P>,
-        P: AsRef<[u8]>,
-    {
-        self.alpn_protocols(protocols)
-    }
-
     /// Applies a customizer after all builder settings have been applied.
     ///
     /// Replacing the certificate resolver takes over SPIFFE credential selection
@@ -358,16 +361,6 @@ impl TlsServerConfigBuilder {
     {
         self.config_customizer = Some(Box::new(customizer));
         self
-    }
-
-    /// Deprecated name for [`Self::config_customizer`].
-    #[deprecated(since = "0.12.0", note = "renamed to `config_customizer`")]
-    #[must_use]
-    pub fn with_config_customizer<F>(self, customizer: F) -> Self
-    where
-        F: FnOnce(&mut ServerConfig) + Send + 'static,
-    {
-        self.config_customizer(customizer)
     }
 
     /// Sets behavior after terminal source or watcher closure.
@@ -388,6 +381,20 @@ impl TlsServerConfigBuilder {
     ///
     /// Returns an error if the source or its current material cannot initialize
     /// the TLS material watcher, or if no Tokio runtime is available.
+    ///
+    /// # Runtime
+    ///
+    /// The TLS material watcher runs on the Tokio runtime that is current when
+    /// `build` is called. If that runtime shuts down, the watcher stops and, under the
+    /// default [`crate::TerminalSourcePolicy::FailClosed`], new handshakes fail. The
+    /// handshake reports a generic rustls error, not the cause: use `build_with_status`
+    /// and read `TlsStatus::current().error()`, which reports
+    /// [`crate::Error::SourceClosed`], or [`crate::Error::PendingRevision`] once the
+    /// source publishes another revision. Build the config on a runtime that outlives
+    /// it. [`crate::TerminalSourcePolicy::RetainFinal`] does not replace the watcher:
+    /// it keeps the last converted revision only until the source publishes another
+    /// revision or the SVID expires; after that, new handshakes fail and do not
+    /// recover.
     pub fn build(self) -> Result<ServerConfig> {
         self.build_with_status().map(|(config, _)| config)
     }

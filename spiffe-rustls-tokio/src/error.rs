@@ -16,7 +16,8 @@ pub enum Error {
 
     /// Peer certificate or SPIFFE identity parsing failed after the handshake.
     ///
-    /// This includes a missing SAN extension or multiple URI SAN entries.
+    /// This includes multiple URI SAN entries and certificates that cannot be parsed.
+    /// A leaf without a SAN extension yields no identity instead of this error.
     /// See [`crate::PeerIdentity`] for the extraction outcomes.
     #[error("failed parsing peer certificate: {0}")]
     CertParse(String),

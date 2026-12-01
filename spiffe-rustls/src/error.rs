@@ -9,10 +9,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The `X509Source` currently has no SVID.
-    #[error("x509 source has no current SVID")]
-    NoSvid,
-
     /// The source or its TLS material watcher is closed or cancelled.
     #[error("x509 source or TLS material watcher is closed")]
     SourceClosed,
@@ -29,6 +25,10 @@ pub enum Error {
     #[error("authorizer configuration error: {0}")]
     AuthorizerConfig(#[from] AuthorizerConfigError),
 
+    /// Failed to construct a trust domain policy due to invalid configuration.
+    #[error("trust domain policy configuration error: {0}")]
+    TrustDomainPolicy(#[from] TrustDomainPolicyError),
+
     /// Failed to create a `rustls::sign::CertifiedKey` from SVID material.
     #[error("failed building rustls certified key: {0}")]
     CertifiedKey(String),
@@ -41,10 +41,6 @@ pub enum Error {
     #[error("peer is missing SPIFFE ID URI SAN")]
     MissingSpiffeId,
 
-    /// The peer certificate has multiple SPIFFE ID URI SANs (invalid).
-    #[error("peer certificate has multiple SPIFFE ID URI SANs")]
-    MultipleSpiffeIds,
-
     /// The peer certificate is not acceptable as an X509-SVID leaf.
     ///
     /// This includes signing-capable certificates (`cA=true`, `keyCertSign`, or
@@ -54,7 +50,11 @@ pub enum Error {
 
     /// The authorizer rejected the authenticated peer.
     ///
-    /// The display includes the peer SPIFFE ID and the authorizer's reason.
+    /// The `Display` text includes the peer SPIFFE ID and the authorizer's
+    /// reason. That text is what rustls reports for a rejected handshake, so the
+    /// reason is part of it rather than a separate `source()`, which would print it
+    /// twice in error chains. To handle the reason in code, match the variant and
+    /// read its `error` field.
     #[error("peer SPIFFE ID {spiffe_id} is not authorized: {error}")]
     #[non_exhaustive]
     UnauthorizedSpiffeId {
@@ -67,10 +67,6 @@ pub enum Error {
     /// Failed to build a rustls verifier.
     #[error("rustls verifier builder error: {0}")]
     VerifierBuilder(String),
-
-    /// A rustls error occurred.
-    #[error("rustls error: {0}")]
-    Rustls(#[from] rustls::Error),
 
     /// An error from the underlying `X509Source`.
     #[error("x509 source error: {0}")]
@@ -97,21 +93,21 @@ pub enum Error {
     #[error("tokio runtime is required but not available in the current context")]
     NoTokioRuntime,
 
-    /// No root certificates were accepted into a root certificate store.
-    ///
-    /// This occurs when building a root certificate store from a trust bundle
-    /// and none of the provided certificates are valid or accepted by rustls.
-    #[error("no root certificates were accepted into root certificate store")]
-    EmptyRootStore,
-
     /// No usable root certificate stores could be built from any trust domain bundle.
     ///
-    /// This occurs when `build_material` iterates through all trust domain bundles
-    /// in the bundle set and fails to build a valid root certificate store for any of them.
-    /// This is distinct from `EmptyRootStore`, which indicates a failure for a single
-    /// trust domain bundle.
+    /// This occurs when no bundle in the source bundle set contains a root
+    /// certificate that rustls accepts. Bundles without one are skipped and logged.
     #[error("no usable root certificate stores could be built from any trust domain bundle")]
     NoUsableRootStores,
+}
+
+/// Errors that occur when constructing a [`crate::TrustDomainPolicy`].
+#[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
+pub enum TrustDomainPolicyError {
+    /// A trust domain in the configuration is invalid.
+    #[error("invalid trust domain: {0}")]
+    InvalidTrustDomain(String),
 }
 
 /// Errors that occur when constructing an authorizer with invalid configuration.
@@ -132,7 +128,7 @@ pub enum AuthorizerConfigError {
 /// The reason is a human-readable explanation. It is reported in
 /// [`Error::UnauthorizedSpiffeId`], in the rustls handshake error and in logs,
 /// so it must not contain secrets or key material.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("{reason}")]
 #[non_exhaustive]
 pub struct AuthorizationError {

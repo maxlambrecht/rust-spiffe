@@ -261,7 +261,7 @@ mod tests {
                 (SERVER, Present(SERVER_ID)),
                 (NON_SPIFFE_URI, Absent),
                 (MULTIPLE_URIS, ParseError),
-                (NO_SAN, ParseError),
+                (NO_SAN, Absent),
             ] {
                 let (accepted, connected) = handshake(
                     &TlsAcceptor::new(Arc::new(server_config(version, &leaf, Some(CA)))),
@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_addr_succeeds_with_server_only_tls() {
+    async fn connect_addr_resolves_host_and_port_and_succeeds_with_server_only_tls() {
         for version in VERSIONS {
             let listener = within(
                 "bind loopback TCP listener",
@@ -307,8 +307,11 @@ mod tests {
                     within("accept server-only TLS", acceptor.accept(server)).await
                 },
                 within(
-                    "connect TLS by address",
-                    connector.connect_addr(listener.local_addr().unwrap(), server_name())
+                    "connect TLS by host and port",
+                    connector.connect_addr(
+                        server_name(),
+                        ("127.0.0.1", listener.local_addr().unwrap().port())
+                    )
                 ),
             );
             assert_identity(
@@ -370,7 +373,7 @@ mod tests {
             TlsConnector::new(Arc::new(client_config(&rustls::version::TLS13, None, CA)));
         let result = within(
             "connect to closed port",
-            connector.connect_addr(addr, server_name()),
+            connector.connect_addr(server_name(), addr),
         )
         .await;
         let error = result.unwrap_err();

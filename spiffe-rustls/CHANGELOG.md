@@ -4,191 +4,64 @@
 
 ### Breaking changes
 
-- The default `TerminalSourcePolicy` is now `FailClosed`. After the source is shut down or fails permanently, new handshakes fail instead of reusing the final SVID and bundles, which no longer follow rotations or bundle removals. Established connections are not affected. `RetainFinal` remains available as an explicit opt-in; builders that already set a policy are unchanged.
+- To keep the 0.11 behavior, call `terminal_source_policy(TerminalSourcePolicy::RetainFinal)` before `build()`. The default `TerminalSourcePolicy` is now `FailClosed`: after the source is shut down or fails permanently, new handshakes fail instead of reusing the final SVID and bundles, which no longer follow rotations or bundle removals. Established connections are not affected. Builders that already set a policy are unchanged.
 
-  Before (0.11 default, `RetainFinal`):
+- The TLS material watcher runs on the Tokio runtime that is current at `build()`. If that runtime shuts down, the watcher stops and, under the default `FailClosed`, new handshakes fail with a generic rustls error; `TlsStatus::current().error()` reports `Error::SourceClosed` (or `Error::PendingRevision` once the source publishes another revision). Build the config on a runtime that outlives it. `RetainFinal` does not replace the watcher: it keeps the last converted revision only until the source publishes another revision or the SVID expires, after which new handshakes fail and do not recover.
 
-  ```rust
-  let config = mtls_client(source.clone(), authorizer::any()).build()?;
-  source.shutdown_configured().await?;
-  // new handshakes with `config` keep using the final SVID and bundles
-  ```
-
-  After (to keep that behavior):
-
-  ```rust
-  let config = mtls_client(source.clone(), authorizer::any())
-      .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
-      .build()?;
-  source.shutdown_configured().await?;
-  // without the setter, new handshakes with `config` now fail
-  ```
-
-- The authorizer is now a required argument. `mtls_client`, `mtls_server`, `tls_client`, `ClientConfigBuilder::new` and `ServerConfigBuilder::new` take it as a second parameter, and the `authorize` setter is removed, so there is one way to set it. Builders no longer fall back to `authorizer::any()`. Pass `authorizer::any()` to keep accepting every authenticated SPIFFE ID, or a narrower authorizer such as `authorizer::exact` or `authorizer::trust_domains`. Omitting the argument does not compile.
-
-  Before:
-
-  ```rust
-  let client = mtls_client(source.clone()).build()?; // implicitly any()
-  let server = mtls_server(source.clone())
-      .authorize(authorizer::trust_domains(["example.org"])?)
-      .build()?;
-  ```
-
-  After:
-
-  ```rust
-  let client = mtls_client(source.clone(), authorizer::any()).build()?;
-  let server = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?).build()?;
-  ```
+- The authorizer is now a required argument. `mtls_client`, `mtls_server`, `ClientConfigBuilder::new` and `ServerConfigBuilder::new` take it as a second parameter, and the `authorize` setter is removed. Builders no longer fall back to `authorizer::any()`. Pass `authorizer::any()` to keep accepting every authenticated SPIFFE ID, or a narrower authorizer such as `authorizer::exact` or `authorizer::trust_domains`. `mtls_client(source)` and `.authorize(...)` no longer compile.
 
 - `TrustDomainAllowList::new` and `authorizer::trust_domains` reject SPIFFE ID strings with a path, including a trailing slash, with `Error::AuthorizerConfig`. Bare trust-domain names, pathless SPIFFE IDs, and `TrustDomain` values are still accepted. To intentionally extract a domain from a workload SPIFFE ID, pass the result of `TrustDomain::new`.
-- Both entry points now use `authorizer::TryIntoAllowListTrustDomain` in place of `TryInto<TrustDomain>`. Callers with custom converters can convert their entries to `TrustDomain` before passing them to the allow-list.
+- Both entry points now take entries implementing the sealed `TrustDomainEntry` trait in place of `TryInto<TrustDomain>`. It is implemented for `&str`, `&&str`, `String`, `&String`, `TrustDomain` and `&TrustDomain`, so borrowed collections such as `&Vec<String>` work. Callers with custom converters can convert their entries to `TrustDomain` before passing them to the allow-list.
 
-- Removed the crate-root re-exports of the `TrustDomainPolicy` variants (`AllowList`, `AnyInBundleSet`, `LocalOnly`) and of the authorizer constructors (`any`, `exact`, `trust_domains`). Use the `TrustDomainPolicy` constructors (see the `TrustDomainPolicy` entry below) and `authorizer::...`. The type re-exports (`Authorizer`, `TrustDomainPolicy`, `SpiffeId`, `TrustDomain`) are unchanged.
+- Removed the crate-root re-exports of the `TrustDomainPolicy` variants (`AllowList`, `AnyInBundleSet`, `LocalOnly`) and of the authorizer constructors (`any`, `exact`, `trust_domains`). Call `authorizer::exact` (likewise `authorizer::any` and `authorizer::trust_domains`) and `TrustDomainPolicy::only` (likewise `any_in_bundle_set`, `own_trust_domain` and `allow_list`) instead of `exact` and `LocalOnly` at the crate root. The type re-exports (`Authorizer`, `TrustDomainPolicy`, `SpiffeId`, `TrustDomain`) are unchanged.
 
-  Before:
+- Custom `Authorizer` implementations must change `fn authorize(&self, peer: &SpiffeId) -> bool` to `fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError>`, returning `Ok(())` or `Err(AuthorizationError::new(...))` instead of `true` or `false`. Closures of type `Fn(&SpiffeId) -> bool` compile unchanged; `false` maps to a generic reason. `PeerContext` exposes the peer SPIFFE ID, the leaf certificate validated against the peer's trust-domain bundle (`leaf()`), and the `PeerRole` (the peer is the TLS server or the TLS client). The other certificates the peer presents are not exposed, because the peer controls them. `AuthorizationError` carries a human-readable reason.
 
-  ```rust
-  use spiffe_rustls::{exact, LocalOnly};
+- `Error::UnauthorizedSpiffeId` is now a non-exhaustive struct variant with the peer `spiffe_id` and the authorizer's `error`, so the rejection reason reaches the rustls handshake error and logs. Its message now includes the SPIFFE ID and the reason. Match `Error::UnauthorizedSpiffeId { spiffe_id, error, .. }` and read `error.reason()` instead of `Error::UnauthorizedSpiffeId(id)`.
 
-  let auth = exact(["spiffe://example.org/myservice"])?;
-  let policy = LocalOnly("example.org".try_into()?);
-  ```
+- Replace the `TrustDomainPolicy` variants with constructors:
+  - `AnyInBundleSet` becomes `any_in_bundle_set()` (still the default).
+  - `LocalOnly(domain)` becomes `only(domain)`, which pins a named trust domain, or `own_trust_domain()`, which follows the workload's own SVID (suited to non-federated deployments).
+  - `AllowList(set)` becomes `allow_list(domains)?`.
 
-  After:
+  `TrustDomainPolicy` is now a struct with a private representation instead of an enum, so new policies can be added without breaking callers. `own_trust_domain()` is new. `allow_list` returns `Result<_, TrustDomainPolicyError>`, and `Error::TrustDomainPolicy` wraps that error, so `allow_list(...)?` works in functions returning `spiffe_rustls::Result`. Code that matched on the variants cannot inspect a policy any more; keep the inputs you built it from instead. `Debug` output still names the policy and its trust domains.
 
-  ```rust
-  use spiffe_rustls::{authorizer, TrustDomainPolicy};
+- `TlsStatusSnapshot` fields are now private. Read `source_revision` with `source_revision()`, `applied_revision` with `applied_revision()`, `refreshing` with `is_refreshing()`, `available` with `is_available()`, and `error` with `error()`. `error()` returns `Option<&Error>` instead of `Option<Arc<Error>>`. A snapshot can no longer be built with a struct literal or destructured; obtain one from `TlsStatus::current()`. `last_rejection()` and `consecutive_rejections()` are new.
 
-  let auth = authorizer::exact(["spiffe://example.org/myservice"])?;
-  let policy = TrustDomainPolicy::local_only("example.org".try_into()?);
-  ```
+- `TlsStatus::changed()` now returns `spiffe_rustls::Result<()>` and reports a closed watcher as `Error::SourceClosed`, instead of `tokio::sync::watch::error::RecvError`.
 
-- `Authorizer::authorize` now takes a `&PeerContext<'_>` and returns `Result<(), AuthorizationError>`. `PeerContext` exposes the peer SPIFFE ID, the certificate chain as presented (leaf first, already validated against the bundle of the peer's trust domain) and the `PeerRole` (the peer is the TLS server or the TLS client). `AuthorizationError` carries a human-readable reason. Closures of type `Fn(&SpiffeId) -> bool` still implement `Authorizer` and compile unchanged; `false` maps to a generic reason. Only custom `Authorizer` implementations and code that calls `authorize` directly need to change.
+- `TerminalSourcePolicy` is now `#[non_exhaustive]`. Add a wildcard arm to matches on `RetainFinal` and `FailClosed`.
 
-  Before:
+- Removed `authorizer::TrustDomains`, the alias deprecated since 0.4.1. Use the type `authorizer::TrustDomainAllowList`; `authorizer::trust_domains` is unchanged.
 
-  ```rust
-  impl Authorizer for ApiOnly {
-      fn authorize(&self, peer: &SpiffeId) -> bool {
-          peer.path().starts_with("/api/")
-      }
-  }
-  ```
+- Removed `Error` variants that the crate no longer returns: `NoSvid` (source failures are reported as `Error::Source` since 0.11), `Rustls` (never constructed by the crate; `impl From<rustls::Error> for Error` is removed with it, so `?` on a `rustls::Error` no longer converts to `spiffe_rustls::Error`: return your own error type from such functions), `EmptyRootStore` (only used internally; a bundle with no usable root is skipped and logged, and `NoUsableRootStores` still reports when none is left) and `MultipleSpiffeIds` (a leaf with several URI SANs is reported as `CertParse`, as before). Remove match arms for them.
 
-  After:
-
-  ```rust
-  impl Authorizer for ApiOnly {
-      fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
-          if peer.spiffe_id().path().starts_with("/api/") {
-              Ok(())
-          } else {
-              Err(AuthorizationError::new("not an API workload"))
-          }
-      }
-  }
-  ```
-
-- `Error::UnauthorizedSpiffeId` is now a non-exhaustive struct variant with the peer `spiffe_id` and the authorizer's `error`, so the rejection reason reaches the rustls handshake error and logs. Its message now includes the SPIFFE ID and the reason.
-
-  Before:
-
-  ```rust
-  if let Some(Error::UnauthorizedSpiffeId(id)) = error.downcast_ref::<Error>() { /* ... */ }
-  ```
-
-  After:
-
-  ```rust
-  if let Some(Error::UnauthorizedSpiffeId { spiffe_id, error, .. }) = error.downcast_ref::<Error>() {
-      let reason = error.reason();
-  }
-  ```
-
-- `TrustDomainPolicy` is now a struct with a private representation instead of an enum, so new policies can be added without breaking callers. Build it with `TrustDomainPolicy::any_in_bundle_set()` (still the default), `local_only(trust_domain)`, `own_trust_domain()` or `allow_list(domains)`, which validates its entries and returns a `Result`. `allows` keeps its semantics. Code that matched on the variants cannot inspect a policy any more; keep the inputs you built it from instead. `Debug` output still names the policy and its trust domains.
-
-  Before:
-
-  ```rust
-  use std::collections::BTreeSet;
-
-  let default = TrustDomainPolicy::AnyInBundleSet;
-  let local = TrustDomainPolicy::LocalOnly("example.org".try_into()?);
-  let mut allowed = BTreeSet::new();
-  allowed.insert("broker.example".try_into()?);
-  let federated = TrustDomainPolicy::AllowList(allowed);
-  ```
-
-  After:
-
-  ```rust
-  let default = TrustDomainPolicy::any_in_bundle_set();
-  let local = TrustDomainPolicy::local_only("example.org".try_into()?);
-  let federated = TrustDomainPolicy::allow_list(["broker.example"])?;
-  ```
-
-- `TlsStatusSnapshot` and `TerminalSourcePolicy` are now `#[non_exhaustive]`, so fields and policies can be added compatibly. Read snapshot fields by name instead of building or exhaustively destructuring a snapshot, and add a wildcard arm when matching on `TerminalSourcePolicy`.
-
-  Before:
-
-  ```rust
-  let TlsStatusSnapshot { source_revision, applied_revision, refreshing, available, error } =
-      status.current();
-  match policy {
-      TerminalSourcePolicy::RetainFinal => { /* ... */ }
-      TerminalSourcePolicy::FailClosed => { /* ... */ }
-  }
-  ```
-
-  After:
-
-  ```rust
-  let TlsStatusSnapshot { available, error, .. } = status.current();
-  match policy {
-      TerminalSourcePolicy::RetainFinal => { /* ... */ }
-      TerminalSourcePolicy::FailClosed => { /* ... */ }
-      _ => { /* ... */ }
-  }
-  ```
+- `TrustDomainPolicy::allows` is no longer public. It could not see the source, so it answered `false` for `own_trust_domain()` even for the workload's own trust domain. The verifiers apply the policy. To check a trust domain yourself, compare it with the `TrustDomain` you passed to `only` or recorded for `allow_list`, instead of calling `policy.allows(&peer_trust_domain)`.
 
 ### Deprecated
 
-- `with_alpn_protocols` and `with_config_customizer` on `ClientConfigBuilder`, `ServerConfigBuilder` and `TlsServerConfigBuilder` are renamed to `alpn_protocols` and `config_customizer`. The old names remain for this release as `#[deprecated]` methods that forward to the new ones and will be removed in the next breaking release.
-
-  Before:
-
-  ```rust
-  mtls_client(source, authorizer::any())
-      .with_alpn_protocols([b"h2"])
-      .with_config_customizer(|cfg| { /* ... */ })
-  ```
-
-  After:
-
-  ```rust
-  mtls_client(source, authorizer::any())
-      .alpn_protocols([b"h2"])
-      .config_customizer(|cfg| { /* ... */ })
-  ```
+- `with_alpn_protocols` and `with_config_customizer` on `ClientConfigBuilder` and `ServerConfigBuilder` are renamed to `alpn_protocols` and `config_customizer`. The new `TlsServerConfigBuilder` has only the new names. The old names remain for this release as `#[deprecated]` methods that forward to the new ones and will be removed in the next breaking release.
 
 ### Added
 
 - Added `authorizer::id_prefix` and `authorizer::IdPrefix`, which accept a SPIFFE ID and every SPIFFE ID under its path in the same trust domain, matching whole path segments: the prefix `spiffe://example.org/api` accepts `/api` and `/api/v1`, not `/apiary` or another trust domain. A prefix without a path is rejected with `Error::AuthorizerConfig`; use `authorizer::trust_domains` to accept a whole trust domain.
-- `TlsStatusSnapshot` reports the source's rejection diagnostics in `last_rejection` and `consecutive_rejections`, mirroring `X509SourceState::last_rejection` and `consecutive_rejections`. They are reported, not enforced: TLS material acquisition is unchanged, and the next accepted response clears them.
-- Added `PeerContext`, `PeerRole` and `AuthorizationError`, re-exported at the crate root. The built-in authorizers report why they reject a peer.
-- Added `tls_client` and `tls_server` for one-way TLS with a live SPIFFE X.509 source.
+- `TlsStatusSnapshot` reports the source's rejection diagnostics through `last_rejection()` and `consecutive_rejections()`, mirroring `X509SourceState::last_rejection` and `consecutive_rejections`. They are reported, not enforced: TLS material acquisition is unchanged, and the next accepted response clears them.
+- Added `PeerContext`, `PeerRole` and `AuthorizationError`, re-exported at the crate root. The built-in authorizers report why they reject a peer. `PeerContext::new(spiffe_id, leaf, role)` builds a context to test an authorizer; it verifies nothing. `AuthorizationError` and `TrustDomainPolicyError` implement `Debug` and `Clone` but not `PartialEq`, so match with `matches!` or compare `reason()`.
+- Added `authorizer::from_fn` and `authorizer::FromFn`, an authorizer from a closure that takes a `&PeerContext` and returns `Result<(), AuthorizationError>`.
+- Added `tls_client` and `tls_server` for one-way TLS with a live SPIFFE X.509 source, and `TlsServerConfigBuilder::new`, equivalent to `tls_server`. `tls_client` presents no certificate but still needs a source with a usable X.509-SVID, because TLS material is built from the SVID and bundles together.
 - Added `peer_spiffe_id`, which reads the SPIFFE ID of the leaf certificate in a peer chain. It verifies nothing; use it only on connections accepted by a `spiffe-rustls` verifier.
-- Added `TrustDomainPolicy::allow_list`, which builds an allow-list policy from the inputs accepted by `authorizer::trust_domains`.
-- Added `TrustDomainPolicy::own_trust_domain`, which trusts only the trust domain of the workload's own SVID as read from the source. It fails closed when the source has no usable SVID. `TrustDomainPolicy::allows` returns `false` for it because it cannot see the source. The default is unchanged.
+- Added `TrustDomainPolicy::allow_list`, which builds an allow-list policy from the inputs accepted by `authorizer::trust_domains` and reports invalid entries as `TrustDomainPolicyError`.
+- Added `TrustDomainPolicy::own_trust_domain`, which trusts only the trust domain of the workload's own SVID as read from the source. It fails closed when the source has no usable SVID. The default is unchanged.
 
 ### Fixed
 
+- `Error::CertifiedKey` and `Error::VerifierBuilder` carry the rustls error's `Display` text instead of its `Debug` form.
+- `Error::UnauthorizedSpiffeId` documents that its `Display` text, which rustls reports for a rejected handshake, includes the authorizer's reason, and that code reads the reason from the variant's `error` field.
 - Both peer verifiers reject trailing data inside a leaf Key Usage extension before authorization.
 
 ### Docs
 
+- The `config_customizer` examples set `max_fragment_size` instead of referring to cipher suites, which a built rustls 0.23 configuration does not expose.
 - `mtls_client` and `mtls_server` examples keep a clone of the `X509Source` and shut it down. Clones share one supervisor, so the retained clone is the shutdown handle; established TLS sessions are not affected.
 
 ## [0.11.0] - 2026-10-28

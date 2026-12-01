@@ -19,13 +19,15 @@ rustdoc-args = ["--cfg", "docsrs"]
 workspace = true
 
 [dependencies]
-spiffe = { version = "0.19", path = "../spiffe", features = ["x509-source"] }
+spiffe = { version = "0.19", path = "../spiffe", features = ["x509"] }
 tokio = { version = "1", default-features = false, features = ["net", "rt"] }
 tokio-rustls = { version = "0.26", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 thiserror = "2"
 
 [dev-dependencies]
+# Doc examples and tests build configurations from a live X509Source.
+spiffe = { version = "0.19", path = "../spiffe", features = ["x509-source"] }
 # Exercise both TLS versions supported by rustls.
 rustls = { version = "0.23", default-features = false, features = ["tls12"] }
 anyhow = "1"
