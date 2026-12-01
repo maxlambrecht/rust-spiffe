@@ -10,13 +10,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Errors returned by `spiffe-rustls`.
 ///
 /// During a handshake, the verifiers wrap this error in a `rustls::OtherError`.
-/// Rejections caused by the peer's certificate ([`Error::MissingSpiffeId`],
-/// [`Error::CertParse`], [`Error::InvalidLeaf`], [`Error::TrustDomainNotAllowed`],
-/// [`Error::NoBundle`] and [`Error::UnauthorizedSpiffeId`]) are reported as
+/// A defective peer certificate ([`Error::MissingSpiffeId`], [`Error::CertParse`],
+/// [`Error::InvalidLeaf`]) and an unacceptable peer identity
+/// ([`Error::TrustDomainNotAllowed`], [`Error::NoBundle`],
+/// [`Error::UnauthorizedSpiffeId`]) are reported as
 /// `rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_))`, and
-/// rustls sends the peer a `certificate_unknown` alert. Any other error means this
-/// side cannot verify; it is reported as `rustls::Error::Other(_)`, and rustls
-/// sends `handshake_failure`.
+/// rustls sends the peer a `certificate_unknown` alert: `CertificateError::Other`
+/// is the only certificate error that can carry this error for downcasting. Any
+/// other error means this side cannot verify; it is reported as
+/// `rustls::Error::Other(_)`, and rustls sends `handshake_failure`.
 #[expect(clippy::error_impl_error, reason = "unfortunate public API")]
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -143,7 +145,10 @@ pub enum TrustDomainPolicyError {
 #[non_exhaustive]
 pub enum AuthorizerConfigError {
     /// A SPIFFE ID in the configuration is invalid.
-    #[error("invalid SPIFFE ID: {0}")]
+    ///
+    /// The `Display` text includes the payload and its cause; the payload is not
+    /// chained as `source()`.
+    #[error("invalid SPIFFE ID: {}", WithCause(.0))]
     InvalidSpiffeId(InvalidSpiffeIdError),
 
     /// A trust domain in the configuration is invalid.
@@ -282,8 +287,9 @@ impl StdError for CertParseError {
 
 /// Why a peer certificate is not acceptable as an X509-SVID leaf.
 ///
-/// Carried by [`Error::InvalidLeaf`]. The `Display` text names the violated
-/// constraint. When the certificate or one of its extensions cannot be parsed,
+/// Carried by [`Error::InvalidLeaf`]. Use [`Self::kind`] to tell the violated
+/// constraint apart in code; the `Display` text describes it for logs and may
+/// change. When the certificate or one of its extensions cannot be parsed,
 /// [`source()`](StdError::source) returns the parser error.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -291,16 +297,43 @@ pub struct InvalidLeafError {
     repr: InvalidLeafRepr,
 }
 
+/// The X509-SVID leaf constraint a peer certificate violates.
+///
+/// Returned by [`InvalidLeafError::kind`]. The checks run in an unspecified
+/// order and the first failure is reported, so a certificate may violate more
+/// than the reported constraint.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InvalidLeafErrorKind {
+    /// The certificate, or one of the extensions checked here, cannot be
+    /// parsed, or such an extension appears more than once.
+    BadEncoding,
+    /// The certificate has no basic constraints extension.
+    MissingBasicConstraints,
+    /// The basic constraints extension sets `cA=true`.
+    CaUsedAsEndEntity,
+    /// The certificate has no key usage extension.
+    MissingKeyUsage,
+    /// The key usage extension sets `keyCertSign`.
+    KeyCertSign,
+    /// The key usage extension sets `cRLSign`.
+    CrlSign,
+    /// The key usage extension does not set `digitalSignature`.
+    MissingDigitalSignature,
+    /// The SPIFFE ID has no path component.
+    PathlessSpiffeId,
+}
+
 #[derive(Debug, Clone)]
 enum InvalidLeafRepr {
-    Violation(&'static str),
+    Violation(InvalidLeafErrorKind),
     Parse(x509_parser::error::X509Error),
 }
 
 impl InvalidLeafError {
-    pub(crate) const fn violation(reason: &'static str) -> Self {
+    pub(crate) const fn violation(kind: InvalidLeafErrorKind) -> Self {
         Self {
-            repr: InvalidLeafRepr::Violation(reason),
+            repr: InvalidLeafRepr::Violation(kind),
         }
     }
 
@@ -309,14 +342,36 @@ impl InvalidLeafError {
             repr: InvalidLeafRepr::Parse(error),
         }
     }
+
+    /// Returns the violated constraint.
+    pub const fn kind(&self) -> InvalidLeafErrorKind {
+        match self.repr {
+            InvalidLeafRepr::Violation(kind) => kind,
+            InvalidLeafRepr::Parse(_) => InvalidLeafErrorKind::BadEncoding,
+        }
+    }
 }
 
 impl fmt::Display for InvalidLeafError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.repr {
-            InvalidLeafRepr::Violation(reason) => reason,
-            InvalidLeafRepr::Parse(_) => {
+        f.write_str(match self.kind() {
+            InvalidLeafErrorKind::BadEncoding => {
                 "the certificate or one of its extensions cannot be parsed"
+            }
+            InvalidLeafErrorKind::MissingBasicConstraints => {
+                "basic constraints extension is missing"
+            }
+            InvalidLeafErrorKind::CaUsedAsEndEntity => {
+                "basic constraints CA is set to true (signing certificate)"
+            }
+            InvalidLeafErrorKind::MissingKeyUsage => "key usage extension is missing",
+            InvalidLeafErrorKind::KeyCertSign => "keyCertSign key usage is set",
+            InvalidLeafErrorKind::CrlSign => "cRLSign key usage is set",
+            InvalidLeafErrorKind::MissingDigitalSignature => {
+                "digitalSignature key usage is not set"
+            }
+            InvalidLeafErrorKind::PathlessSpiffeId => {
+                "leaf SPIFFE ID must have a non-root path component"
             }
         })
     }
@@ -432,20 +487,89 @@ impl StdError for TrustDomainEntryError {
 
 /// Why a SPIFFE ID in an authorizer configuration is invalid.
 ///
-/// Carried by [`AuthorizerConfigError::InvalidSpiffeId`]. The `Display` text is
-/// the conversion error's message, or why a valid SPIFFE ID is not accepted
-/// there, such as an ID prefix without a path. It has no `source()`.
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("{reason}")]
+/// Carried by [`AuthorizerConfigError::InvalidSpiffeId`]. When the input could
+/// not be converted to a [`SpiffeId`], [`source()`](StdError::source) returns the
+/// conversion error, such as a [`spiffe::SpiffeIdError`]. When a valid SPIFFE ID
+/// is not accepted there, such as an ID prefix without a path, the `Display`
+/// text says why and there is no source.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct InvalidSpiffeIdError {
-    reason: Cow<'static, str>,
+    repr: InvalidSpiffeIdRepr,
+}
+
+#[derive(Debug, Clone)]
+enum InvalidSpiffeIdRepr {
+    Conversion(Arc<dyn StdError + Send + Sync>),
+    Rejected(&'static str),
 }
 
 impl InvalidSpiffeIdError {
-    pub(crate) fn new(reason: impl Into<Cow<'static, str>>) -> Self {
+    pub(crate) fn conversion(error: impl StdError + Send + Sync + 'static) -> Self {
         Self {
-            reason: reason.into(),
+            repr: InvalidSpiffeIdRepr::Conversion(Arc::new(error)),
         }
+    }
+
+    pub(crate) const fn rejected(reason: &'static str) -> Self {
+        Self {
+            repr: InvalidSpiffeIdRepr::Rejected(reason),
+        }
+    }
+}
+
+impl fmt::Display for InvalidSpiffeIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.repr {
+            InvalidSpiffeIdRepr::Conversion(_) => "conversion failed",
+            InvalidSpiffeIdRepr::Rejected(reason) => reason,
+        })
+    }
+}
+
+// The conversion error is held behind an `Arc` and only read through
+// `Display` and `source()`, so a panic cannot leave it observably broken. This
+// keeps `InvalidSpiffeIdError` and `AuthorizerConfigError` unwind safe, as they
+// were in 0.11, the same way `anyhow::Error` does.
+impl std::panic::UnwindSafe for InvalidSpiffeIdError {}
+impl std::panic::RefUnwindSafe for InvalidSpiffeIdError {}
+
+impl StdError for InvalidSpiffeIdError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match &self.repr {
+            InvalidSpiffeIdRepr::Conversion(error) => Some(error.as_ref()),
+            InvalidSpiffeIdRepr::Rejected(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    fn assert_payload<T: StdError + Clone + Send + Sync + 'static>() {}
+    fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+
+    #[test]
+    fn error_payloads_keep_their_auto_traits() {
+        assert_payload::<AuthorizationError>();
+        assert_payload::<TrustDomainPolicyError>();
+        assert_payload::<CertifiedKeyError>();
+        assert_payload::<CertParseError>();
+        assert_payload::<InvalidLeafError>();
+        assert_payload::<InvalidSpiffeIdError>();
+        assert_payload::<TrustDomainEntryError>();
+        assert_payload::<VerifierBuilderError>();
+
+        // Unwind safe in 0.11; keep it. `CertifiedKeyError` and
+        // `VerifierBuilderError` hold a `rustls::Error`, which is not.
+        assert_unwind_safe::<AuthorizerConfigError>();
+        assert_unwind_safe::<TrustDomainPolicyError>();
+        assert_unwind_safe::<AuthorizationError>();
+        assert_unwind_safe::<CertParseError>();
+        assert_unwind_safe::<InvalidLeafError>();
+        assert_unwind_safe::<InvalidSpiffeIdError>();
+        assert_unwind_safe::<TrustDomainEntryError>();
     }
 }

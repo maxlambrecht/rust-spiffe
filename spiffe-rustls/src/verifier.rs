@@ -275,12 +275,14 @@ fn leaf_constraint_check(
     leaf: &CertificateDer<'_>,
     spiffe_id: &SpiffeId,
 ) -> std::result::Result<(), InvalidLeafError> {
+    use crate::error::InvalidLeafErrorKind as Kind;
     use x509_parser::error::X509Error;
 
     let violation = InvalidLeafError::violation;
     let (_, cert) = x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|e| {
         InvalidLeafError::parse(match e {
             x509_parser::nom::Err::Error(e) | x509_parser::nom::Err::Failure(e) => e,
+            // Stand-in source: x509-parser reports truncated input as `Incomplete`, not an X509Error.
             x509_parser::nom::Err::Incomplete(_) => X509Error::InvalidCertificate,
         })
     })?;
@@ -292,38 +294,35 @@ fn leaf_constraint_check(
         .map_err(InvalidLeafError::parse)?
         .is_none()
     {
-        return Err(violation("basic constraints extension is missing"));
+        return Err(violation(Kind::MissingBasicConstraints));
     }
 
     if let Some(bc) = cert.basic_constraints().map_err(InvalidLeafError::parse)? {
         if bc.value.ca {
-            return Err(violation(
-                "basic constraints CA is set to true (signing certificate)",
-            ));
+            return Err(violation(Kind::CaUsedAsEndEntity));
         }
     }
 
     let extension = cert
         .get_extension_unique(&oid_registry::OID_X509_EXT_KEY_USAGE)
         .map_err(InvalidLeafError::parse)?
-        .ok_or_else(|| violation("key usage extension is missing"))?;
+        .ok_or_else(|| violation(Kind::MissingKeyUsage))?;
     let Ok(([], ku)) = KeyUsage::from_der(extension.value) else {
+        // Stand-in source: the KeyUsage decoder's own error is not an X509Error.
         return Err(InvalidLeafError::parse(X509Error::InvalidExtensions));
     };
     if ku.key_cert_sign() {
-        return Err(violation("keyCertSign key usage is set"));
+        return Err(violation(Kind::KeyCertSign));
     }
     if ku.crl_sign() {
-        return Err(violation("cRLSign key usage is set"));
+        return Err(violation(Kind::CrlSign));
     }
     if !ku.digital_signature() {
-        return Err(violation("digitalSignature key usage is not set"));
+        return Err(violation(Kind::MissingDigitalSignature));
     }
 
     if spiffe_id.path().is_empty() {
-        return Err(violation(
-            "leaf SPIFFE ID must have a non-root path component",
-        ));
+        return Err(violation(Kind::PathlessSpiffeId));
     }
 
     Ok(())
@@ -435,11 +434,12 @@ fn authorize_peer(
 
 /// Converts a verifier failure into the `rustls::Error` returned to rustls.
 ///
-/// This mapping is part of the public contract. Rejections caused by the peer's
-/// certificate become `InvalidCertificate(CertificateError::Other(..))`, so rustls
-/// sends the peer a `certificate_unknown` alert. Failures on this side, such as
-/// unavailable TLS material, become `rustls::Error::Other(..)`, so rustls sends
-/// `handshake_failure`. Both wrap the crate [`Error`] in a `rustls::OtherError`
+/// This mapping is part of the public contract. A defective peer certificate or
+/// an unacceptable peer identity becomes `InvalidCertificate(CertificateError::Other(..))`,
+/// so rustls sends the peer a `certificate_unknown` alert; that is the only
+/// certificate error that can carry the crate [`Error`]. Failures on this side,
+/// such as unavailable TLS material, become `rustls::Error::Other(..)`, so rustls
+/// sends `handshake_failure`. Both wrap the crate [`Error`] in a `rustls::OtherError`
 /// for callers to downcast.
 fn rustls_error(error: Error) -> rustls::Error {
     // Exhaustive on purpose: a new variant must choose a side.
@@ -1670,6 +1670,31 @@ mod tests {
              multiple URI SAN entries"
         );
         assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn invalid_leaf_kind_names_the_violated_constraint() {
+        use crate::InvalidLeafErrorKind as Kind;
+
+        let kind = |cert: CertificateDer<'static>| {
+            let id = extract_spiffe_id(&cert)
+                .unwrap_or_else(|_| SpiffeId::new("spiffe://example.org/service").unwrap());
+            leaf_constraint_check(&cert, &id).unwrap_err().kind()
+        };
+        assert_eq!(kind(cert_with_pathless_spiffe_id()), Kind::PathlessSpiffeId);
+        assert_eq!(
+            kind(CertificateDer::from(fixture_ca_der().to_vec())),
+            Kind::CaUsedAsEndEntity
+        );
+        assert_eq!(kind(cert_with_spiffe_no_key_usage()), Kind::MissingKeyUsage);
+        assert_eq!(
+            kind(cert_with_spiffe_no_digital_signature()),
+            Kind::MissingDigitalSignature
+        );
+        assert_eq!(
+            kind(CertificateDer::from(vec![0x30, 0x03, 0x01, 0x01, 0x00])),
+            Kind::BadEncoding
+        );
     }
 
     #[test]
