@@ -395,9 +395,9 @@ impl ClientConfigBuilder {
             .dangerous()
             .with_custom_certificate_verifier(verifier);
         let mut cfg = if self.client_auth {
-            builder.with_client_cert_resolver(Arc::new(resolve_client::SpiffeClientCertResolver {
-                watcher,
-            }))
+            builder.with_client_cert_resolver(Arc::new(
+                resolve_client::SpiffeClientCertResolver::new(watcher),
+            ))
         } else {
             builder.with_no_client_auth()
         };
@@ -425,9 +425,35 @@ pub(crate) mod resolve_client {
     use rustls::sign::CertifiedKey;
     use std::sync::Arc;
 
-    #[derive(Clone, Debug)]
-    pub(crate) struct SpiffeClientCertResolver {
-        pub watcher: MaterialWatcher,
+    /// A rustls [`ResolvesClientCert`] that presents the source's current X.509-SVID.
+    ///
+    /// This is the resolver [`crate::mtls_client`] installs. Build one with
+    /// [`crate::client_cert_resolver`] to install it in a [`rustls::ClientConfig`]
+    /// you build yourself.
+    ///
+    /// Each handshake gets the SVID of the newest source revision the resolver has
+    /// converted, so rotation needs no reconfiguration. While no usable material is
+    /// available (a revision still converting, a withdrawn or unconvertible SVID, or
+    /// a closed source under [`crate::TerminalSourcePolicy::FailClosed`]), it
+    /// presents no certificate, and a server that requires client authentication
+    /// rejects the handshake.
+    ///
+    /// Clones share their source material.
+    #[derive(Clone)]
+    pub struct SpiffeClientCertResolver {
+        watcher: MaterialWatcher,
+    }
+
+    impl SpiffeClientCertResolver {
+        pub(crate) const fn new(watcher: MaterialWatcher) -> Self {
+            Self { watcher }
+        }
+    }
+
+    impl std::fmt::Debug for SpiffeClientCertResolver {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("SpiffeClientCertResolver").finish()
+        }
     }
 
     impl ResolvesClientCert for SpiffeClientCertResolver {

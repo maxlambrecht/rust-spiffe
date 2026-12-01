@@ -27,10 +27,12 @@
 //! trust domain instead.
 //!
 //! Applications that build their own rustls configuration can install only the SPIFFE
-//! verifier: [`server_cert_verifier`] and [`client_cert_verifier`] build the verifiers the
-//! configuration builders install, with the same checks and source lifecycle. Pass that
-//! configuration through [`disable_client_resumption`] or [`disable_server_resumption`],
-//! because rustls does not call the verifier on a resumed handshake.
+//! pieces: [`server_cert_verifier`] and [`client_cert_verifier`] build the verifiers, and
+//! [`server_cert_resolver`] and [`client_cert_resolver`] the SVID resolvers, that the
+//! configuration builders install, with the same checks, rotation and source lifecycle.
+//! Pass that configuration through [`disable_client_resumption`] or
+//! [`disable_server_resumption`], because rustls does not call the verifier on a resumed
+//! handshake.
 //!
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
@@ -91,6 +93,7 @@ compile_error!("Enable at most one crypto provider feature: `ring` or `aws-lc-rs
 
 pub mod authorizer;
 
+mod cert_resolver;
 mod cert_verifier;
 mod crypto;
 mod error;
@@ -109,8 +112,9 @@ mod verifier;
 
 // Public re-exports
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
+pub use cert_resolver::{ClientCertResolverBuilder, ServerCertResolverBuilder};
 pub use cert_verifier::{ClientCertVerifierBuilder, ServerCertVerifierBuilder};
-pub use client::ClientConfigBuilder;
+pub use client::{resolve_client::SpiffeClientCertResolver, ClientConfigBuilder};
 pub use error::{
     AuthorizationError, AuthorizerConfigError, CertParseError, CertifiedKeyError,
     CryptoProviderError, Error, InvalidLeafError, InvalidLeafErrorKind, InvalidSpiffeIdError,
@@ -119,7 +123,9 @@ pub use error::{
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};
 pub use resumption::{disable_client_resumption, disable_server_resumption};
-pub use server::{ServerConfigBuilder, TlsServerConfigBuilder};
+pub use server::{
+    resolve_server::SpiffeServerCertResolver, ServerConfigBuilder, TlsServerConfigBuilder,
+};
 pub use spiffe::{SpiffeId, TrustDomain};
 pub use trust_domain_entry::TrustDomainEntry;
 pub use verifier::{peer_spiffe_id, SpiffeClientCertVerifier, SpiffeServerCertVerifier};
@@ -343,4 +349,47 @@ pub fn client_cert_verifier<A: Authorizer>(
     authorizer: A,
 ) -> ClientCertVerifierBuilder {
     ClientCertVerifierBuilder::new(source, authorizer)
+}
+
+/// Builds a server certificate resolver to install in your own [`rustls::ServerConfig`].
+///
+/// The resolver is the one [`mtls_server`] and [`tls_server`] install: it presents
+/// the server's current X.509-SVID from the live source and follows rotation. Pair
+/// it with [`client_cert_verifier`] in the same configuration to authenticate
+/// clients. See [`ServerCertResolverBuilder`] for the requirements on your
+/// configuration.
+///
+/// ```no_run
+/// use spiffe_rustls::server_cert_resolver;
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = spiffe::X509Source::new().await?;
+/// let resolver = server_cert_resolver(source).build()?;
+/// # let _ = resolver;
+/// # Ok(())
+/// # }
+/// ```
+pub fn server_cert_resolver(source: spiffe::X509Source) -> ServerCertResolverBuilder {
+    ServerCertResolverBuilder::new(source)
+}
+
+/// Builds a client certificate resolver to install in your own [`rustls::ClientConfig`].
+///
+/// The resolver is the one [`mtls_client`] installs: it presents the client's
+/// current X.509-SVID from the live source and follows rotation. Pair it with
+/// [`server_cert_verifier`] in the same configuration to authenticate the server.
+/// See [`ClientCertResolverBuilder`] for the requirements on your configuration.
+///
+/// ```no_run
+/// use spiffe_rustls::client_cert_resolver;
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = spiffe::X509Source::new().await?;
+/// let resolver = client_cert_resolver(source).build()?;
+/// # let _ = resolver;
+/// # Ok(())
+/// # }
+/// ```
+pub fn client_cert_resolver(source: spiffe::X509Source) -> ClientCertResolverBuilder {
+    ClientCertResolverBuilder::new(source)
 }
