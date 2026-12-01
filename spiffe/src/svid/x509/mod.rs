@@ -1,6 +1,17 @@
 //! X.509-SVID types.
 
 mod validations;
+#[cfg(feature = "x509-verify")]
+mod verify;
+#[cfg(test)]
+#[cfg(feature = "x509-verify")]
+mod verify_tests;
+
+#[cfg(feature = "x509-verify")]
+pub use self::verify::{
+    verify_chain, VerifiedX509Svid, X509KeyPurpose, X509VerificationError,
+    X509VerificationErrorKind, X509VerifyOptions,
+};
 
 use crate::cert::error::{CertificateError, PrivateKeyError};
 use crate::cert::parsing::to_certificate_vec;
@@ -29,7 +40,8 @@ pub struct X509Svid {
 }
 
 /// Errors that may arise parsing a [`X509Svid`] from a DER-encoded
-/// chain of certificates and private key.
+/// chain of certificates and private key, or verifying a peer chain with
+/// `verify_chain` (`x509-verify` feature).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum X509SvidError {
@@ -83,6 +95,27 @@ pub enum X509SvidError {
     /// Error processing the private key.
     #[error(transparent)]
     PrivateKey(#[from] PrivateKeyError),
+
+    /// The bundle source has no X.509 bundle for the leaf's trust domain.
+    #[cfg(feature = "x509-verify")]
+    #[error("cannot find X.509 bundle for trust domain: {0}")]
+    BundleNotFound(crate::TrustDomain),
+
+    /// The bundle source returned an error while fetching the bundle.
+    #[cfg(feature = "x509-verify")]
+    #[error("bundle source error")]
+    BundleSourceError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+
+    /// No valid certificate path leads from the leaf to an authority in the
+    /// bundle of its trust domain.
+    #[cfg(feature = "x509-verify")]
+    #[error("X.509-SVID certificate chain verification failed")]
+    InvalidChain(#[source] X509VerificationError),
+
+    /// The verification time is before the Unix epoch.
+    #[cfg(feature = "x509-verify")]
+    #[error("X.509-SVID verification time is before the Unix epoch")]
+    InvalidVerificationTime,
 }
 
 impl X509Svid {
