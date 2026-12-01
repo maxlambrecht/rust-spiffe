@@ -26,6 +26,7 @@
 
 ### Added
 
+- `server_cert_verifier` and `client_cert_verifier`, which build the SPIFFE verifiers, `SpiffeServerCertVerifier` and `SpiffeClientCertVerifier` (now public), for rustls configurations you build yourself. They are the verifiers the built-in configurations use, with the same checks and source lifecycle. Your configuration must keep session resumption disabled; see the builder docs.
 - `crypto_provider(Arc<CryptoProvider>)` on the configuration builders, and support for building with neither `ring` nor `aws-lc-rs`, for example with a FIPS provider. Without a provider, `build()` returns `Error::NoCryptoProvider`; a provider rustls rejects returns `Error::CryptoProvider` instead of panicking.
 - `tls_client` and `tls_server` for one-way TLS with a live SPIFFE source, and `TlsServerConfigBuilder`.
 - `authorizer::id_prefix`, which accepts a SPIFFE ID and the IDs under its path in the same trust domain, matching whole segments, and `authorizer::from_fn`, an authorizer from a closure over `&PeerContext`.
