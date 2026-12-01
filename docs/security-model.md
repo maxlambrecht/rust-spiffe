@@ -79,7 +79,8 @@ anchor is outside the protection this library can provide.
   extended key usage is not checked unless the caller requests a TLS role, as in
   go-spiffe. The function authenticates only: it neither authorizes the SPIFFE ID
   nor restricts trust domains beyond the bundle source, and it does not check
-  revocation or DNS names.
+  revocation or DNS names. A parity test requires it and the TLS verifiers to
+  accept the same chains when it is given the peer's role.
 
 ### JWT-SVIDs and JWT bundles
 
@@ -198,6 +199,12 @@ anchor is outside the protection this library can provide.
 - The peer-authenticating builders (`mtls_client`, `mtls_server`, `tls_client`)
   require an explicit authorizer; none is applied implicitly. `authorizer::any()`
   remains available for callers that choose to accept every authenticated peer.
+- `server_cert_verifier` and `client_cert_verifier` build the same verifier types
+  through the same material path, for configurations the caller builds, and also
+  require an authorizer. The caller's configuration owns everything else: it must
+  disable session resumption, and a verifier whose crypto provider differs from the
+  configuration's may advertise signature schemes the handshake cannot use. The
+  client verifier always requires a client certificate.
 - No bundle from another trust domain is used as a fallback. Missing material,
   malformed identities, lock/cache failures that prevent safe validation, and
   unsupported algorithms fail closed.

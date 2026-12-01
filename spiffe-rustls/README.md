@@ -87,6 +87,48 @@ let client_cfg = tls_client(
 let server_cfg = tls_server(server_source).build()?;
 ```
 
+## Verifiers for your own configuration
+
+To keep building the rustls configuration yourself, for example to choose cipher
+suites, a certificate resolver or a FIPS provider, install only the SPIFFE
+verifier. `server_cert_verifier` and `client_cert_verifier` build the verifiers that
+`mtls_client` and `mtls_server` install, with the same checks, error mapping and
+source lifecycle:
+
+```rust
+use spiffe_rustls::{authorizer, server_cert_verifier};
+use std::sync::Arc;
+
+let source = spiffe::X509Source::new().await?;
+let provider = Arc::new(rustls::crypto::ring::default_provider());
+
+let verifier = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
+    .crypto_provider(Arc::clone(&provider))
+    .build()?;
+
+let mut config = rustls::ClientConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()?
+    .dangerous()
+    .with_custom_certificate_verifier(verifier)
+    .with_client_cert_resolver(my_resolver);
+config.resumption = rustls::client::Resumption::disabled();
+```
+
+The verifier owns only certificate verification. Your configuration must:
+
+* disable session resumption, because rustls does not call the verifier on a
+  resumed handshake: `Resumption::disabled()` on clients, and
+  `NoServerSessionStorage` with `send_tls13_tickets = 0` on servers;
+* use the verifier's crypto provider, so the signature schemes it advertises are
+  ones it can check.
+
+The client verifier always requires a client certificate. The source must have a
+usable X.509-SVID, as for `tls_client`. Use `build_with_status` to observe the
+verifier's material.
+
+Without rustls, or to verify a chain outside a handshake, use
+`spiffe::svid::x509::verify_chain` (feature `x509-verify` of `spiffe`).
+
 ## Peer identity
 
 `peer_spiffe_id(peer_certs)` returns the SPIFFE ID of the leaf (first)
@@ -602,7 +644,8 @@ Performance characteristics:
 
 ## Architecture
 
-`spiffe-rustls` builds `rustls::ClientConfig` and `rustls::ServerConfig` from `spiffe::X509Source`.
+`spiffe-rustls` builds `rustls::ClientConfig` and `rustls::ServerConfig` from `spiffe::X509Source`,
+or only the certificate verifiers for configurations you build.
 Authorization is applied **after** TLS verification succeeds, ensuring cryptographic security before policy checks.
 
 ---
