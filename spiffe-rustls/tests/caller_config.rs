@@ -1,4 +1,5 @@
-//! The public SPIFFE certificate verifiers installed in configurations the caller builds.
+//! The public SPIFFE certificate verifiers and resolvers installed in configurations
+//! the caller builds.
 //!
 //! No test here installs a process-default crypto provider: each passes its
 //! provider explicitly and checks that none was installed.
@@ -22,13 +23,15 @@ mod caller_config {
     };
     use spiffe::{SpiffeId, TrustDomain, X509Source};
     use spiffe_rustls::{
-        authorizer, client_cert_verifier, disable_client_resumption, disable_server_resumption,
-        peer_spiffe_id, server_cert_verifier, Error, SpiffeClientCertVerifier,
-        SpiffeServerCertVerifier, TerminalSourcePolicy, TrustDomainPolicy,
+        authorizer, client_cert_resolver, client_cert_verifier, disable_client_resumption,
+        disable_server_resumption, mtls_client, mtls_server, peer_spiffe_id, server_cert_resolver,
+        server_cert_verifier, Error, SpiffeClientCertResolver, SpiffeClientCertVerifier,
+        SpiffeServerCertResolver, SpiffeServerCertVerifier, TerminalSourcePolicy, TlsStatus,
+        TrustDomainPolicy,
     };
     use std::io::Cursor;
     use std::{convert::Infallible, future::ready, sync::Arc, time::Duration};
-    use tokio::{net::TcpListener, task::JoinHandle};
+    use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
     #[expect(
         clippy::allow_attributes,
@@ -44,25 +47,51 @@ mod caller_config {
     const LEAF: &[u8] = include_bytes!("fixtures/withdrawal/a.der");
     const KEY: &[u8] = include_bytes!("fixtures/withdrawal/a.pkcs8");
     const CA: &[u8] = include_bytes!("fixtures/withdrawal/a-ca.der");
+    /// A second SVID for `SERVICE`, with its own key and CA.
+    const ROTATED_LEAF: &[u8] = include_bytes!("fixtures/withdrawal/b.der");
+    const ROTATED_KEY: &[u8] = include_bytes!("fixtures/withdrawal/b.pkcs8");
+    const ROTATED_CA: &[u8] = include_bytes!("fixtures/withdrawal/b-ca.der");
 
-    /// Serves one X.509-SVID response for `SERVICE` and keeps the stream open.
-    async fn source() -> (X509Source, JoinHandle<()>) {
-        let response = X509svidResponse {
+    /// An X.509-SVID response for `SERVICE`, with the SVID's CA as the bundle.
+    fn response(leaf: &'static [u8], key: &'static [u8], ca: &'static [u8]) -> X509svidResponse {
+        X509svidResponse {
             svids: vec![X509svid {
                 spiffe_id: SERVICE.into(),
-                x509_svid: LEAF.into(),
-                x509_svid_key: KEY.into(),
-                bundle: CA.into(),
+                x509_svid: leaf.into(),
+                x509_svid_key: key.into(),
+                bundle: ca.into(),
                 hint: String::new(),
             }],
             ..Default::default()
-        };
+        }
+    }
+
+    /// Serves the fixture SVID for `SERVICE` and keeps the stream open.
+    async fn source() -> (X509Source, JoinHandle<()>) {
+        let (source, _updates, api) = rotating_source().await;
+        (source, api)
+    }
+
+    /// Serves the fixture SVID for `SERVICE`, then each response sent on the
+    /// returned channel. Every stream starts with the latest response.
+    async fn rotating_source() -> (X509Source, watch::Sender<X509svidResponse>, JoinHandle<()>) {
+        let (updates, latest) = watch::channel(response(LEAF, KEY, CA));
         let service = tower::service_fn(
             move |request: tonic::codegen::http::Request<tonic::body::Body>| {
-                let response = response.clone();
+                let latest = latest.clone();
                 async move {
                     let fetch = tower::service_fn(move |_: tonic::Request<X509svidRequest>| {
-                        let replies = stream::iter([Ok(response.clone())]).chain(stream::pending());
+                        let mut latest = latest.clone();
+                        let first = latest.borrow_and_update().clone();
+                        let changes = stream::unfold(latest, async |mut latest| {
+                            // After the sender is dropped, keep the stream open.
+                            if latest.changed().await.is_err() {
+                                stream::pending::<()>().next().await;
+                            }
+                            let next = latest.borrow_and_update().clone();
+                            Some((Ok(next), latest))
+                        });
+                        let replies = stream::iter([Ok(first)]).chain(changes);
                         ready(Ok::<_, tonic::Status>(tonic::Response::new(replies)))
                     });
                     let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
@@ -88,7 +117,7 @@ mod caller_config {
         .await
         .expect("source initialization")
         .unwrap();
-        (source, server)
+        (source, updates, server)
     }
 
     fn backend() -> CryptoProvider {
@@ -171,6 +200,17 @@ mod caller_config {
     }
 
     /// Runs an in-memory handshake. Returns the client SPIFFE ID the server saw.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "the server's verifier has accepted the client's SPIFFE ID"
+    )]
+    fn handshake(client: Arc<ClientConfig>, server: Arc<ServerConfig>) -> Result<SpiffeId, Failed> {
+        let (client_leaf, _) = handshake_leaves(client, server)?;
+        Ok(peer_spiffe_id(&[client_leaf]).unwrap())
+    }
+
+    /// Runs an in-memory handshake. Returns the leaf the client presented, then the
+    /// leaf the server presented.
     ///
     /// The server name matches no SAN of the server's certificate: the server is
     /// identified by its SPIFFE ID.
@@ -179,7 +219,10 @@ mod caller_config {
         clippy::panic_in_result_fn,
         reason = "in-memory test I/O and the fixed name are infallible; TLS errors are returned"
     )]
-    fn handshake(client: Arc<ClientConfig>, server: Arc<ServerConfig>) -> Result<SpiffeId, Failed> {
+    fn handshake_leaves(
+        client: Arc<ClientConfig>,
+        server: Arc<ServerConfig>,
+    ) -> Result<(CertificateDer<'static>, CertificateDer<'static>), Failed> {
         let mut client =
             rustls::ClientConnection::new(client, "unrelated.invalid".try_into().unwrap())
                 .map_err(|e| (Side::Client, e))?;
@@ -202,8 +245,16 @@ mod caller_config {
                     .map_err(|e| (Side::Client, e))?;
             }
             if !client.is_handshaking() && !server.is_handshaking() {
-                let peer = server.peer_certificates().expect("client certificate");
-                return Ok(peer_spiffe_id(peer).unwrap());
+                let leaf = |chain: Option<&[CertificateDer<'static>]>| {
+                    chain
+                        .and_then(<[_]>::first)
+                        .expect("a peer certificate")
+                        .clone()
+                };
+                return Ok((
+                    leaf(server.peer_certificates()),
+                    leaf(client.peer_certificates()),
+                ));
             }
         }
         panic!("handshake made no progress");
@@ -520,6 +571,22 @@ mod caller_config {
             .unwrap();
         assert_eq!(format!("{verifier:?}"), "SpiffeServerCertVerifier");
 
+        let builder = client_cert_resolver(source.clone());
+        let debug = format!("{builder:?}");
+        assert!(debug.starts_with("ClientCertResolverBuilder"), "{debug}");
+        assert!(debug.contains("terminal_source_policy"), "{debug}");
+        let provider = Arc::new(backend());
+        let resolver = builder
+            .crypto_provider(Arc::clone(&provider))
+            .build()
+            .unwrap();
+        assert_eq!(format!("{resolver:?}"), "SpiffeClientCertResolver");
+        let resolver = server_cert_resolver(source.clone())
+            .crypto_provider(provider)
+            .build()
+            .unwrap();
+        assert_eq!(format!("{resolver:?}"), "SpiffeServerCertResolver");
+
         source.shutdown_configured().await.unwrap();
         api.abort();
     }
@@ -634,6 +701,206 @@ mod caller_config {
         }
 
         source.shutdown_configured().await.unwrap();
+        api.abort();
+    }
+
+    /// A client configuration built only from the public resolver, verifier and
+    /// resumption helper. Returns the resolver's status, then the verifier's.
+    fn public_client(
+        source: &X509Source,
+        provider: &Arc<CryptoProvider>,
+        resolver_policy: TerminalSourcePolicy,
+        verifier_policy: TerminalSourcePolicy,
+    ) -> (Arc<ClientConfig>, [TlsStatus; 2]) {
+        let (resolver, resolver_status): (Arc<SpiffeClientCertResolver>, _) =
+            client_cert_resolver(source.clone())
+                .terminal_source_policy(resolver_policy)
+                .crypto_provider(Arc::clone(provider))
+                .build_with_status()
+                .unwrap();
+        let (verifier, verifier_status) = server_cert_verifier(source.clone(), authorizer::any())
+            .terminal_source_policy(verifier_policy)
+            .crypto_provider(Arc::clone(provider))
+            .build_with_status()
+            .unwrap();
+        let mut config = ClientConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_cert_resolver(resolver);
+        disable_client_resumption(&mut config);
+        (Arc::new(config), [resolver_status, verifier_status])
+    }
+
+    /// A server configuration built only from the public resolver, verifier and
+    /// resumption helper. Returns the resolver's status, then the verifier's.
+    fn public_server(
+        source: &X509Source,
+        provider: &Arc<CryptoProvider>,
+        resolver_policy: TerminalSourcePolicy,
+        verifier_policy: TerminalSourcePolicy,
+    ) -> (Arc<ServerConfig>, [TlsStatus; 2]) {
+        let (resolver, resolver_status): (Arc<SpiffeServerCertResolver>, _) =
+            server_cert_resolver(source.clone())
+                .terminal_source_policy(resolver_policy)
+                .crypto_provider(Arc::clone(provider))
+                .build_with_status()
+                .unwrap();
+        let (verifier, verifier_status) = client_cert_verifier(source.clone(), authorizer::any())
+            .terminal_source_policy(verifier_policy)
+            .crypto_provider(Arc::clone(provider))
+            .build_with_status()
+            .unwrap();
+        let mut config = ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_cert_resolver(resolver);
+        disable_server_resumption(&mut config);
+        (Arc::new(config), [resolver_status, verifier_status])
+    }
+
+    /// Waits until `status` is unavailable, or available at a revision after `after`.
+    async fn wait_for(status: &mut TlsStatus, available: bool, after: u64) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current = status.current();
+                if current.is_available() == available
+                    && (!available || current.applied_revision() > after)
+                {
+                    return;
+                }
+                let _changed: Result<(), Error> = status.changed().await;
+            }
+        })
+        .await
+        .expect("the watcher observes the source change");
+    }
+
+    #[tokio::test]
+    async fn public_resolvers_and_verifiers_complete_mtls() {
+        let (source, api) = source().await;
+        let provider = Arc::new(backend());
+        let fail_closed = TerminalSourcePolicy::FailClosed;
+        let (client, _) = public_client(&source, &provider, fail_closed, fail_closed);
+        let (server, _) = public_server(&source, &provider, fail_closed, fail_closed);
+
+        let (client_leaf, server_leaf) = handshake_leaves(client, server).unwrap();
+        assert_eq!(client_leaf.as_ref(), LEAF);
+        assert_eq!(server_leaf.as_ref(), LEAF);
+        assert!(CryptoProvider::get_default().is_none());
+
+        source.shutdown_configured().await.unwrap();
+        api.abort();
+    }
+
+    #[tokio::test]
+    async fn resolvers_and_verifiers_follow_rotation() {
+        let (source, updates, api) = rotating_source().await;
+        let provider = Arc::new(backend());
+        let fail_closed = TerminalSourcePolicy::FailClosed;
+        let (client, client_status) = public_client(&source, &provider, fail_closed, fail_closed);
+        let (server, server_status) = public_server(&source, &provider, fail_closed, fail_closed);
+        assert_eq!(
+            handshake_leaves(Arc::clone(&client), Arc::clone(&server)).unwrap(),
+            (CertificateDer::from(LEAF), CertificateDer::from(LEAF))
+        );
+
+        let mut statuses: Vec<TlsStatus> = client_status.into_iter().chain(server_status).collect();
+        let before: Vec<u64> = statuses
+            .iter()
+            .map(|status| status.current().applied_revision())
+            .collect();
+        updates
+            .send(response(ROTATED_LEAF, ROTATED_KEY, ROTATED_CA))
+            .unwrap();
+        for (status, before) in statuses.iter_mut().zip(before) {
+            wait_for(status, true, before).await;
+        }
+
+        // Both resolvers present the new SVID, and both verifiers trust only its CA.
+        assert_eq!(
+            handshake_leaves(client, server).unwrap(),
+            (
+                CertificateDer::from(ROTATED_LEAF),
+                CertificateDer::from(ROTATED_LEAF)
+            )
+        );
+
+        source.shutdown_configured().await.unwrap();
+        api.abort();
+    }
+
+    #[tokio::test]
+    async fn resolvers_fail_closed_after_source_shutdown() {
+        let (source, api) = source().await;
+        let provider = Arc::new(backend());
+        let fail_closed = TerminalSourcePolicy::FailClosed;
+        let retain = TerminalSourcePolicy::RetainFinal;
+
+        let (built_in_client, built_in_client_status) =
+            mtls_client(source.clone(), authorizer::any())
+                .crypto_provider(Arc::clone(&provider))
+                .build_with_status()
+                .unwrap();
+        let (built_in_server, built_in_server_status) =
+            mtls_server(source.clone(), authorizer::any())
+                .crypto_provider(Arc::clone(&provider))
+                .build_with_status()
+                .unwrap();
+        let (client, client_status) = public_client(&source, &provider, fail_closed, fail_closed);
+        let (server, server_status) = public_server(&source, &provider, fail_closed, fail_closed);
+        // Only the resolver fails closed, so the handshake reaches it.
+        let (resolver_client, [resolver_client_status, _]) =
+            public_client(&source, &provider, fail_closed, retain);
+        let (resolver_server, [resolver_server_status, _]) =
+            public_server(&source, &provider, fail_closed, retain);
+        // Peers that keep the final material.
+        let (retained_client, _) = public_client(&source, &provider, retain, retain);
+        let (retained_server, _) = public_server(&source, &provider, retain, retain);
+
+        source.shutdown_configured().await.unwrap();
+        let mut closing: Vec<TlsStatus> = [
+            built_in_client_status,
+            built_in_server_status,
+            resolver_client_status,
+            resolver_server_status,
+        ]
+        .into_iter()
+        .chain(client_status)
+        .chain(server_status)
+        .collect();
+        for status in &mut closing {
+            wait_for(status, false, 0).await;
+        }
+
+        // The server resolver presents nothing: rustls fails the handshake on the
+        // server, as it does for `mtls_server`.
+        let failed = |client: &Arc<ClientConfig>, server: &Arc<ServerConfig>| {
+            handshake(Arc::clone(client), Arc::clone(server))
+                .expect_err("the handshake must fail closed")
+        };
+        let built_in = failed(&retained_client, &Arc::new(built_in_server));
+        assert_eq!(built_in.0, Side::Server, "{built_in:?}");
+        assert_eq!(failed(&retained_client, &resolver_server), built_in);
+        assert_eq!(failed(&retained_client, &server), built_in);
+
+        // The client resolver presents nothing: the server requires a certificate.
+        assert_eq!(
+            failed(&resolver_client, &retained_server),
+            (Side::Server, rustls::Error::NoCertificatesPresented)
+        );
+        // With its verifier failing closed too, the client fails as `mtls_client` does.
+        let built_in = failed(&Arc::new(built_in_client), &retained_server);
+        assert_eq!(failed(&client, &retained_server), built_in);
+
+        // RetainFinal resolvers keep presenting the final SVID.
+        assert_eq!(
+            handshake_leaves(retained_client, retained_server).unwrap(),
+            (CertificateDer::from(LEAF), CertificateDer::from(LEAF))
+        );
+
         api.abort();
     }
 }

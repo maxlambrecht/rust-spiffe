@@ -14,7 +14,10 @@ mod provider {
     use rustls::crypto::{CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom};
     use rustls::pki_types::PrivateKeyDer;
     use spiffe::X509Source;
-    use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_server, Error};
+    use spiffe_rustls::{
+        authorizer, client_cert_resolver, client_cert_verifier, mtls_client, mtls_server,
+        server_cert_resolver, server_cert_verifier, tls_server, Error,
+    };
     use std::{convert::Infallible, future::ready, sync::Arc, time::Duration};
     use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -112,8 +115,9 @@ mod provider {
         })
     }
 
-    /// Builds the client, server and one-way server configs and returns the
-    /// message of the key provider that rejected the SVID key in each.
+    /// Builds the client, server and one-way server configs, the verifiers and the
+    /// resolvers, and returns the message of the key provider that rejected the
+    /// SVID key in each.
     fn rejecting_provider_marks(
         source: &X509Source,
         explicit: Option<&Arc<CryptoProvider>>,
@@ -121,15 +125,27 @@ mod provider {
         let mut client = mtls_client(source.clone(), authorizer::any());
         let mut server = mtls_server(source.clone(), authorizer::any());
         let mut one_way = tls_server(source.clone());
+        let mut server_verifier = server_cert_verifier(source.clone(), authorizer::any());
+        let mut client_verifier = client_cert_verifier(source.clone(), authorizer::any());
+        let mut server_resolver = server_cert_resolver(source.clone());
+        let mut client_resolver = client_cert_resolver(source.clone());
         if let Some(provider) = explicit {
             client = client.crypto_provider(Arc::clone(provider));
             server = server.crypto_provider(Arc::clone(provider));
             one_way = one_way.crypto_provider(Arc::clone(provider));
+            server_verifier = server_verifier.crypto_provider(Arc::clone(provider));
+            client_verifier = client_verifier.crypto_provider(Arc::clone(provider));
+            server_resolver = server_resolver.crypto_provider(Arc::clone(provider));
+            client_resolver = client_resolver.crypto_provider(Arc::clone(provider));
         }
         [
             client.build().map(drop),
             server.build().map(drop),
             one_way.build().map(drop),
+            server_verifier.build().map(drop),
+            client_verifier.build().map(drop),
+            server_resolver.build().map(drop),
+            client_resolver.build().map(drop),
         ]
         .into_iter()
         .map(|result| match result {
@@ -164,6 +180,14 @@ mod provider {
                 .build()
                 .unwrap();
             tls_server(source.clone()).build().unwrap();
+            server_cert_verifier(source.clone(), authorizer::any())
+                .build()
+                .unwrap();
+            client_cert_verifier(source.clone(), authorizer::any())
+                .build()
+                .unwrap();
+            server_cert_resolver(source.clone()).build().unwrap();
+            client_cert_resolver(source.clone()).build().unwrap();
             #[cfg(feature = "ring")]
             let backend = rustls::crypto::ring::default_provider();
             #[cfg(feature = "aws-lc-rs")]
@@ -187,6 +211,14 @@ mod provider {
                 .build()
                 .map(drop),
             tls_server(source.clone()).build().map(drop),
+            server_cert_verifier(source.clone(), authorizer::any())
+                .build()
+                .map(drop),
+            client_cert_verifier(source.clone(), authorizer::any())
+                .build()
+                .map(drop),
+            server_cert_resolver(source.clone()).build().map(drop),
+            client_cert_resolver(source.clone()).build().map(drop),
         ] {
             assert!(
                 matches!(result, Err(Error::NoCryptoProvider)),
@@ -202,7 +234,7 @@ mod provider {
         let explicit = marked(&EXPLICIT);
         assert_eq!(
             rejecting_provider_marks(&source, Some(&explicit)),
-            [EXPLICIT.0; 3]
+            [EXPLICIT.0; 7]
         );
         assert!(CryptoProvider::get_default().is_none());
 
@@ -210,12 +242,12 @@ mod provider {
         Arc::unwrap_or_clone(marked(&PROCESS))
             .install_default()
             .unwrap();
-        assert_eq!(rejecting_provider_marks(&source, None), [PROCESS.0; 3]);
+        assert_eq!(rejecting_provider_marks(&source, None), [PROCESS.0; 7]);
 
         // 4. An explicit provider comes before the process default.
         assert_eq!(
             rejecting_provider_marks(&source, Some(&explicit)),
-            [EXPLICIT.0; 3]
+            [EXPLICIT.0; 7]
         );
 
         source.shutdown_configured().await.unwrap();
