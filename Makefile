@@ -41,6 +41,8 @@ SPIRE_API_MANIFEST     := spire-api/Cargo.toml
 # -----------------------------------------------------------------------------
 # Use a sentinel to represent "default features" lanes in shell loops.
 DEFAULT_LANE := @default
+# And one for "no features at all" (--no-default-features alone).
+NO_FEATURES_LANE := @none
 
 # -----------------------------------------------------------------------------
 # Target catalog
@@ -148,9 +150,12 @@ secret-inventory: lock-check
 SPIFFE_DEV_FEATURES := \
   x509-source,jwt-source,jwt,jwt-verify-rust-crypto,tracing,broker-api
 
+# The no-features lane builds spiffe-rustls without a crypto backend, as an
+# application supplying its own rustls CryptoProvider (for example FIPS) does.
 RUSTLS_DEV_FEATURES := \
   $(DEFAULT_LANE) \
-  aws-lc-rs
+  aws-lc-rs \
+  $(NO_FEATURES_LANE)
 
 SPIRE_API_DEV_FEATURES := \
   $(DEFAULT_LANE)
@@ -187,6 +192,7 @@ SPIFFE_ALL_FEATURES := \
 RUSTLS_ALL_FEATURES := \
   $(DEFAULT_LANE) \
   aws-lc-rs \
+  $(NO_FEATURES_LANE) \
   ring,tracing \
   ring,logging,parking-lot
 
@@ -258,6 +264,9 @@ define _run_feature_lanes
 	  extra=""; \
 	  if [ "$$feat" = "$(DEFAULT_LANE)" ]; then \
 	    echo "---- lane: default"; \
+	  elif [ "$$feat" = "$(NO_FEATURES_LANE)" ]; then \
+	    echo "---- lane: --no-default-features"; \
+	    extra="--no-default-features"; \
 	  else \
 	    echo "---- lane: --no-default-features --features $$feat"; \
 	    extra="--no-default-features --features $$feat"; \
@@ -446,6 +455,9 @@ coverage:
 	  extra=""; \
 	  if [ "$$feat" = "$(DEFAULT_LANE)" ]; then \
 	    echo "---- spiffe-rustls lane: default"; \
+	  elif [ "$$feat" = "$(NO_FEATURES_LANE)" ]; then \
+	    echo "---- spiffe-rustls lane: --no-default-features"; \
+	    extra="--no-default-features"; \
 	  else \
 	    echo "---- spiffe-rustls lane: --no-default-features --features $$feat"; \
 	    extra="--no-default-features --features $$feat"; \
@@ -498,6 +510,7 @@ msrv:
 	$(info ==> spiffe-rustls (MSRV))
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),)
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features aws-lc-rs)
+	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features)
 	# Exercise the optional lock implementation at the declared MSRV.
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features $(RUSTLS_MSRV_PARKING_LOT_FEATURES))
 	$(call _msrv_doc,$(SPIFFE_RUSTLS_MANIFEST),)

@@ -42,6 +42,20 @@
 
 - `authorizer::exact`, `authorizer::id_prefix`, `Exact::new` and `IdPrefix::new` require the input's `TryInto<SpiffeId>::Error` to implement `std::error::Error + Send + Sync + 'static` instead of only `Display`, so `InvalidSpiffeIdError::source()` can return it. `&str`, `String` and `SpiffeId` inputs are unaffected. Convert inputs whose conversion error is only `Display` to `SpiffeId` first.
 
+- `spiffe-rustls` no longer installs a process-default rustls `CryptoProvider`. Builders used to call `CryptoProvider::install_default()` with the `ring` or `aws-lc-rs` provider the first time one ran, so an application's own later `install_default()` failed depending on call order. Now each `build()` chooses one provider for that configuration: the one passed to the new `crypto_provider(...)` setter, else the process default (`CryptoProvider::get_default()`), else the enabled backend's `default_provider()`, used for that configuration only and not installed. That provider is used for the rustls configuration, the peer verifiers and every SVID private key. Applications that install a process default themselves, or that enable exactly one of rustls's `ring` and `aws_lc_rs` features across their dependency graph, need no change. Code that calls `CryptoProvider::get_default()` and relied on `spiffe-rustls` having installed a provider now gets `None`; install one at startup.
+
+  **Warning:** an application that relied on `spiffe-rustls` installing the process default, and that has both `ring` and `aws-lc-rs` enabled on `rustls` anywhere in its dependency graph, can now panic in its *other* rustls configurations at `ClientConfig::builder()` or `ServerConfig::builder()`, because rustls cannot pick a default from its crate features when both are enabled. Fix it by installing a provider at startup, before building any rustls configuration:
+
+  ```rust
+  rustls::crypto::ring::default_provider()
+      .install_default()
+      .expect("no process-default crypto provider is installed yet");
+  ```
+
+- Building with neither `ring` nor `aws-lc-rs` is now supported instead of a compile-time error, for example to use a FIPS provider from another crate. Disable default features and pass a provider with `crypto_provider(...)` or install a process default. Without either, `build()` returns the new `Error::NoCryptoProvider`. Enabling both features is still a compile-time error.
+
+- `Error` has two new variants: `NoCryptoProvider`, and `CryptoProvider(CryptoProviderError)`, which reports that rustls rejected the chosen provider, for example one with no cipher suite for the default protocol versions (this used to panic inside `ClientConfig::builder()`). `Error` is `#[non_exhaustive]`, so matches with a wildcard arm are unaffected. `CertifiedKeyError` and `VerifierBuilderError` no longer report a missing provider; their `source()` is now always the rustls error.
+
 - `TrustDomainPolicy::allows` is no longer public. It could not see the source, so it answered `false` for `own_trust_domain()` even for the workload's own trust domain. The verifiers apply the policy. To check a trust domain yourself, compare it with the `TrustDomain` you passed to `only` or recorded for `allow_list`, instead of calling `policy.allows(&peer_trust_domain)`.
 
 ### Deprecated
@@ -50,6 +64,7 @@
 
 ### Added
 
+- Added `crypto_provider(Arc<rustls::crypto::CryptoProvider>)` to `ClientConfigBuilder`, `ServerConfigBuilder` and `TlsServerConfigBuilder`, which sets the provider for that configuration, and `CryptoProviderError`, re-exported at the crate root.
 - Added `authorizer::id_prefix` and `authorizer::IdPrefix`, which accept a SPIFFE ID and every SPIFFE ID under its path in the same trust domain, matching whole path segments: the prefix `spiffe://example.org/api` accepts `/api` and `/api/v1`, not `/apiary` or another trust domain. A prefix without a path is rejected with `Error::AuthorizerConfig`; use `authorizer::trust_domains` to accept a whole trust domain.
 - `TlsStatusSnapshot` reports the source's rejection diagnostics through `last_rejection()` and `consecutive_rejections()`, mirroring `X509SourceState::last_rejection` and `consecutive_rejections`. They are reported, not enforced: TLS material acquisition is unchanged, and the next accepted response clears them.
 - Added `PeerContext`, `PeerRole` and `AuthorizationError`, re-exported at the crate root. The built-in authorizers report why they reject a peer. `PeerContext::new(spiffe_id, leaf, role)` builds a context to test an authorizer; it verifies nothing. `AuthorizationError` and `TrustDomainPolicyError` implement `Debug` and `Clone` but not `PartialEq`, so match with `matches!` or compare `reason()`.

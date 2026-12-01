@@ -40,14 +40,36 @@
 //! source's diagnostics for rejected Workload API responses.
 //! Existing connections and previously acquired credentials are not revoked.
 //!
+//! ## Crypto provider
+//!
+//! Each built configuration uses one `rustls` [`CryptoProvider`], chosen at `build()`,
+//! for the TLS configuration, for verifying peer certificates and for loading the
+//! SVID private key. The builder uses, in order:
+//!
+//! 1. the provider passed to its `crypto_provider` method, for example
+//!    [`ClientConfigBuilder::crypto_provider`];
+//! 2. the process default, [`CryptoProvider::get_default`];
+//! 3. the provider of the enabled `ring` or `aws-lc-rs` feature, used for that
+//!    configuration only.
+//!
+//! If none is available, `build()` returns [`Error::NoCryptoProvider`].
+//! `spiffe-rustls` never installs a process-default provider.
+//!
+//! [`CryptoProvider`]: rustls::crypto::CryptoProvider
+//! [`CryptoProvider::get_default`]: rustls::crypto::CryptoProvider::get_default
+//!
 //! ## Feature flags
 //!
-//! Exactly **one** `rustls` crypto provider must be enabled:
+//! * `ring` (default): fall back to the `ring` provider.
+//! * `aws-lc-rs`: fall back to the `aws-lc-rs` provider.
 //!
-//! * `ring` (default)
-//! * `aws-lc-rs`
+//! Enabling both is a compile-time error. To use another provider, such as a FIPS
+//! provider from another crate, disable default features and pass the provider to the
+//! builder or install it as the process default; no `ring` or `aws-lc-rs` code is
+//! then linked through `spiffe-rustls`.
 //!
-//! Enabling more than one provider results in a compile-time error.
+//! * `parking-lot`: use `parking_lot` for internal locks.
+//! * `logging`, `tracing`: emit diagnostics through `log` or `tracing`.
 
 #![cfg_attr(
     test,
@@ -59,10 +81,7 @@
 #![expect(clippy::multiple_crate_versions, reason = "transitive")]
 
 #[cfg(all(feature = "ring", feature = "aws-lc-rs"))]
-compile_error!("Enable only one crypto provider feature: `ring` or `aws-lc-rs`.");
-
-#[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
-compile_error!("Enable one crypto provider feature: `ring` (default) or `aws-lc-rs`.");
+compile_error!("Enable at most one crypto provider feature: `ring` or `aws-lc-rs`.");
 
 pub mod authorizer;
 
@@ -84,9 +103,9 @@ mod verifier;
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
 pub use client::ClientConfigBuilder;
 pub use error::{
-    AuthorizationError, AuthorizerConfigError, CertParseError, CertifiedKeyError, Error,
-    InvalidLeafError, InvalidLeafErrorKind, InvalidSpiffeIdError, Result, TrustDomainEntryError,
-    TrustDomainPolicyError, VerifierBuilderError,
+    AuthorizationError, AuthorizerConfigError, CertParseError, CertifiedKeyError,
+    CryptoProviderError, Error, InvalidLeafError, InvalidLeafErrorKind, InvalidSpiffeIdError,
+    Result, TrustDomainEntryError, TrustDomainPolicyError, VerifierBuilderError,
 };
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};

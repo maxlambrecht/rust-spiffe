@@ -1,5 +1,6 @@
 use crate::error::{CertifiedKeyError, Error, Result};
 use crate::prelude::debug;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::RootCertStore;
 use spiffe::TrustDomain;
@@ -39,22 +40,21 @@ pub(crate) fn roots_from_certs(certs: &[CertificateDer<'static>]) -> Option<Arc<
 
 /// Build a rustls `CertifiedKey` from a cert chain and a PKCS#8 private key.
 ///
-/// This verifies that the private key matches the leaf certificate's SPKI
-/// (via `CertifiedKey::from_der`'s `keys_match` check), so mismatched material
-/// fails here at build time instead of later, opaquely, at handshake/signing time.
+/// The key is loaded with `provider`. This verifies that the private key matches
+/// the leaf certificate's SPKI (via `CertifiedKey::from_der`'s `keys_match`
+/// check), so mismatched material fails here at build time instead of later,
+/// opaquely, at handshake/signing time.
 ///
 /// ## Errors
 ///
-/// Returns [`Error::CertifiedKey`] if the crypto provider is not installed,
-/// the key can't be loaded, or the key does not match the leaf certificate.
+/// Returns [`Error::CertifiedKey`] if the provider cannot load the key, or the
+/// key does not match the leaf certificate.
 pub(crate) fn certified_key_from_chain_and_key(
     cert_chain: Vec<CertificateDer<'static>>,
     private_key_pkcs8_der: &[u8],
+    provider: &CryptoProvider,
 ) -> Result<Arc<rustls::sign::CertifiedKey>> {
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private_key_pkcs8_der.to_vec()));
-
-    let provider = rustls::crypto::CryptoProvider::get_default()
-        .ok_or(Error::CertifiedKey(CertifiedKeyError::no_crypto_provider()))?;
 
     let certified_key = rustls::sign::CertifiedKey::from_der(cert_chain, key_der, provider)
         .map_err(|e| Error::CertifiedKey(CertifiedKeyError::rustls(e)))?;

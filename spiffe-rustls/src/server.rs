@@ -1,8 +1,9 @@
 use crate::authorizer::Authorizer;
-use crate::error::Result;
+use crate::error::{CryptoProviderError, Error, Result};
 use crate::policy::TrustDomainPolicy;
 use crate::resolve::MaterialWatcher;
 use crate::verifier::SpiffeClientCertVerifier;
+use rustls::crypto::CryptoProvider;
 use rustls::ServerConfig;
 use spiffe::X509Source;
 use std::sync::Arc;
@@ -91,6 +92,7 @@ impl std::fmt::Debug for ServerConfigBuilder {
             .field("alpn_protocols", &self.tls.alpn_protocols)
             .field("config_customizer", &self.tls.config_customizer.is_some())
             .field("terminal_source_policy", &self.tls.terminal_source_policy)
+            .field("crypto_provider", &self.tls.crypto_provider.is_some())
             .finish()
     }
 }
@@ -155,6 +157,20 @@ impl ServerConfigBuilder {
     #[must_use]
     pub fn trust_domain_policy(mut self, policy: TrustDomainPolicy) -> Self {
         self.trust_domain_policy = policy;
+        self
+    }
+
+    /// Sets the rustls crypto provider for this configuration.
+    ///
+    /// The provider is used for the TLS configuration, for verifying the peer's
+    /// certificate chain and handshake signatures, and for loading every SVID
+    /// private key, including rotated ones. Without this setting, `build()` uses
+    /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
+    /// the provider of the enabled `ring` or `aws-lc-rs` feature, used for this
+    /// configuration only. `spiffe-rustls` never installs a process default.
+    #[must_use]
+    pub fn crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
+        self.tls.crypto_provider = Some(provider);
         self
     }
 
@@ -263,7 +279,9 @@ impl ServerConfigBuilder {
     /// Returns an error if:
     ///
     /// * the SPIFFE `X509Source` does not currently have an SVID,
-    /// * rustls crypto providers are not installed,
+    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`]), or
+    ///   rustls rejects the chosen one ([`crate::Error::CryptoProvider`]); see
+    ///   [`Self::crypto_provider`],
     /// * or the material watcher cannot be initialized.
     ///
     /// # Runtime
@@ -313,6 +331,7 @@ pub struct TlsServerConfigBuilder {
     source: Arc<X509Source>,
     alpn_protocols: Vec<Vec<u8>>,
     terminal_source_policy: crate::TerminalSourcePolicy,
+    crypto_provider: Option<Arc<CryptoProvider>>,
     config_customizer: Option<ServerConfigCustomizer>,
 }
 
@@ -321,6 +340,7 @@ impl std::fmt::Debug for TlsServerConfigBuilder {
         f.debug_struct("TlsServerConfigBuilder")
             .field("alpn_protocols", &self.alpn_protocols)
             .field("terminal_source_policy", &self.terminal_source_policy)
+            .field("crypto_provider", &self.crypto_provider.is_some())
             .field("config_customizer", &self.config_customizer.is_some())
             .finish_non_exhaustive()
     }
@@ -335,8 +355,22 @@ impl TlsServerConfigBuilder {
             source: Arc::new(source),
             alpn_protocols: Vec::new(),
             terminal_source_policy: crate::TerminalSourcePolicy::default(),
+            crypto_provider: None,
             config_customizer: None,
         }
+    }
+
+    /// Sets the rustls crypto provider for this configuration.
+    ///
+    /// The provider is used for the TLS configuration and for loading every SVID
+    /// private key, including rotated ones. Without this setting, `build()` uses
+    /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
+    /// the provider of the enabled `ring` or `aws-lc-rs` feature, used for this
+    /// configuration only. `spiffe-rustls` never installs a process default.
+    #[must_use]
+    pub fn crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
+        self.crypto_provider = Some(provider);
+        self
     }
 
     /// Sets the ALPN protocols in preference order. The default is empty.
@@ -380,7 +414,10 @@ impl TlsServerConfigBuilder {
     /// # Errors
     ///
     /// Returns an error if the source or its current material cannot initialize
-    /// the TLS material watcher, or if no Tokio runtime is available.
+    /// the TLS material watcher, if no Tokio runtime is available, or if no
+    /// crypto provider is available ([`crate::Error::NoCryptoProvider`]) or rustls
+    /// rejects the chosen one ([`crate::Error::CryptoProvider`]); see
+    /// [`Self::crypto_provider`].
     ///
     /// # Runtime
     ///
@@ -412,15 +449,21 @@ impl TlsServerConfigBuilder {
         self,
         client_verification: Option<(Arc<dyn Authorizer>, TrustDomainPolicy)>,
     ) -> Result<(ServerConfig, crate::TlsStatus)> {
-        crate::crypto::ensure_crypto_provider_installed();
-
-        let watcher = MaterialWatcher::spawn(self.source, self.terminal_source_policy)?;
+        let crypto = crate::crypto::resolve_provider(self.crypto_provider)?;
+        let watcher = MaterialWatcher::spawn(
+            self.source,
+            self.terminal_source_policy,
+            Arc::clone(&crypto),
+        )?;
         let status = watcher.status();
+        let builder = ServerConfig::builder_with_provider(Arc::clone(&crypto))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Error::CryptoProvider(CryptoProviderError::rustls(e)))?;
 
-        let builder = ServerConfig::builder();
         let builder = if let Some((authorizer, trust_domain_policy)) = client_verification {
             builder.with_client_cert_verifier(Arc::new(SpiffeClientCertVerifier::new(
                 Arc::new(watcher.clone()),
+                crypto,
                 authorizer,
                 trust_domain_policy,
             )))

@@ -53,8 +53,8 @@ fn assert_rejection(err: &rustls::Error, expected: Rejection) {
 }
 
 fn presented_key(chain: Vec<CertificateDer<'static>>) -> Arc<rustls::sign::CertifiedKey> {
-    crate::crypto::ensure_crypto_provider_installed();
-    let crypto = rustls::crypto::CryptoProvider::get_default().unwrap();
+    crate::crypto::install_test_default();
+    let crypto = CryptoProvider::get_default().unwrap();
     let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         include_bytes!("../../tests/fixtures/issuer_key_usage/leaf.pkcs8").as_slice(),
     ));
@@ -124,7 +124,7 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
             ));
             assert!(client_verifier.offer_client_auth());
             assert!(client_verifier.client_auth_mandatory());
-            let crypto = Arc::clone(rustls::crypto::CryptoProvider::get_default().unwrap());
+            let crypto = Arc::clone(CryptoProvider::get_default().unwrap());
             let mut client = rustls::ClientConfig::builder_with_details(
                 Arc::clone(&crypto),
                 Arc::new(FixedTime),
