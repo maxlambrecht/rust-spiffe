@@ -1,7 +1,7 @@
 """Regenerate X509-SVID chain verification fixtures: Python 3 + cryptography.
 
 All keys are deterministically derived public test credentials, never secrets.
-Certificates are valid 2025-2035 unless named otherwise; tests verify at
+Certificates are valid 2025-2125 unless named otherwise; tests verify at
 2030-01-01 UTC. Ed25519 and deterministic ECDSA (RFC 6979) signatures make
 regeneration byte-for-byte reproducible.
 """
@@ -14,11 +14,11 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 
 OUT = Path(__file__).resolve().parent
 START = datetime(2025, 1, 1, tzinfo=timezone.utc)
-END = datetime(2035, 1, 1, tzinfo=timezone.utc)
+END = datetime(2125, 1, 1, tzinfo=timezone.utc)
 SERVER_AUTH = ExtendedKeyUsageOID.SERVER_AUTH
 CLIENT_AUTH = ExtendedKeyUsageOID.CLIENT_AUTH
 
@@ -49,8 +49,12 @@ DEFAULT = object()
 
 def issue(label, subject, subject_key, issuer, issuer_key, *, ca, leaf=None, ku=DEFAULT,
           sans=None, eku=(SERVER_AUTH, CLIENT_AUTH), bc=True, start=START, end=END,
-          constraints=None):
-    """`ca` sets the BasicConstraints cA flag; `leaf` (default: not ca) adds SANs and EKU."""
+          constraints=None, path_length=None, ca_eku=None, extra=None):
+    """`ca` sets the BasicConstraints cA flag; `leaf` (default: not ca) adds SANs and EKU.
+
+    `path_length` sets the BasicConstraints pathLenConstraint, `ca_eku` adds an EKU
+    extension to a non-leaf, and `extra` adds a critical extension.
+    """
     if leaf is None:
         leaf = not ca
     builder = (x509.CertificateBuilder().subject_name(name(subject))
@@ -58,7 +62,7 @@ def issue(label, subject, subject_key, issuer, issuer_key, *, ca, leaf=None, ku=
                .serial_number(int.from_bytes(sha256(label.encode()).digest()[:16], "big"))
                .not_valid_before(start).not_valid_after(end))
     if bc:
-        builder = builder.add_extension(x509.BasicConstraints(ca, None), True)
+        builder = builder.add_extension(x509.BasicConstraints(ca, path_length), True)
     if ku is DEFAULT:
         ku = LEAF_KU if leaf else CA_KU
     if ku is not None:
@@ -70,8 +74,12 @@ def issue(label, subject, subject_key, issuer, issuer_key, *, ca, leaf=None, ku=
             builder = builder.add_extension(x509.SubjectAlternativeName(sans), False)
         if eku:
             builder = builder.add_extension(x509.ExtendedKeyUsage(list(eku)), False)
+    if ca_eku:
+        builder = builder.add_extension(x509.ExtendedKeyUsage(list(ca_eku)), False)
     if constraints is not None:
         builder = builder.add_extension(constraints, True)
+    if extra is not None:
+        builder = builder.add_extension(extra, True)
     if isinstance(issuer_key, ec.EllipticCurvePrivateKey):
         cert = builder.sign(issuer_key, hashes.SHA256(), ecdsa_deterministic=True)
     else:
@@ -85,9 +93,9 @@ def uri(value):
     return x509.UniformResourceIdentifier(value)
 
 
-root_a, int_a, root_b, int_b, leaf = map(ed25519, [
+root_a, int_a, root_b, int_b, leaf, int_a2 = map(ed25519, [
     "x509-verify-root-a", "x509-verify-intermediate-a", "x509-verify-root-b",
-    "x509-verify-intermediate-b", "x509-verify-leaf"])
+    "x509-verify-intermediate-b", "x509-verify-leaf", "x509-verify-intermediate-a2"])
 
 # Trust domain example.org: root-a -> intermediate-a.
 issue("root-a", "example.org root", root_a, "example.org root", root_a, ca=True)
@@ -104,6 +112,17 @@ issue("intermediate-a-not-ca", "example.org intermediate", int_a, "example.org r
 issue("intermediate-a-uri-constraint", "example.org intermediate", int_a,
       "example.org root", root_a, ca=True,
       constraints=x509.NameConstraints([uri(".example.org")], None))
+issue("intermediate-a-path-len-zero", "example.org intermediate", int_a,
+      "example.org root", root_a, ca=True, path_length=0)
+issue("intermediate-a-client-eku", "example.org intermediate", int_a,
+      "example.org root", root_a, ca=True, ca_eku=(CLIENT_AUTH,))
+issue("intermediate-a-unknown-critical", "example.org intermediate", int_a,
+      "example.org root", root_a, ca=True,
+      extra=x509.UnrecognizedExtension(ObjectIdentifier("1.3.6.1.4.1.55555.1"), b"\x05\x00"))
+# A second-level intermediate below intermediate-a: invalid under the
+# pathLenConstraint of intermediate-a-path-len-zero.
+issue("intermediate-a2", "example.org intermediate 2", int_a2,
+      "example.org intermediate", int_a, ca=True)
 
 # Trust domain other.org: root-b -> intermediate-b.
 issue("root-b", "other.org root", root_b, "other.org root", root_b, ca=True)
@@ -113,6 +132,7 @@ issue("intermediate-b", "other.org intermediate", int_b, "other.org root", root_
 A = ("example.org intermediate", int_a)
 issue("leaf", "workload", leaf, *A, ca=False)
 issue("leaf-direct", "workload", leaf, "example.org root", root_a, ca=False)
+issue("leaf-below-a2", "workload", leaf, "example.org intermediate 2", int_a2, ca=False)
 issue("leaf-other", "workload", leaf, "other.org intermediate", int_b, ca=False,
       sans=[uri("spiffe://other.org/workload")])
 # Claims example.org but is signed by other.org's intermediate.

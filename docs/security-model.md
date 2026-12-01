@@ -50,8 +50,12 @@ anchor is outside the protection this library can provide.
   a valid SPIFFE ID with a non-root path. These constraints implement the
   [X.509-SVID certificate profile](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md#3-spiffe-certificate-profile).
 - Leaf certificates that are CA/signing-capable, lack `digitalSignature`, or
-  have malformed required extensions are rejected. Intermediates must be CA
-  certificates with `keyCertSign`.
+  have malformed required extensions are rejected. When an SVID is admitted
+  locally (`X509Svid::parse_from_der`), its intermediates must be CA
+  certificates with `keyCertSign`. Peer verification (the `spiffe-rustls`
+  verifiers and `svid::x509::verify_chain`) follows RFC 5280 instead: an
+  intermediate without `KeyUsage` may sign, and one whose `KeyUsage` lacks
+  `keyCertSign`, is malformed or is duplicated may not.
 - A parsed SVID chain is non-empty and bounded in certificate count. Every DER
   object and PKCS#8 private key must parse completely; trailing bytes are not
   silently accepted as part of a single certificate.

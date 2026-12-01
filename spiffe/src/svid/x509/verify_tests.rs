@@ -231,7 +231,7 @@ fn key_purpose_requires_the_role_when_the_leaf_has_eku() {
 
 #[test]
 fn defaults_to_the_current_time() {
-    // The fixtures are valid until 2035, so the default clock accepts them until then.
+    // The fixtures are valid until 2125, so the default clock accepts them until then.
     let options = X509VerifyOptions::new(webpki::ALL_VERIFICATION_ALGS);
     verify_chain(&chain(&["leaf", "intermediate-a"]), &bundles(), &options).unwrap();
 }
@@ -509,20 +509,57 @@ fn rejects_an_intermediate_without_key_cert_sign() {
 
 #[test]
 fn rejects_an_intermediate_that_is_not_a_ca() {
-    assert!(matches!(
+    assert_chain_error(
         verify(&["leaf", "intermediate-a-not-ca"]),
-        Err(X509SvidError::InvalidChain(_))
-    ));
+        X509VerificationErrorKind::IssuerNotCa,
+    );
+}
+
+#[test]
+fn rejects_a_path_that_violates_a_path_length_constraint() {
+    let leaf_below_two = ["leaf-below-a2", "intermediate-a2"];
+    verify(&[&leaf_below_two[..], &["intermediate-a"]].concat()).unwrap();
+    assert_chain_error(
+        verify(&[&leaf_below_two[..], &["intermediate-a-path-len-zero"]].concat()),
+        X509VerificationErrorKind::PathTooLong,
+    );
+}
+
+#[test]
+fn rejects_an_intermediate_with_an_unknown_critical_extension() {
+    assert_chain_error(
+        verify(&["leaf", "intermediate-a-unknown-critical"]),
+        X509VerificationErrorKind::UnsupportedCriticalExtension,
+    );
+}
+
+#[test]
+fn key_purpose_applies_to_intermediates() {
+    // The intermediate's EKU allows only clientAuth. webpki applies the purpose
+    // to every certificate on the path that has an EKU, not only the leaf.
+    let names = ["leaf", "intermediate-a-client-eku"];
+    for (purpose, accepted) in [
+        (X509KeyPurpose::Any, true),
+        (X509KeyPurpose::ClientAuth, true),
+        (X509KeyPurpose::ServerAuth, false),
+    ] {
+        let result = verify_chain(&chain(&names), &bundles(), &options().key_purpose(purpose));
+        if accepted {
+            result.unwrap_or_else(|e| panic!("{purpose:?}: {e}"));
+        } else {
+            assert_chain_error(result, X509VerificationErrorKind::KeyPurposeNotAllowed);
+        }
+    }
 }
 
 #[test]
 fn uri_name_constraints_fail_closed() {
     // rustls-webpki does not support URI name constraints and rejects any
     // URI SAN below one, including a SPIFFE ID inside the permitted subtree.
-    assert!(matches!(
+    assert_chain_error(
         verify(&["leaf", "intermediate-a-uri-constraint"]),
-        Err(X509SvidError::InvalidChain(_))
-    ));
+        X509VerificationErrorKind::NameConstraintViolated,
+    );
 }
 
 #[test]
