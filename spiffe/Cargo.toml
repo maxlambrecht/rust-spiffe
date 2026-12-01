@@ -14,7 +14,7 @@ keywords = ["spiffe", "spire", "identity", "x509", "jwt"]
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["x509-source", "jwt-source", "jwt-verify-rust-crypto", "broker-api"]
+features = ["x509-source", "x509-verify", "jwt-source", "jwt-verify-rust-crypto", "broker-api"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
@@ -28,6 +28,11 @@ zeroize = { version = "1", features = ["zeroize_derive"], optional = true }
 # X.509 parsing (optional)
 x509-parser = { version = "0.18", optional = true }
 pkcs8 = { version = "0.11", optional = true }
+
+# X.509-SVID chain verification (optional). No crypto backend: callers pass the
+# signature algorithms, for example from their rustls CryptoProvider.
+rustls-webpki = { version = "0.103.16", optional = true, default-features = false, features = ["std"] }
+rustls-pki-types = { version = "1.12", optional = true, default-features = false, features = ["std"] }
 
 # JWT data model and parsing (optional)
 serde = { version = "1", features = ["derive"], optional = true }
@@ -64,6 +69,8 @@ hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
 [dev-dependencies]
 # Test crypto helpers
 p256 = { version = "0.14", features = ["pkcs8"] }
+# Signature algorithms for X.509-SVID chain verification tests.
+rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "ring"] }
 
 # Test/util
 base64ct = "1"
@@ -86,6 +93,10 @@ transport-grpc = ["transport", "dep:tokio", "dep:tonic", "dep:tower", "dep:hyper
 
 # X.509 types + parsing.
 x509 = ["dep:x509-parser", "dep:pkcs8", "dep:zeroize"]
+
+# X.509-SVID chain verification against the bundle of the leaf's trust domain
+# (`svid::x509::verify_chain`). Adds no crypto backend.
+x509-verify = ["x509", "dep:rustls-webpki", "dep:rustls-pki-types"]
 
 # JWT types + token parsing (no signature verification).
 jwt = ["dep:serde", "dep:serde_json", "dep:time", "dep:base64ct", "dep:zeroize"]

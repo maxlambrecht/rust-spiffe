@@ -2101,6 +2101,8 @@ dependencies = [
  "pkcs8",
  "prost",
  "prost-types",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "thiserror",

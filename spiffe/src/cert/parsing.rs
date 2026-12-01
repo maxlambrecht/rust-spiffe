@@ -21,7 +21,7 @@ const MAX_URI_LENGTH: usize = 2048;
 /// A typical SPIFFE X.509-SVID chain contains 1-3 certificates (leaf + intermediate(s) + optional root).
 /// A limit of 16 certificates is conservative and sufficient for legitimate use cases while preventing
 /// resource exhaustion attacks from adversarial or malformed inputs.
-const MAX_CERT_CHAIN_LENGTH: usize = 16;
+pub(crate) const MAX_CERT_CHAIN_LENGTH: usize = 16;
 
 /// Takes a concatenated chain of DER-encoded certificates and parses it
 /// into a `Vec<Certificate>`.
