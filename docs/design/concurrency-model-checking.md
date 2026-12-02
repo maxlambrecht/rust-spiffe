@@ -115,8 +115,7 @@ Loom schedules its own mutexes, threads, and atomics. It cannot see
 build and are not available here. Tasks, `select!`, timers,
 `CancellationToken`, and abort need a Tokio runtime. Driving production
 `X509Source` or `MaterialWatcher` under `loom::model` would explore none of
-the operations that matter. Instrumenting production with ArcSwap and Tokio
-shims is not acceptable in this repository.
+the operations that matter.
 
 Each synchronization step is copied in production's order, with the same
 atomicity. Each opaque dependency is replaced with a Loom stand-in that offers
@@ -262,26 +261,16 @@ The canonical preemption bound is 3. All five defects show up at that bound.
 `defect-torn-observe` in the rotation scenario needs a bound of at least 3.
 Bound 4 is available for a slower look.
 
-Loom 0.7.3 `Builder::check` returns normally when it hits `max_permutations`
-or `max_duration`. That is a partial exploration reported as success. It also
-resumes from a checkpoint file when one is configured. `Builder::new()` reads
-those settings from `LOOM_*`.
+In Loom 0.7.3, `Builder::check` reports success when it stops at its
+permutation or time limit, and it can resume from a checkpoint. The harness
+clears those limits and the checkpoint, and ignores the `LOOM_*` variables that
+set them, so a successful run means exploration finished for that bound.
+Exceeding the branch limit panics, which counts as a failure. The settings are
+in [`loom-tests/README.md`](../../loom-tests/README.md#bounds).
 
-The harness sets the preemption bound from `SPIFFE_LOOM_PREEMPTION_BOUND`
-(default 3), clears both limits, sets no checkpoint file, and sets the
-checkpoint interval, branch limit, and thread limit to Loom's defaults.
-Inherited environment variables cannot truncate a run, weaken the bound, or
-resume from a stale checkpoint.
-
-With those settings, a successful return from the pinned `check` means
-exploration finished for that bound. Exceeding the branch limit panics, and
-the harness treats that panic as a failure.
-
-At bound 3 the harness also requires an exact interleaving count for each
-variant and scenario. The count is there to catch an accidental schedule
-point. It is not what makes the exploration complete. The counts match on
-macOS with Rust 1.88 and stable. CI runs this suite on Linux with Rust 1.88;
-a count that differs there fails the job.
+At bound 3 the harness also checks an exact interleaving count for each variant
+and scenario. The count catches an accidental schedule point; it isn't what
+makes the exploration complete.
 
 Results cover three revisions, two overlapping acquisitions, and the
 configured bound. Longer histories and deeper preemption are still open.
@@ -292,19 +281,8 @@ thread ids following spawn order.
 
 ## Keeping the model honest
 
-A change to a production function in the correspondence table updates the
-model in the same pull request, or the pull request says why the model is
-unaffected.
-
-A new synchronization step keeps production's order and atomicity. It does
-not add a lock, load, or atomic that the production step does not have.
-
-A new checked property comes with a defect that falsifies it for the expected
-reason. S2 is the exception already recorded above.
-
-Canonical counts change only with a reviewed model change, and the pull
-request says why. When production gains or loses behavior that the model
-abstracts, update the differences above.
-
-Production synchronization stays as it is. The model follows it. ArcSwap and
-Tokio shims do not belong in the published crates.
+Production synchronization stays as it is, and the model follows it. The rules
+for changing the model, including when it must be updated with production, are in
+[`loom-tests/README.md`](../../loom-tests/README.md#changing-the-model).
+When production gains or loses behavior the model abstracts, update the
+differences recorded above.

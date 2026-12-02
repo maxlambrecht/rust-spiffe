@@ -4,7 +4,7 @@
 
 ### Breaking changes
 
-- `DelegatedIdentityError::Transport` no longer includes the gRPC status message sent by the SPIRE agent in `Display` or `Debug`. `Display` is `gRPC status {code}`. `source()` now returns the status's own cause, if any, instead of the original `tonic::Status`, so the status's details and metadata are no longer reachable through the error source chain. A cause whose own chain reaches another gRPC status is dropped, since that status can carry the agent's text. This reverses the 0.11.0 change that preserved the original status. Migration: read the message with `GrpcStatusError::message()` from `TransportError::Status`, and treat it as untrusted. Requires `spiffe` 0.20.
+- `DelegatedIdentityError::Transport` no longer includes the status message sent by the SPIRE agent: it formats as `gRPC status {code}`, and `source()` returns only a local cause, never the `tonic::Status`. Migration: read the message with `GrpcStatusError::message()` from `TransportError::Status`, and treat it as untrusted. Requires `spiffe` 0.20.
 
 ## [0.11.0] - 2026-10-28
 

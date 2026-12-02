@@ -4,27 +4,15 @@
 
 ### Breaking changes
 
-- `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, such as a failed peer verification or authorization. Previously the rustls error was wrapped in `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`. Match `Error::Rustls` for a rejected handshake.
-
-- `TlsAcceptor::accept` and `TlsConnector::connect` are now generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`, so they accept any async transport, not only `TcpStream`. Calls that pass a `tokio::net::TcpStream` compile unchanged. Code that relied on the old `TcpStream` parameter type to infer a conversion, or that names the methods as values with an explicit function type, must now state the stream type. Convert a `std::net::TcpStream` with `tokio::net::TcpStream::from_std` instead of `try_into()`. `connect_addr` still connects over TCP.
-
-- `TlsConnector::connect_addr` takes `(server_name, addr)` instead of `(addr, server_name)`, matching `connect(server_name, stream)` and `tokio_rustls::TlsConnector::connect`, and `addr` is now `impl tokio::net::ToSocketAddrs` instead of `SocketAddr`. It accepts `"host:port"` and `(host, port)` as `TcpStream::connect` does, trying each resolved address. Swap the two arguments; a call with the old order does not compile. Pass the address string directly, as in `connect_addr(server_name, "127.0.0.1:8443")`, instead of `"...".parse()?`.
-
-- `Error::CertParse` carries the new opaque `CertParseError` instead of a `String`. It implements `Debug`, `Clone`, `Display` and `std::error::Error`, and its `source()` returns the `spiffe::cert::error::CertificateError`. The `Error` message still includes the payload and its cause, and the payload is not chained as the variant's `source()`. Patterns such as `Error::CertParse(_)` compile unchanged. Use `to_string()` for logs; to tell causes apart in code, downcast `source()` to `CertificateError` instead of comparing the former `String`.
-
-- With `spiffe-rustls` 0.12, a peer rejected by its verifiers fails the handshake with `Error::Rustls(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_)))` instead of `Error::Rustls(rustls::Error::Other(_))`. See the `spiffe-rustls` changelog.
-
-- Peer identity extraction returns `PeerIdentity` with no SPIFFE ID when the peer leaf has no subject alternative name extension, as it already did for a leaf whose SANs contain no SPIFFE URI. Previously it returned `Error::CertParse`. A leaf that cannot be parsed or has several URI SANs still returns `Error::CertParse`. With the `spiffe-rustls` verifiers, such peers are rejected during the handshake, so this affects only other TLS configurations. Call `identity.require_spiffe_id()`, which returns `Error::MissingSpiffeId`, instead of matching `Error::CertParse` for a leaf without a SAN extension.
+- `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, for example a failed peer verification or authorization, instead of `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`. With `spiffe-rustls` 0.12, a rejected peer is `Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::Other(_)))`; see the `spiffe-rustls` changelog.
+- `TlsAcceptor::accept` and `TlsConnector::connect` are generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`. Calls that pass a `tokio::net::TcpStream` compile unchanged. Migration: if the stream type was inferred from the old `TcpStream` parameter, state it, and convert a `std::net::TcpStream` with `tokio::net::TcpStream::from_std` instead of `try_into()`.
+- `TlsConnector::connect_addr` takes `(server_name, addr)` instead of `(addr, server_name)`, and `addr` is any `tokio::net::ToSocketAddrs`, such as `"host:port"`. Migration: swap the arguments; a call in the old order doesn't compile. Pass the address string directly instead of `"...".parse()?`.
+- `Error::CertParse` carries the opaque `CertParseError` instead of a `String`; its `source()` is the `spiffe::cert::error::CertificateError`. Patterns such as `Error::CertParse(_)` compile unchanged.
+- Peer identity extraction returns a `PeerIdentity` without a SPIFFE ID, instead of `Error::CertParse`, when the peer leaf has no subject alternative name extension. The `spiffe-rustls` verifiers already reject such peers. Migration: call `identity.require_spiffe_id()`, which returns `Error::MissingSpiffeId`.
 
 ### Changed
 
-- Depends on `spiffe` with the `x509` feature only, instead of `x509-source`, so the library no longer pulls in the Workload API client (`tonic`, `prost`, `hyper`, `tower`). `X509Source` still comes from `spiffe`. A direct dependency on `spiffe-rustls` enables it as before; otherwise enable the `x509-source` feature of `spiffe` yourself.
-
-### Docs
-
-- The README and crate docs call `spiffe-rustls` configuration transport-agnostic instead of runtime-agnostic: it needs a Tokio runtime, but not TCP.
-- README examples keep a clone of the `X509Source` passed to `mtls_client` and shut it down; established TLS sessions are not affected.
-- The README notes that new handshakes fail after that shutdown, because `spiffe-rustls` now defaults to `TerminalSourcePolicy::FailClosed`.
+- Depends on `spiffe` with only the `x509` feature, so it no longer pulls in the Workload API client (`tonic`, `prost`, `hyper`, `tower`). If you use `X509Source` without depending on `spiffe-rustls`, enable `spiffe`'s `x509-source` feature yourself.
 
 ## [0.7.0] - 2026-10-28
 

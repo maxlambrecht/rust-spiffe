@@ -423,37 +423,26 @@ Use this mode when:
 
 ## Source initialization
 
-Both source builders synchronize before returning. A fixed `.endpoint(...)` URI
-is parsed once during `build()`; invalid syntax or unsupported schemes return
-`Source(WorkloadApiError::Endpoint(_))` before any connection attempt. Without
-`.endpoint(...)` or `.client_factory(...)`, `build()` reads `SPIFFE_ENDPOINT_SOCKET`
-once in the same way: an unset, non-Unicode or invalid value fails immediately, and
-the resolved endpoint is used for the life of the source, including reconnects.
-Valid TCP endpoints with absent services and Unix endpoints with absent sockets
-still retry.
-Use a URI such as `unix:/tmp/spire-agent/public/api.sock`, rather than a bare path.
-Unix paths are percent-decoded once: `unix:///tmp/agent%20sock` is the socket file
-`agent sock`. Write a literal `%` as `%25`. `%2F` is rejected, not treated as a directory separator.
+`X509Source` and `JwtSource` finish their first synchronization before `build()` returns.
 
-During initial synchronization, `UNIMPLEMENTED` from `FetchX509SVID` or
-`FetchJWTBundles` returns the source-specific `UnsupportedRpc` error. It identifies
-the method and retains the original gRPC error, including its status code and
-cause. This applies to headers and stream trailers before the first accepted
-item, including a subsequent startup attempt. `INVALID_ARGUMENT` from the
-required RPC or the client factory also fails construction without retry.
-Correct the endpoint or server/profile configuration and build a new source
-after either terminal failure.
+The endpoint is resolved once, during `build()`: from `.endpoint(...)`, or from
+`SPIFFE_ENDPOINT_SOCKET` when neither `.endpoint(...)` nor `.client_factory(...)` is set. A
+missing or invalid endpoint fails immediately; an endpoint whose agent isn't reachable yet is
+retried. The source keeps using that endpoint, including when it reconnects. Write Unix
+endpoints as URIs such as `unix:/tmp/spire-agent/public/api.sock`. The path is
+percent-decoded once, so `unix:///tmp/agent%20sock` is the socket `agent sock`; write a
+literal `%` as `%25`.
 
-`Unavailable`, connection/HTTP2 failures, `DeadlineExceeded`, `PermissionDenied`,
-`NoIdentityIssued`, `Unauthenticated`, `Internal`, `Unknown`, and `Cancelled` remain
-retriable. Rejected malformed/over-limit responses retain their existing rejection
-and retry contract. Custom factory errors, including `UNIMPLEMENTED` and endpoint
-errors, are retried with backoff.
+Two startup failures can't be fixed by retrying and are returned right away:
+`UNIMPLEMENTED` from the required RPC, as the source's `UnsupportedRpc` error, and
+`INVALID_ARGUMENT` from that RPC or the client factory. Fix the configuration and build a
+new source. Everything else, including an unreachable agent, `PermissionDenied` and "no
+identity issued", is retried with backoff. After the first synchronization, those two errors
+cause a reconnect instead, and the source keeps its material.
 
-By default `build()` waits indefinitely, including for an unregistered workload.
-`initial_sync_timeout(...)` bounds the whole startup. On expiry the error carries the
-most recent recoverable failure observed before it was returned, which is a diagnostic,
-not necessarily what the pending attempt was waiting on:
+By default `build()` waits indefinitely, including for a workload that isn't registered yet.
+`initial_sync_timeout(...)` bounds startup, and the timeout carries the latest failure as a
+clue:
 
 ```rust
 use spiffe::{X509Source, X509SourceError};
@@ -473,19 +462,8 @@ match X509Source::builder()
 }
 ```
 
-The timeout does not change which failures are retried. See the startup policy for
-bounding, cancelling and application-managed retries.
-
-After readiness, both statuses trigger reconnection with backoff and leave the
-snapshot and its permission unchanged. Existing withdrawals and normal usability
-checks still apply.
-
-See [Workload API startup policy](../docs/workload-api-startup.md) for the full
-classification and recovery contract, including
-[bounding and cancelling startup](../docs/workload-api-startup.md#bounding-and-cancelling-startup),
-[application-managed retries](../docs/workload-api-startup.md#application-managed-retries),
-[preliminary probes](../docs/workload-api-startup.md#preliminary-probes), and
-[Kubernetes](../docs/workload-api-startup.md#kubernetes).
+See [Workload API startup](../docs/workload-api-startup.md) for the full classification,
+cancellation, application-managed retries, preliminary probes and Kubernetes.
 
 ## Source shutdown
 

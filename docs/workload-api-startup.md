@@ -38,48 +38,25 @@ Readiness means different things for the two sources:
 | Other custom factory errors, including endpoint errors returned by the factory | Retry with backoff, including repeated identical errors | Retry with backoff |
 | `initial_sync_timeout(...)` elapsed while retrying or while an attempt is pending | Return `InitialSyncTimeout { last_error }` | Not applicable: the deadline bounds construction only |
 
-The required monitored methods are `/SpiffeWorkloadAPI/FetchX509SVID` for X.509 and
-`/SpiffeWorkloadAPI/FetchJWTBundles` for JWT bundles. `UnsupportedRpc` covers errors
-at RPC establishment/response headers and response trailers before the first
-accepted item, including reconnects within initial synchronization. Its cause is
-the original `WorkloadApiError::Transport` status, preserving code, message, and
-the diagnostic source. A factory's `Unimplemented` has no demonstrated relationship
-to the required RPC and does not produce `UnsupportedRpc`.
+A few details the table leaves out:
 
-Fixed endpoints use the existing SPIFFE `Endpoint::parse` grammar: Unix absolute
-socket URIs or TCP IP-address/port URIs, without user info, query, or fragment.
-The builder validates during its fallible `build()` call and stores a parsed
-endpoint in the built-in factory. No identical parsing is repeated on reconnect.
-The last `endpoint()` or `client_factory()` setter wins. Builder Debug and endpoint
-validation errors do not echo endpoint credentials. Custom factory futures remain
-opaque: they are called on every attempt and their errors are retried.
-
-When neither setter is used, `build()` reads and parses `SPIFFE_ENDPOINT_SOCKET`
-once, before any connection attempt, with the same grammar. A missing, non-Unicode
-or malformed value is an endpoint configuration error: it is returned on the first
-poll, without retries or metrics, because backoff cannot correct it. A valid value
-whose agent or socket is not yet available is a temporary infrastructure failure
-and is retried like a fixed endpoint. The resolved endpoint is reused for the life
-of the source: initial attempts, steady-state reconnects, and `JwtSource`'s lazily
-created JWT-SVID client all connect to it, and later changes to the variable are not
-read. This matches go-spiffe and java-spiffe, which also resolve the address once.
-`WorkloadApiClient::connect_env()` is unchanged and still reads the variable on each
-call.
-
-Failing startup on `Unimplemented` is a library policy for a required operation,
-not proof that every deployment will keep returning it forever. A temporarily
-disabled profile or rolling deployment that returns it before readiness now
-requires a fresh build attempt after the service is corrected. Unsupported
-profiles on older SPIRE versions and custom implementations fail with useful
-diagnostics instead of silently waiting.
-
-After readiness, `InvalidArgument` and `Unimplemented` trigger reconnection
-with backoff and leave the snapshot and its permission unchanged. Existing
-withdrawals and normal usability checks, including expiry where applicable,
-still apply. The supervisor stays running, and source health continues to
-describe material usability and supervisor liveness. TLS terminal closure
-policies and established connection lifetimes are unchanged. Retrying
-`InvalidArgument` after readiness is a deliberate availability exception. [SPIFFE Workload Endpoint §6](https://github.com/spiffe/spiffe/blob/88f6cddc4a6ab7998d9664f692fced0290d18f53/standards/SPIFFE_Workload_Endpoint.md#6-error-codes)
+- The required RPC is `FetchX509SVID` for `X509Source` and `FetchJWTBundles` for
+  `JwtSource`. `UnsupportedRpc` covers `Unimplemented` from it at any point before the
+  first accepted response, and keeps the original `WorkloadApiError::Transport` as its
+  cause. `Unimplemented` from a client factory isn't about that RPC, so it's retried.
+- The endpoint uses the `Endpoint::parse` grammar: an absolute Unix socket URI or a TCP
+  IP-address and port URI, without user info, query or fragment. It's parsed once in
+  `build()`, from `.endpoint(...)` or `SPIFFE_ENDPOINT_SOCKET`, and reused for every
+  connection the source makes, including `JwtSource`'s JWT-SVID client. go-spiffe and
+  java-spiffe also resolve the address once. If both `.endpoint(...)` and
+  `.client_factory(...)` are set, the last one wins. Errors don't echo endpoint
+  credentials. A custom factory is called on every attempt, and its errors are retried.
+- Failing startup on `Unimplemented` means a profile that's disabled only briefly, for
+  example during a rolling deployment, needs a new `build()` once it's fixed. In
+  exchange, an unsupported profile fails with a clear error instead of waiting forever.
+- After readiness, retrying `InvalidArgument` is a deliberate choice for availability:
+  the source keeps serving its material while it reconnects, and the usual withdrawal
+  and expiry checks still apply.
 
 ## Bounding and cancelling startup
 
@@ -152,7 +129,9 @@ exit non-zero on `InitialSyncTimeout`, so the restart policy and its backoff app
 Do not treat `is_healthy() == false` immediately after `Ok` as a startup failure:
 health also reflects supervisor liveness, which can lag construction briefly.
 
-Startup classification follows the endpoint guidance for unsupported
-operations, availability, and provisioning. [SPIFFE Workload Endpoint Appendix A](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#appendix-a-list-of-error-codes)
+## References
 
-Authoritative withdrawal follows the Workload API. [SPIFFE Workload API](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md)
+- [SPIFFE Workload Endpoint, error codes](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#appendix-a-list-of-error-codes),
+  which the startup classification follows.
+- [SPIFFE Workload API](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md),
+  which defines withdrawal.
