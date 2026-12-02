@@ -665,3 +665,71 @@ fn jwt_temporal_clock_read_once_and_failure() {
         ));
     }
 }
+
+// Retaining the claim set must not change which tokens parse or verify. The
+// expected outcomes were recorded against the parser before retention existed.
+// Each unusual payload is one where reading every claim into a JSON value could
+// otherwise add a rejection.
+#[test]
+fn jwt_claim_retention_preserves_acceptance() {
+    let fixture = Fixture::es256();
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let base = r#""sub":"spiffe://example.org/service","aud":"audience","exp":2000000600"#;
+    let cases = [
+        (String::new(), true),
+        (r#","x":1e400"#.to_owned(), true),
+        (r#","x":-1e400"#.to_owned(), true),
+        (r#","x":"\ud800""#.to_owned(), true),
+        (format!(r#","x":{deep}"#), true),
+        (r#","x":1,"x":2"#.to_owned(), true),
+        (r#","iat":1,"iat":2"#.to_owned(), true),
+        // The verification backend's own claim parser rejects a duplicate `iss`.
+        (r#","iss":"a","iss":"b""#.to_owned(), false),
+        (r#","iat":"later","nbf":1999999999,"iss":1,"jti":{}"#.to_owned(), true),
+        (r#","iat":null,"iss":null,"jti":null"#.to_owned(), true),
+        (
+            r#","act":{"sub":"spiffe://example.org/actor","act":{"sub":"spiffe://example.org/root"}}"#
+                .to_owned(),
+            true,
+        ),
+        (r#","sub":"spiffe://example.org/other""#.to_owned(), false),
+        (r#","nbf":null"#.to_owned(), false),
+        (r#","nbf":"1""#.to_owned(), false),
+    ];
+    for (extra, verifies) in &cases {
+        let token = fixture.sign(JwtAlg::ES256, HEADER, &format!("{{{base}{extra}}}"));
+        let parsed = JwtSvid::parse_insecure(&token);
+        if extra.contains(r#""sub":"spiffe://example.org/other""#) {
+            assert!(
+                matches!(parsed, Err(JwtSvidError::InvalidJson(_))),
+                "{extra}"
+            );
+        } else {
+            parsed.unwrap_or_else(|e| panic!("parse {extra}: {e}"));
+        }
+        assert_eq!(fixture.validate(&token, 0).is_ok(), *verifies, "{extra}");
+    }
+
+    // A claims array is not a JWT claim set, but the required-claims parser
+    // accepts the sequence form. Parse-only accepts it and verification rejects it.
+    let token = fixture.sign(
+        JwtAlg::ES256,
+        HEADER,
+        r#"["spiffe://example.org/service","audience",2000000600]"#,
+    );
+    JwtSvid::parse_insecure(&token).unwrap();
+    assert!(matches!(
+        fixture.validate(&token, 0),
+        Err(JwtSvidError::InvalidNotBefore)
+    ));
+
+    // Invalid UTF-8 inside a claim other than `sub`, `aud` and `exp`.
+    let claims = [format!("{{{base},\"x\":\"").as_bytes(), &[0xff], b"\"}"].concat();
+    let token = format!(
+        "{}.{}.{}",
+        b64(HEADER.as_bytes()),
+        b64(&claims),
+        b64(b"sig")
+    );
+    JwtSvid::parse_insecure(&token).unwrap();
+}
