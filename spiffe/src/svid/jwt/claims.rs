@@ -4,13 +4,14 @@
 //! reads the same decoded payload a second time and never rejects. A claim that
 //! cannot be read reliably is recorded as such, and its accessor reports an error.
 
+use std::cell::Cell;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
-use serde_json::Value;
+use serde_json::{Map, Number, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -29,6 +30,12 @@ pub enum JwtClaimError {
     /// The claim name appears more than once in the claim set.
     #[error("JWT claim '{0}' appears more than once")]
     Duplicate(String),
+
+    /// The claim's value contains an object, at any depth, with a repeated member
+    /// name. The value is not read, since picking one of the members would hide
+    /// the other. The error names only the top-level claim.
+    #[error("JWT claim '{0}' contains an object with a repeated member name")]
+    DuplicateMember(String),
 
     /// The claim value cannot be held by [`serde_json::Value`]: a number outside
     /// the `f64` range, a lone UTF-16 surrogate escape, or nesting deeper than
@@ -72,6 +79,7 @@ pub(super) struct RetainedClaims {
 enum ClaimEntry {
     Value(Value),
     Duplicate,
+    DuplicateMember,
     Unrepresentable,
 }
 
@@ -114,10 +122,7 @@ impl ClaimSet {
                         "iat" => retained.iat = numeric_date(raw.get()),
                         _ => {}
                     }
-                    entry.insert(
-                        serde_json::from_str(raw.get())
-                            .map_or(ClaimEntry::Unrepresentable, ClaimEntry::Value),
-                    );
+                    entry.insert(claim_value(raw.get()));
                 }
             }
         }
@@ -137,6 +142,9 @@ impl ClaimSet {
             None => Ok(None),
             Some(ClaimEntry::Value(value)) => Ok(Some(value)),
             Some(ClaimEntry::Duplicate) => Err(JwtClaimError::Duplicate(name.to_owned())),
+            Some(ClaimEntry::DuplicateMember) => {
+                Err(JwtClaimError::DuplicateMember(name.to_owned()))
+            }
             Some(ClaimEntry::Unrepresentable) => {
                 Err(JwtClaimError::Unrepresentable(name.to_owned()))
             }
@@ -252,4 +260,150 @@ pub(super) fn numeric_date(text: &str) -> Option<OffsetDateTime> {
         return None;
     }
     OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
+}
+
+/// Builds a claim's value as `serde_json::from_str` would, except that an object
+/// with a repeated member name, at any depth, is reported instead of resolved.
+/// `serde_json::Value` keeps the last member, which would hide the others.
+fn claim_value(text: &str) -> ClaimEntry {
+    let duplicate = Cell::new(false);
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let value = StrictValue {
+        duplicate: &duplicate,
+    }
+    .deserialize(&mut deserializer)
+    .and_then(|value| deserializer.end().map(|()| value));
+    match value {
+        Ok(value) => ClaimEntry::Value(value),
+        Err(_) if duplicate.get() => ClaimEntry::DuplicateMember,
+        Err(_) => ClaimEntry::Unrepresentable,
+    }
+}
+
+/// Deserializes a JSON value like `serde_json::Value`, failing on a repeated
+/// object member name and recording that in `duplicate`.
+#[derive(Clone, Copy)]
+struct StrictValue<'a> {
+    duplicate: &'a Cell<bool>,
+}
+
+impl<'de> DeserializeSeed<'de> for StrictValue<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for StrictValue<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::Number(v.into()))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::Number(v.into()))
+    }
+
+    // As `serde_json::Value`: a value `Number` cannot hold becomes `null`.
+    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+        Ok(Number::from_f64(v).map_or(Value::Null, Value::Number))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        self.deserialize(deserializer)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = seq.next_element_seed(self)? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut values = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if values.contains_key(&key) {
+                self.duplicate.set(true);
+                return Err(serde::de::Error::custom("repeated object member name"));
+            }
+            let value = map.next_value_seed(self)?;
+            values.insert(key, value);
+        }
+        Ok(Value::Object(values))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claim_value_matches_serde_json_without_repeated_members() {
+        for text in [
+            "null",
+            "true",
+            "0",
+            "-1",
+            "18446744073709551615",
+            "-9223372036854775808",
+            "1.5",
+            "1e300",
+            "-0.0",
+            r#""plain""#,
+            r#""esc\u00e9\n\"q\"""#,
+            "[]",
+            "{}",
+            r#"[1,"a",{"k":[null,{"k":true}]}]"#,
+            r#"{"a":{"x":1},"b":{"x":2},"c":[{"x":3},{"x":4}]}"#,
+        ] {
+            let expected: Value = serde_json::from_str(text).unwrap();
+            assert!(
+                claim_value(text) == ClaimEntry::Value(expected),
+                "differs for {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn claim_value_reports_a_repeated_member_at_any_depth() {
+        for text in [
+            r#"{"a":1,"a":1}"#,
+            r#"{"x":{"a":1,"a":2}}"#,
+            r#"[{"a":1},{"b":1,"b":2}]"#,
+            r#"{"x":[[{"a":{"b":1,"b":1}}]]}"#,
+        ] {
+            assert!(
+                claim_value(text) == ClaimEntry::DuplicateMember,
+                "not reported for {text}"
+            );
+        }
+    }
 }
