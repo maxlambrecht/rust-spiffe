@@ -52,19 +52,12 @@ pub enum JwtClaimError {
     /// by name. The required `sub`, `aud` and `exp` claims are still available.
     #[error("JWT claim set cannot be read as a JSON object")]
     UnreadableClaimSet,
-
-    /// The claims were deserialized directly through `serde`, which retains only
-    /// `sub`, `aud` and `exp`. Only [`JwtSvid`](super::JwtSvid) parsing retains the
-    /// claim set.
-    #[error("JWT claims other than 'sub', 'aud' and 'exp' were not retained")]
-    NotRetained,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ClaimSet {
     Retained(RetainedClaims),
     Unreadable,
-    NotRetained,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -92,7 +85,6 @@ impl fmt::Debug for ClaimSet {
                 .field(&retained.claims.keys().collect::<Vec<_>>())
                 .finish(),
             Self::Unreadable => f.write_str("Unreadable"),
-            Self::NotRetained => f.write_str("NotRetained"),
         }
     }
 }
@@ -133,7 +125,6 @@ impl ClaimSet {
         match self {
             Self::Retained(retained) => Ok(retained),
             Self::Unreadable => Err(JwtClaimError::UnreadableClaimSet),
-            Self::NotRetained => Err(JwtClaimError::NotRetained),
         }
     }
 

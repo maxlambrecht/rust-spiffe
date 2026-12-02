@@ -31,7 +31,7 @@ use std::marker::PhantomData;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use serde::{de, Deserialize, Deserializer, Serialize};
+use serde::{de, Deserialize, Deserializer};
 use thiserror::Error;
 use time::OffsetDateTime;
 use zeroize::Zeroize;
@@ -402,19 +402,13 @@ impl AsRef<str> for Token {
 /// the token was accepted: a token with a malformed optional claim still parses,
 /// and only that claim's accessor reports the error.
 ///
-/// Only [`JwtSvid`] parsing retains the claim set. A `Claims` value deserialized
-/// directly through `serde` holds only `sub`, `aud` and `exp`, and its other
-/// accessors return [`JwtClaimError::NotRetained`]. Serialization emits only
-/// `sub`, `aud` and `exp`.
-///
 /// `Debug` output shows `sub`, `aud` and `exp`, and the names but not the values
 /// of the other claims.
-#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Claims {
     sub: String,
     aud: Vec<String>,
     exp: i64,
-    #[serde(skip)]
     set: ClaimSet,
 }
 
@@ -512,26 +506,9 @@ impl Claims {
     /// - [`JwtClaimError::Unrepresentable`] if [`serde_json::Value`] cannot hold
     ///   the value,
     /// - [`JwtClaimError::UnreadableClaimSet`] if the claim set is not a JSON
-    ///   object of valid UTF-8,
-    /// - [`JwtClaimError::NotRetained`] if these claims were deserialized
-    ///   directly through `serde`.
+    ///   object of valid UTF-8.
     pub fn claim(&self, name: &str) -> Result<Option<&serde_json::Value>, JwtClaimError> {
         self.set.get(name)
-    }
-}
-
-/// Deserializes and checks only `sub`, `aud` and `exp`, as before the claim set
-/// was retained. The other accessors of the result return
-/// [`JwtClaimError::NotRetained`].
-impl<'de> Deserialize<'de> for Claims {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let RequiredClaims { sub, aud, exp } = RequiredClaims::deserialize(deserializer)?;
-        Ok(Self {
-            sub,
-            aud,
-            exp,
-            set: ClaimSet::NotRetained,
-        })
     }
 }
 
@@ -1352,21 +1329,6 @@ mod tests {
     }
 
     #[test]
-    fn claims_serde_impls_keep_required_claims_only() {
-        let json = format!(r#"{{{REQUIRED},"iat":1,"act":{{"sub":"x"}}}}"#);
-        let claims: Claims = serde_json::from_str(&json).unwrap();
-        assert_eq!(claims.sub(), "spiffe://example.org/service");
-        assert_eq!(claims.claim("act"), Err(JwtClaimError::NotRetained));
-        assert_eq!(claims.iat(), Err(JwtClaimError::NotRetained));
-
-        let parsed = claims_of(r#","iat":1,"act":{"sub":"x"}"#);
-        assert_eq!(
-            serde_json::to_value(&parsed).unwrap(),
-            serde_json::json!({"sub":"spiffe://example.org/service","aud":["aud1"],"exp":u32::MAX})
-        );
-    }
-
-    #[test]
     fn claims_debug_lists_names_not_values() {
         let svid = JwtSvid::parse_insecure(&mk_token(
             r#"{"alg":"ES256","kid":"k1"}"#,
@@ -1792,12 +1754,11 @@ mod test {
         alg: Algorithm,
         encoding_key: &EncodingKey,
     ) -> String {
-        let claims = Claims {
-            sub,
-            aud,
-            exp,
-            set: ClaimSet::NotRetained,
-        };
+        let claims = serde_json::Map::from_iter([
+            ("sub".to_owned(), sub.into()),
+            ("aud".to_owned(), aud.into()),
+            ("exp".to_owned(), exp.into()),
+        ]);
 
         let mut header = Header::new(alg);
         header.typ = typ;
