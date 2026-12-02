@@ -91,6 +91,7 @@ pub enum X509SourceError {
     /// resource limits. The error includes the kind of limit, the configured limit, and
     /// the actual value that exceeded it.
     #[error("resource limit exceeded: {kind} (limit={limit}, actual={actual})")]
+    #[non_exhaustive]
     ResourceLimitExceeded {
         /// The kind of limit that was exceeded.
         kind: LimitKind,

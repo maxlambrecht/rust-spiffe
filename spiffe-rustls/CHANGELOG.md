@@ -18,6 +18,7 @@
 - Peer rejections are reported to rustls as `rustls::Error::InvalidCertificate(CertificateError::Other(_))`, so the peer gets a `certificate_unknown` alert. Failures on the verifying side, such as `SourceClosed`, stay `rustls::Error::Other(_)` with `handshake_failure`. Both wrap the `spiffe_rustls::Error`. Migration: match both arms when reading a rejection; see "Handshake errors" in the README.
 - `spiffe-rustls` no longer installs a process-default `CryptoProvider`. Each `build()` uses the provider passed to the new `crypto_provider(...)` setter, else the process default, else the enabled backend's provider, for that configuration only. Migration: applications with both `ring` and `aws-lc-rs` enabled on `rustls` that relied on this crate installing a default must install one at startup; see "Crypto provider" in the README.
 - Removed `Error` variants the crate no longer returns: `NoSvid`, `Rustls` (with `impl From<rustls::Error>`), `EmptyRootStore` and `MultipleSpiffeIds`. Removed the `authorizer::TrustDomains` alias, deprecated since 0.4.1; use `TrustDomainAllowList`.
+- `Error::PendingRevision` is non-exhaustive. Migration: match `{ source_revision, applied_revision, .. }`.
 
 ### Deprecated
 

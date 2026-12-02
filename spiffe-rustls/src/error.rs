@@ -101,6 +101,7 @@ pub enum Error {
 
     /// An accepted source revision has not yet been converted. Old trust is blocked.
     #[error("source revision {source_revision} is pending (TLS applied {applied_revision})")]
+    #[non_exhaustive]
     PendingRevision {
         /// Current authoritative revision.
         source_revision: u64,
