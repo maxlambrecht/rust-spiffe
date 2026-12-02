@@ -88,7 +88,9 @@ mod source;
 mod supervisor;
 mod types;
 
-pub use builder::{JwtSourceBuilder, ReconnectConfig, ResourceLimits};
+#[cfg(test)]
+pub(crate) use builder::ReconnectConfig;
+pub use builder::{JwtSourceBuilder, ResourceLimits};
 pub use errors::{JwtSourceError, LimitKind, MetricsErrorKind};
 pub use metrics::MetricsRecorder;
 pub use source::{JwtSource, JwtSourceState, JwtSourceUpdates};

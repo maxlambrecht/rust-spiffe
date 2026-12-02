@@ -9,6 +9,7 @@
 - `Claims` no longer implements `Serialize` or `Deserialize`. Migration: get claims from a parsed `JwtSvid` with `claims()`.
 - `JwtSvid::expiry()` and `Claims::exp()` return `std::time::SystemTime` instead of `time::OffsetDateTime` and `i64`, and `time` is no longer a public dependency. Parsing rejects an `exp` that `SystemTime` can't represent on the platform with `JwtSvidError::InvalidExpiration`. Migration: use `SystemTime`, or `duration_since(UNIX_EPOCH)` for Unix seconds.
 - Removed `X509BundleSet::bundle_for` and `JwtBundleSet::bundle_for`, deprecated since 0.9.0. Migration: use `get` or `get_ref`.
+- `x509_source::ReconnectConfig`, `jwt_source::ReconnectConfig` and the root aliases `X509ReconnectConfig` and `JwtReconnectConfig` are no longer public; no public API used them. Migration: set backoff with the builders' `reconnect_backoff(min, max)`.
 
 ### Changed
 

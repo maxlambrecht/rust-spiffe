@@ -107,7 +107,7 @@ mod source;
 mod supervisor;
 mod types;
 
-pub use builder::{ReconnectConfig, ResourceLimits, X509SourceBuilder};
+pub use builder::{ResourceLimits, X509SourceBuilder};
 pub use errors::{LimitKind, MetricsErrorKind, X509SourceError, X509UpdateRejection};
 pub use metrics::MetricsRecorder;
 pub use source::{X509Source, X509SourceState, X509SourceUpdates};

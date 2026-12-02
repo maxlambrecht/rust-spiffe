@@ -15,9 +15,8 @@ use std::time::Duration;
 /// to prevent synchronized reconnect storms in high-concurrency scenarios.
 ///
 /// If `min_backoff > max_backoff`, they will be swapped to ensure valid configuration.
-#[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
-pub struct ReconnectConfig {
+pub(crate) struct ReconnectConfig {
     /// Initial delay before retrying.
     pub min_backoff: Duration,
     /// Maximum delay between retries.
@@ -39,7 +38,7 @@ impl ReconnectConfig {
     /// `min_backoff` is the initial retry delay and `max_backoff` is the cap. If
     /// `min_backoff > max_backoff`, the values are swapped when the source is built.
     #[must_use]
-    pub const fn new(min_backoff: Duration, max_backoff: Duration) -> Self {
+    pub(crate) const fn new(min_backoff: Duration, max_backoff: Duration) -> Self {
         Self {
             min_backoff,
             max_backoff,
