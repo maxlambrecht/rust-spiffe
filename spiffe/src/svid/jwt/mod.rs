@@ -499,13 +499,16 @@ impl Claims {
     ///
     /// Any claim can be read, including registered claims such as `sub` or `nbf`
     /// and nested objects such as `act`. Names match after JSON unescaping and are
-    /// case-sensitive. Numbers outside the `i64` and `u64` ranges are held as
-    /// `f64`, as [`serde_json::Value`] does.
+    /// case-sensitive. Fractional numbers, and integers outside the `i64` and `u64`
+    /// ranges, are held as `f64`, as [`serde_json::Value`] does, so use
+    /// [`Self::nbf`] and [`Self::iat`] for exact times.
     ///
     /// # Errors
     ///
     /// Returns:
     /// - [`JwtClaimError::Duplicate`] if the name appears more than once,
+    /// - [`JwtClaimError::DuplicateMember`] if the value contains an object with a
+    ///   repeated member name,
     /// - [`JwtClaimError::Unrepresentable`] if [`serde_json::Value`] cannot hold
     ///   the value,
     /// - [`JwtClaimError::UnreadableClaimSet`] if the claim set is not a JSON
@@ -1272,6 +1275,30 @@ mod tests {
         assert_eq!(claims.claim("x"), Err(JwtClaimError::Duplicate("x".into())));
         assert_eq!(claims.iat(), Err(JwtClaimError::Duplicate("iat".into())));
         assert_eq!(claims.jti(), Err(JwtClaimError::Duplicate("jti".into())));
+        assert_eq!(
+            claims.claim("sub").unwrap().unwrap(),
+            "spiffe://example.org/service"
+        );
+    }
+
+    #[test]
+    fn claims_nested_duplicate_members_are_not_resolved() {
+        let claims = claims_of(
+            r#","act":{"sub":"spiffe://example.org/admin","sub":"spiffe://example.org/user"},"groups":[{"role":"a-canary","role":"b-canary"}],"deep":{"a":{"b":1,"b":2}},"ok":{"a":{"x":1},"b":{"x":2}},"jti":"id-1""#,
+        );
+        for name in ["act", "groups", "deep"] {
+            let err = claims.claim(name).unwrap_err();
+            assert_eq!(err, JwtClaimError::DuplicateMember(name.into()));
+            let text = format!("{err} {err:?}");
+            for leaked in ["admin", "user", "role", "canary", "\"b\""] {
+                assert!(!text.contains(leaked), "{leaked} in {text}");
+            }
+        }
+        // The same name in different objects is not a duplicate, and sibling
+        // claims stay readable.
+        let ok = claims.claim("ok").unwrap().unwrap();
+        assert_eq!(ok.pointer("/b/x").unwrap(), 2);
+        assert_eq!(claims.jti(), Ok(Some("id-1")));
         assert_eq!(
             claims.claim("sub").unwrap().unwrap(),
             "spiffe://example.org/service"
