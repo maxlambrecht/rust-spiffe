@@ -85,7 +85,11 @@ pub enum WorkloadApiError {
     NoIdentityIssued,
 
     /// The Workload API denied the request for other permission reasons.
-    #[error("permission denied: {0}")]
+    ///
+    /// The field holds the status message sent by the Workload API. It is untrusted:
+    /// it has no length limit and may contain credentials or control characters.
+    /// `Display` and `Debug` omit it; take care when reading the field directly.
+    #[error("permission denied")]
     PermissionDenied(String),
 
     /// No JWT-SVID found with the requested hint.
@@ -122,8 +126,8 @@ pub enum WorkloadApiError {
     SpiffeId(#[from] SpiffeIdError),
 }
 
-// Written by hand so that `NotUnicodeEndpointSocket` can omit its value. Every
-// other variant is formatted as `#[derive(Debug)]` would format it.
+// Written by hand so that `NotUnicodeEndpointSocket` and `PermissionDenied` can omit
+// their values. Every other variant is formatted as `#[derive(Debug)]` would format it.
 impl fmt::Debug for WorkloadApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -144,9 +148,11 @@ impl fmt::Debug for WorkloadApiError {
                 .finish(),
             Self::Endpoint(inner) => f.debug_tuple("Endpoint").field(inner).finish(),
             Self::NoIdentityIssued => f.write_str("NoIdentityIssued"),
-            Self::PermissionDenied(inner) => {
-                f.debug_tuple("PermissionDenied").field(inner).finish()
-            }
+            // The message comes from the Workload API and may contain credentials.
+            Self::PermissionDenied(_) => f
+                .debug_tuple("PermissionDenied")
+                .field(&format_args!("<redacted>"))
+                .finish(),
             Self::HintNotFound(inner) => f.debug_tuple("HintNotFound").field(inner).finish(),
             #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
             Self::Transport(inner) => f.debug_tuple("Transport").field(inner).finish(),
@@ -204,7 +210,7 @@ impl WorkloadApiError {
             return Self::PermissionDenied(msg.to_owned());
         }
 
-        Self::Transport(TransportError::from_status(status))
+        Self::Transport(TransportError::from_tonic_status(status))
     }
 }
 
@@ -226,11 +232,48 @@ mod tests {
     }
 
     #[test]
-    fn permission_denied_preserves_the_status_message() {
-        let err = WorkloadApiError::from_status(tonic::Status::permission_denied("nope"));
+    fn permission_denied_keeps_the_message_out_of_display_and_debug() {
+        let err = WorkloadApiError::from_status(tonic::Status::permission_denied(
+            "message-canary token=secret",
+        ));
 
         assert!(!err.is_invalid_argument());
-        assert!(matches!(err, WorkloadApiError::PermissionDenied(message) if message == "nope"));
+        assert_eq!(err.to_string(), "permission denied");
+        assert_eq!(format!("{err:?}"), "PermissionDenied(<redacted>)");
+        assert_eq!(format!("{err:#?}"), "PermissionDenied(\n    <redacted>,\n)");
+        assert!(std::error::Error::source(&err).is_none());
+        assert!(matches!(
+            err,
+            WorkloadApiError::PermissionDenied(message) if message == "message-canary token=secret"
+        ));
+    }
+
+    #[test]
+    fn transport_status_keeps_the_message_out_of_display_debug_and_source_chain() {
+        let mut status = tonic::Status::with_details(
+            tonic::Code::Unavailable,
+            "message-canary token=secret",
+            b"details-canary".as_slice().into(),
+        );
+        status.metadata_mut().insert(
+            "metadata-key-canary",
+            "metadata-value-canary".parse().unwrap(),
+        );
+        let err = WorkloadApiError::from_status(status);
+
+        assert_eq!(err.to_string(), "gRPC status unavailable");
+        let root: &(dyn std::error::Error + 'static) = &err;
+        let rendered = std::iter::successors(Some(root), |e| (*e).source())
+            .map(|e| format!("{e}\n{e:?}\n{e:#?}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        for canary in ["message-canary", "secret", "details-canary", "metadata-"] {
+            assert!(!rendered.contains(canary), "{canary} leaked: {rendered}");
+        }
+        let WorkloadApiError::Transport(TransportError::Status(status)) = &err else {
+            panic!("expected a gRPC status, got {err:?}");
+        };
+        assert_eq!(status.message(), "message-canary token=secret");
     }
 
     #[test]

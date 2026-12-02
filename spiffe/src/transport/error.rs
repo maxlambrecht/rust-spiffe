@@ -43,7 +43,6 @@ pub enum GrpcStatusCode {
 }
 
 impl GrpcStatusCode {
-    #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
     const fn from_tonic(code: tonic::Code) -> Self {
         match code {
             tonic::Code::Ok => Self::Ok,
@@ -98,14 +97,43 @@ impl std::fmt::Display for GrpcStatusCode {
 
 /// A gRPC error status.
 ///
-/// Use [`Self::code`] to classify the failure. The message and optional error
-/// source provide diagnostic context. Their text and the concrete source type
-/// are not stable API contracts.
-#[derive(Debug)]
+/// Use [`Self::code`] to classify the failure.
+///
+/// The status message comes from the peer, such as a SPIFFE or SPIRE agent, and is
+/// untrusted: it has no length limit and may contain credentials or control
+/// characters. `Display` and `Debug` therefore omit it, and so does the source chain
+/// of a status received over gRPC. `Display` renders only the code, for example
+/// `gRPC status permission_denied`. Read the message explicitly with
+/// [`Self::message`].
+///
+/// For a status received over gRPC, [`std::error::Error::source`] returns the
+/// status's own cause, if any. That is a local failure, such as an I/O error when
+/// connecting to the endpoint socket; a status sent by the peer has none. The
+/// peer's details and metadata are not retained. For a status built with
+/// [`TransportError::status_with_source`], `source` returns the supplied source,
+/// formatted as given. The concrete source type and its text are not stable API
+/// contracts.
 pub struct GrpcStatusError {
     code: GrpcStatusCode,
     message: Box<str>,
-    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    source: Option<StatusSource>,
+}
+
+enum StatusSource {
+    /// A source supplied by the caller of `status_with_source`.
+    Supplied(Box<dyn std::error::Error + Send + Sync>),
+    /// A received status. Only its cause is exposed, never its message, details or
+    /// metadata.
+    Received(tonic::Status),
+}
+
+impl StatusSource {
+    fn as_error(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Supplied(source) => Some(source.as_ref()),
+            Self::Received(status) => std::error::Error::source(status),
+        }
+    }
 }
 
 impl GrpcStatusError {
@@ -125,7 +153,15 @@ impl GrpcStatusError {
         Self {
             code,
             message: message.into(),
-            source: Some(Box::new(source)),
+            source: Some(StatusSource::Supplied(Box::new(source))),
+        }
+    }
+
+    fn received(status: tonic::Status) -> Self {
+        Self {
+            code: GrpcStatusCode::from_tonic(status.code()),
+            message: status.message().into(),
+            source: Some(StatusSource::Received(status)),
         }
     }
 
@@ -134,7 +170,12 @@ impl GrpcStatusError {
         self.code
     }
 
-    /// Returns the diagnostic status message.
+    /// Returns the raw status message.
+    ///
+    /// For a status received over gRPC, this is text chosen by the peer. Treat it
+    /// as untrusted: it has no length limit and may contain credentials or control
+    /// characters. Don't log it or show it to users without bounding and
+    /// sanitizing it first. `Display` and `Debug` omit it.
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -142,16 +183,28 @@ impl GrpcStatusError {
 
 impl std::fmt::Display for GrpcStatusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "gRPC status {}: {}", self.code, self.message)
+        write!(f, "gRPC status {}", self.code)
+    }
+}
+
+// Written by hand to omit the message, and the details and metadata of a received
+// status.
+impl std::fmt::Debug for GrpcStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrpcStatusError")
+            .field("code", &self.code)
+            .field("message", &format_args!("<redacted>"))
+            .field(
+                "source",
+                &self.source.as_ref().and_then(StatusSource::as_error),
+            )
+            .finish()
     }
 }
 
 impl std::error::Error for GrpcStatusError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self.source.as_deref() {
-            Some(source) => Some(source),
-            None => None,
-        }
+        self.source.as_ref().and_then(StatusSource::as_error)
     }
 }
 
@@ -213,10 +266,12 @@ impl TransportError {
 
     /// Creates a gRPC status error with a diagnostic source.
     ///
-    /// The supplied code determines the classification, and the code and message
-    /// determine the formatted error. The source provides diagnostic context
-    /// without overriding either value. Its concrete type and diagnostic text
-    /// are not stable API contracts.
+    /// The supplied code determines the classification, and the formatted error
+    /// shows only the code. The source provides diagnostic context without
+    /// overriding the code or message. It is returned by
+    /// [`std::error::Error::source`] and formatted as given, so don't pass a source
+    /// whose `Display` or `Debug` includes the message; use
+    /// [`Self::from_tonic_status`] for a received `tonic::Status`.
     pub fn status_with_source(
         code: GrpcStatusCode,
         message: impl Into<Box<str>>,
@@ -232,11 +287,15 @@ impl TransportError {
         Self::Connect(TransportConnectError::new(source))
     }
 
-    #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
-    pub(crate) fn from_status(source: tonic::Status) -> Self {
-        let code = GrpcStatusCode::from_tonic(source.code());
-        let message = source.message().to_owned();
-        Self::status_with_source(code, message, source)
+    /// Creates a gRPC status error from a status received over gRPC.
+    ///
+    /// The code and message are copied into the error. The message stays available
+    /// through [`GrpcStatusError::message`] and is omitted from `Display` and
+    /// `Debug`. [`std::error::Error::source`] returns the status's own cause, if
+    /// any, instead of the status: the status's message, details and metadata are
+    /// not reachable through the error.
+    pub fn from_tonic_status(status: tonic::Status) -> Self {
+        Self::Status(GrpcStatusError::received(status))
     }
 
     pub(crate) fn from_transport(source: tonic::transport::Error) -> Self {
@@ -249,34 +308,56 @@ mod tests {
     use super::*;
     use std::error::Error as _;
 
-    #[test]
-    fn status_display_uses_owned_code_and_message() {
-        let err = TransportError::status(GrpcStatusCode::Unavailable, "agent unavailable");
+    /// Formats `err` and every error in its source chain with `Display`, `Debug`
+    /// and alternate `Debug`.
+    fn rendered_chain(err: &(dyn std::error::Error + 'static)) -> String {
+        std::iter::successors(Some(err), |e| (*e).source())
+            .map(|e| {
+                format!(
+                    "{e}
+{e:?}
+{e:#?}
+"
+                )
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    }
 
+    fn assert_omits(rendered: &str, canaries: &[&str]) {
+        for canary in canaries {
+            assert!(!rendered.contains(canary), "{canary} leaked: {rendered}");
+        }
+    }
+
+    #[test]
+    fn status_display_and_debug_omit_the_message() {
+        let err = TransportError::status(GrpcStatusCode::Unavailable, "message-canary");
+
+        assert_eq!(err.to_string(), "gRPC status unavailable");
         assert_eq!(
-            err.to_string(),
-            "gRPC status unavailable: agent unavailable"
+            format!("{err:?}"),
+            "Status(GrpcStatusError { code: Unavailable, message: <redacted>, source: None })"
         );
+        assert_omits(&rendered_chain(&err), &["message-canary"]);
         let TransportError::Status(status) = &err else {
             panic!("expected status error");
         };
         assert_eq!(status.code(), GrpcStatusCode::Unavailable);
-        assert_eq!(status.message(), "agent unavailable");
-
+        assert_eq!(status.message(), "message-canary");
         assert!(status.source().is_none());
     }
 
     #[test]
-    fn status_with_source_preserves_authoritative_fields_and_diagnostics() {
+    fn status_with_source_omits_the_message_and_keeps_the_supplied_source() {
         let err = TransportError::status_with_source(
             GrpcStatusCode::Unavailable,
-            "agent unavailable",
+            "message-canary",
             std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "socket refused"),
         );
-        assert_eq!(
-            err.to_string(),
-            "gRPC status unavailable: agent unavailable"
-        );
+
+        assert_eq!(err.to_string(), "gRPC status unavailable");
+        assert_omits(&rendered_chain(&err), &["message-canary"]);
         assert_eq!(
             err.source().expect("diagnostic source").to_string(),
             "socket refused"
@@ -285,19 +366,113 @@ mod tests {
             panic!("expected status error");
         };
         assert_eq!(status.code(), GrpcStatusCode::Unavailable);
-        assert_eq!(status.message(), "agent unavailable");
+        assert_eq!(status.message(), "message-canary");
     }
 
-    #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
+    fn received_status() -> tonic::Status {
+        let mut status = tonic::Status::with_details(
+            tonic::Code::PermissionDenied,
+            "message-canary token=secret",
+            b"details-canary".as_slice().into(),
+        );
+        status.metadata_mut().insert(
+            "metadata-key-canary",
+            "metadata-value-canary".parse().unwrap(),
+        );
+        status
+    }
+
+    const RECEIVED_CANARIES: &[&str] = &[
+        "message-canary",
+        "secret",
+        "details-canary",
+        "metadata-key-canary",
+        "metadata-value-canary",
+    ];
+
     #[test]
-    fn internally_converted_status_retains_diagnostic_source() {
-        let err = TransportError::from_status(tonic::Status::unavailable("agent unavailable"));
+    fn received_status_omits_peer_text_from_display_debug_and_source_chain() {
+        let err = TransportError::from_tonic_status(received_status());
+
+        assert_eq!(err.to_string(), "gRPC status permission_denied");
+        assert_omits(&rendered_chain(&err), RECEIVED_CANARIES);
         let TransportError::Status(status) = &err else {
             panic!("expected status error");
         };
+        assert_eq!(status.code(), GrpcStatusCode::PermissionDenied);
+        assert_eq!(status.message(), "message-canary token=secret");
+        // A status sent by the peer has no cause of its own, and the status itself
+        // is not exposed.
+        assert!(status.source().is_none());
+    }
 
-        let foreign = status.source().expect("foreign status source");
-        assert!(foreign.to_string().contains("agent unavailable"));
+    #[test]
+    fn received_status_keeps_its_local_cause() {
+        let mut status = received_status();
+        status.set_source(std::sync::Arc::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "socket not found",
+        )));
+        let err = TransportError::from_tonic_status(status);
+
+        assert_omits(&rendered_chain(&err), RECEIVED_CANARIES);
+        let cause = err.source().expect("local cause");
+        assert_eq!(cause.to_string(), "socket not found");
+        assert!(cause.downcast_ref::<std::io::Error>().is_some());
+        assert!(cause.downcast_ref::<tonic::Status>().is_none());
+        assert!(format!("{err:?}").contains("socket not found"));
+    }
+
+    #[test]
+    fn received_status_maps_every_code() {
+        let cases = [
+            (tonic::Code::Ok, GrpcStatusCode::Ok),
+            (tonic::Code::Cancelled, GrpcStatusCode::Cancelled),
+            (tonic::Code::Unknown, GrpcStatusCode::Unknown),
+            (
+                tonic::Code::InvalidArgument,
+                GrpcStatusCode::InvalidArgument,
+            ),
+            (
+                tonic::Code::DeadlineExceeded,
+                GrpcStatusCode::DeadlineExceeded,
+            ),
+            (tonic::Code::NotFound, GrpcStatusCode::NotFound),
+            (tonic::Code::AlreadyExists, GrpcStatusCode::AlreadyExists),
+            (
+                tonic::Code::PermissionDenied,
+                GrpcStatusCode::PermissionDenied,
+            ),
+            (
+                tonic::Code::ResourceExhausted,
+                GrpcStatusCode::ResourceExhausted,
+            ),
+            (
+                tonic::Code::FailedPrecondition,
+                GrpcStatusCode::FailedPrecondition,
+            ),
+            (tonic::Code::Aborted, GrpcStatusCode::Aborted),
+            (tonic::Code::OutOfRange, GrpcStatusCode::OutOfRange),
+            (tonic::Code::Unimplemented, GrpcStatusCode::Unimplemented),
+            (tonic::Code::Internal, GrpcStatusCode::Internal),
+            (tonic::Code::Unavailable, GrpcStatusCode::Unavailable),
+            (tonic::Code::DataLoss, GrpcStatusCode::DataLoss),
+            (
+                tonic::Code::Unauthenticated,
+                GrpcStatusCode::Unauthenticated,
+            ),
+        ];
+        for (code, expected) in cases {
+            let err = TransportError::from_tonic_status(tonic::Status::new(code, "detail"));
+            let TransportError::Status(status) = err else {
+                panic!("expected status error");
+            };
+            assert_eq!(status.code(), expected);
+            assert_eq!(
+                status.to_string(),
+                format!("gRPC status {}", expected.as_str())
+            );
+        }
     }
 
     #[test]
