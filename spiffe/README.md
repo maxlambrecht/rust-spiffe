@@ -632,7 +632,8 @@ exponents outside the signed 32-bit range, and out-of-range values reject safely
 A pre-epoch or out-of-range verification clock fails closed.
 
 `iat` and `iss` remain unchecked, and additional private payload claims remain
-permitted. These header and temporal policies apply only to offline verification;
+permitted. `Claims` exposes `nbf`, `iat`, `iss`, `jti` and any other claim for
+your own policy. These header and temporal policies apply only to offline verification;
 `parse_insecure`, `FromStr`, and Workload API token parsing retain their behavior.
 See [`JwtSvid::parse_and_validate`] for complete details.
 
