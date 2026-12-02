@@ -209,8 +209,8 @@ pub use crate::workload_api::{InterceptorFn, WorkloadApiClient, WorkloadApiError
 // collide at the crate root; the unprefixed names remain available via the [`x509_source`] module.
 #[cfg(feature = "x509-source")]
 pub use crate::x509_source::{
-    ReconnectConfig as X509ReconnectConfig, ResourceLimits as X509ResourceLimits, X509Source,
-    X509SourceBuilder, X509SourceError, X509SourceUpdates,
+    ResourceLimits as X509ResourceLimits, X509Source, X509SourceBuilder, X509SourceError,
+    X509SourceUpdates,
 };
 
 // JWT Source
@@ -222,5 +222,5 @@ pub use crate::x509_source::{
 #[cfg(feature = "jwt-source")]
 pub use crate::jwt_source::{
     JwtSource, JwtSourceBuilder, JwtSourceError, JwtSourceUpdates,
-    ReconnectConfig as JwtReconnectConfig, ResourceLimits as JwtResourceLimits,
+    ResourceLimits as JwtResourceLimits,
 };
