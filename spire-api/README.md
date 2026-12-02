@@ -136,9 +136,8 @@ For background and protocol-level details, see the
 ## Stability
 
 `spire-api` is pre-1.0. Patch releases of the `0.12` line are compatible and carry fixes
-and new features. Breaking changes ship only in scheduled breaking releases, announced
-in advance. The generated `pb` modules may add upstream fields and enum values in patch
-releases. The MSRV is Rust 1.88. See the [stability and versioning
+and new features. Breaking changes come in scheduled releases, announced in advance,
+apart from two narrow exceptions. Changes to the generated `pb` modules ship only in breaking releases. The MSRV is Rust 1.88. See the [stability and versioning
 policy](../STABILITY.md).
 
 ---

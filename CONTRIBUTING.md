@@ -10,7 +10,7 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 
 ### Prerequisites
 
-- Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version-msrv))
+- Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version))
 - `make` (for running the test suite)
 - SPIRE agent (for integration tests)
 

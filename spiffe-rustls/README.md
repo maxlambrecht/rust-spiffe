@@ -689,9 +689,9 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
 
 ## Stability
 
-`spiffe-rustls` is pre-1.0. Patch releases of the `0.12` line are compatible and carry
-fixes and new features. Breaking changes ship only in scheduled breaking releases,
-announced in advance. The MSRV is Rust 1.88. See the [stability and versioning
+`spiffe-rustls` is pre-1.0. Patch releases of the `0.12` line are compatible and carry fixes
+and new features. Breaking changes come in scheduled releases, announced in advance,
+apart from two narrow exceptions. The MSRV is Rust 1.88. See the [stability and versioning
 policy](../STABILITY.md).
 
 ## License

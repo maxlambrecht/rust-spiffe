@@ -42,10 +42,10 @@
 //! To add other metadata to each request, use [`SecurityHeader::with_interceptor`].
 //!
 //! `broker-api` is experimental: it does not break in patch releases, but it may change in any
-//! scheduled breaking release without a deprecation period. Patch releases may add fields,
-//! messages and enum values from the upstream protos to the generated types. The generated
-//! types also expose `prost` and `tonic`, so a major upgrade of either can break users of this
-//! module. See the [stability and versioning policy].
+//! scheduled breaking release without a deprecation period. Changes to the generated types,
+//! including new upstream fields and enum values, ship only in breaking releases. The
+//! generated types also expose `prost` and `tonic`, so a major upgrade of either can break
+//! users of this module. See the [stability and versioning policy].
 //!
 //! [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/main/STABILITY.md#experimental-features
 //!

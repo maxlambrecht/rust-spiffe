@@ -51,10 +51,10 @@
 /// **This module contains generated code. Do not edit these files manually.**
 ///
 /// This is a low-level API whose types and module layout follow the upstream
-/// SPIRE protobuf definitions. Patch releases may add fields, messages and enum
-/// values from upstream, so build messages with `..Default::default()` and match
-/// enums with a wildcard arm. Removing or renaming generated items requires a
-/// breaking release. See the [stability and versioning policy]. Prefer the
+/// SPIRE protobuf definitions. Changes to them, including new fields and enum
+/// values, ship only in breaking releases; building messages with
+/// `..Default::default()` and matching enums with a wildcard arm makes those
+/// upgrades easier. See the [stability and versioning policy]. Prefer the
 /// crate's high-level clients and request types to reduce coupling to generated
 /// bindings.
 ///
