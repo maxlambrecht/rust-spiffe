@@ -8,6 +8,7 @@
 - `X509SourceError::InitialSyncTimeout` and `JwtSourceError::InitialSyncTimeout` are now non-exhaustive struct variants with `last_error: Option<Box<Self>>`, the latest recoverable failure seen before the timeout. `Display` and `source()` include it. Migration: match `InitialSyncTimeout { .. }` or `InitialSyncTimeout { last_error, .. }`. See [Workload API startup](../docs/workload-api-startup.md).
 - `Claims` no longer implements `Serialize` or `Deserialize`. Migration: get claims from a parsed `JwtSvid` with `claims()`.
 - `JwtSvid::expiry()` and `Claims::exp()` return `std::time::SystemTime` instead of `time::OffsetDateTime` and `i64`, and `time` is no longer a public dependency. Parsing rejects an `exp` that `SystemTime` can't represent on the platform with `JwtSvidError::InvalidExpiration`. Migration: use `SystemTime`, or `duration_since(UNIX_EPOCH)` for Unix seconds.
+- Removed `X509BundleSet::bundle_for` and `JwtBundleSet::bundle_for`, deprecated since 0.9.0. Migration: use `get` or `get_ref`.
 
 ### Changed
 
