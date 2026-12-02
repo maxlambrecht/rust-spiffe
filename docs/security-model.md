@@ -168,6 +168,9 @@ anchor is outside the protection this library can provide.
   library's logs show a status by its code, plus any local cause such as an I/O
   error. Callers read the message explicitly with `GrpcStatusError::message()` or
   the `WorkloadApiError::PermissionDenied` field.
+- A JWT-SVID's `kid` header is untrusted until the signature verifies, so
+  `JwtSvidError::AuthorityNotFound` keeps it out of `Display` and `Debug`; callers
+  read it explicitly from the variant's field.
 
 ### TLS peer verification and authorization
 

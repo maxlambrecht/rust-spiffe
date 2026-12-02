@@ -172,6 +172,7 @@ pub struct DelegatePid(i32);
 impl DelegatePid {
     /// Returns the numeric process ID, in `1..=i32::MAX`.
     pub const fn get(self) -> u32 {
+        // The value is always positive, so this is a lossless conversion.
         self.0.unsigned_abs()
     }
 }

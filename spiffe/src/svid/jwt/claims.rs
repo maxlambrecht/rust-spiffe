@@ -204,10 +204,6 @@ impl<'de> Deserialize<'de> for RawClaims<'de> {
     }
 }
 
-// Convert the original JSON decimal to exact nanoseconds, without f64 rounding.
-// Only numbers exactly representable at nanosecond precision in years
-// -9999..=9999 are supported. `text` is one JSON value already checked by the
-// JSON parser; anything other than a number returns `None`.
 /// Converts an instant to `SystemTime`, or `None` if the platform's `SystemTime`
 /// cannot represent it (on Windows, anything before 1601).
 pub(super) fn system_time(instant: OffsetDateTime) -> Option<SystemTime> {
@@ -224,6 +220,10 @@ pub(super) fn system_time(instant: OffsetDateTime) -> Option<SystemTime> {
     }
 }
 
+// Convert the original JSON decimal to exact nanoseconds, without f64 rounding.
+// Only numbers exactly representable at nanosecond precision in years
+// -9999..=9999 are supported. `text` is one JSON value already checked by the
+// JSON parser; anything other than a number returns `None`.
 pub(super) fn numeric_date(text: &str) -> Option<OffsetDateTime> {
     let (negative, unsigned) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
     if !unsigned.as_bytes().first()?.is_ascii_digit() {
