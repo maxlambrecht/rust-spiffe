@@ -5,6 +5,7 @@ use super::metrics::MetricsRecorder;
 use super::supervisor::initial_sync_with_retry;
 use super::types::ClientFactory;
 use crate::bundle::BundleSource;
+use crate::observability::error_chain;
 use crate::prelude::{debug, warn};
 use crate::transport::{GrpcStatusCode, TransportError};
 use crate::workload_api::supervisor_common::{with_initial_deadline, SourceOwner, SupervisorTask};
@@ -590,7 +591,7 @@ impl JwtSource {
         match client.fetch_jwt_svid(&audience_vec, spiffe_id).await {
             Ok(svid) => Ok(svid),
             Err(e) if is_retryable_jwt_fetch_error(&e) => {
-                debug!("JWT-SVID fetch failed with retryable Workload API error; recreating client and retrying once: error={e}");
+                debug!("JWT-SVID fetch failed with retryable Workload API error; recreating client and retrying once: error={}", error_chain(&e));
                 self.assert_open()?; // Check if closed before retry
                 let new_client = self.inner.recreate_client().await?;
                 new_client

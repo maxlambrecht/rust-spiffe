@@ -108,8 +108,11 @@ impl std::fmt::Display for GrpcStatusCode {
 ///
 /// For a status received over gRPC, [`std::error::Error::source`] returns the
 /// status's own cause, if any. That is a local failure, such as an I/O error when
-/// connecting to the endpoint socket; a status sent by the peer has none. The
-/// peer's details and metadata are not retained. For a status built with
+/// connecting to the endpoint socket; a status sent by the peer has none. A cause
+/// whose own source chain reaches another gRPC status is dropped, since that
+/// status can carry the peer's text. When there is no cause, only the code and
+/// message are kept; the peer's details and metadata are discarded. For a status
+/// built with
 /// [`TransportError::status_with_source`], `source` returns the supplied source,
 /// formatted as given. The concrete source type and its text are not stable API
 /// contracts.
@@ -122,8 +125,10 @@ pub struct GrpcStatusError {
 enum StatusSource {
     /// A source supplied by the caller of `status_with_source`.
     Supplied(Box<dyn std::error::Error + Send + Sync>),
-    /// A received status. Only its cause is exposed, never its message, details or
-    /// metadata.
+    /// A received status that has a local cause. tonic offers no way to take the
+    /// cause out of the status, so the whole status is kept, including the peer's
+    /// details and metadata. Only its cause is ever exposed: never format the
+    /// status itself, and never return it from `source`.
     Received(tonic::Status),
 }
 
@@ -158,10 +163,18 @@ impl GrpcStatusError {
     }
 
     fn received(status: tonic::Status) -> Self {
+        let code = GrpcStatusCode::from_tonic(status.code());
+        let message = status.message().into();
+        // Keep the status only for its local cause. A cause whose chain reaches
+        // another status can expose that status's peer text, so it is dropped.
+        let keep = std::error::Error::source(&status).is_some_and(|cause| {
+            std::iter::successors(Some(cause), |e| e.source())
+                .all(|e| e.downcast_ref::<tonic::Status>().is_none())
+        });
         Self {
-            code: GrpcStatusCode::from_tonic(status.code()),
-            message: status.message().into(),
-            source: Some(StatusSource::Received(status)),
+            code,
+            message,
+            source: keep.then_some(StatusSource::Received(status)),
         }
     }
 
@@ -293,7 +306,9 @@ impl TransportError {
     /// through [`GrpcStatusError::message`] and is omitted from `Display` and
     /// `Debug`. [`std::error::Error::source`] returns the status's own cause, if
     /// any, instead of the status: the status's message, details and metadata are
-    /// not reachable through the error.
+    /// not reachable through the error. A cause whose source chain reaches another
+    /// gRPC status is dropped, and a status without a cause keeps only its code and
+    /// message.
     pub fn from_tonic_status(status: tonic::Status) -> Self {
         Self::Status(GrpcStatusError::received(status))
     }
@@ -421,6 +436,75 @@ mod tests {
         assert!(cause.downcast_ref::<std::io::Error>().is_some());
         assert!(cause.downcast_ref::<tonic::Status>().is_none());
         assert!(format!("{err:?}").contains("socket not found"));
+    }
+
+    /// An error that wraps a peer's status, the shape `tonic::Status::from_error`
+    /// gets when a status is nested in another error's source chain.
+    #[derive(Debug)]
+    struct WrapsStatus(tonic::Status);
+
+    impl std::fmt::Display for WrapsStatus {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("transport error")
+        }
+    }
+
+    impl std::error::Error for WrapsStatus {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn received_status_drops_a_cause_that_reaches_a_peer_status() {
+        // tonic copies the nested status's message and attaches the wrapping error
+        // as the new status's source, so that source still reaches the peer's text.
+        let status = tonic::Status::from_error(Box::new(WrapsStatus(received_status())));
+        assert!(std::error::Error::source(&status).is_some());
+
+        let err = TransportError::from_tonic_status(status);
+
+        assert_omits(&rendered_chain(&err), RECEIVED_CANARIES);
+        assert!(err.source().is_none());
+    }
+
+    #[test]
+    fn received_status_without_a_cause_keeps_only_code_and_message() {
+        let err = GrpcStatusError::received(received_status());
+
+        assert_eq!(err.code(), GrpcStatusCode::PermissionDenied);
+        assert_eq!(err.message(), "message-canary token=secret");
+        // The status, with its details and metadata, is not kept.
+        assert!(err.source.is_none());
+    }
+
+    #[test]
+    fn log_rendering_keeps_the_local_cause_of_a_received_status() {
+        // tonic builds a connect failure as a status whose message is the OS error
+        // and whose source chain holds the local errors.
+        let mut status = tonic::Status::unavailable("message-canary");
+        status.set_source(std::sync::Arc::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "Connection refused (os error 61)",
+        )));
+        let err = TransportError::from_tonic_status(status);
+
+        let logged = crate::observability::error_chain(&err).to_string();
+
+        assert_eq!(
+            logged,
+            "gRPC status unavailable: Connection refused (os error 61)"
+        );
+        assert_omits(&logged, &["message-canary"]);
+    }
+
+    #[test]
+    fn log_rendering_omits_a_received_status_message() {
+        let err = TransportError::from_tonic_status(received_status());
+
+        let logged = crate::observability::error_chain(&err).to_string();
+
+        assert_eq!(logged, "gRPC status permission_denied");
     }
 
     #[test]
