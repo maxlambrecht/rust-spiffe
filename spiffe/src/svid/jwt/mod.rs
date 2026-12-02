@@ -532,9 +532,11 @@ impl Claims {
 
     /// Returns the not-before time (from the `nbf` claim), if present.
     ///
-    /// The `NumericDate` is converted exactly, as offline verification converts
-    /// `nbf`. On a token accepted by `JwtSvid::parse_and_validate`, this is the
-    /// instant that was checked.
+    /// The `NumericDate` is converted as offline verification converts `nbf`, then
+    /// to `SystemTime`. On a token accepted by `JwtSvid::parse_and_validate`, this is
+    /// the instant that was checked whenever `SystemTime` can represent it exactly.
+    /// On Windows, `SystemTime` has 100-nanosecond resolution, so finer values are
+    /// truncated, and an `nbf` before 1601 can verify but returns an error here.
     ///
     /// # Errors
     ///
