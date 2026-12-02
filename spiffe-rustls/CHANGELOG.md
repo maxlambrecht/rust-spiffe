@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+From this release on, the crates follow the [stability and versioning policy](../STABILITY.md).
+
 ### Breaking changes
 
 - The authorizer is a required argument of `mtls_client`, `mtls_server`, `ClientConfigBuilder::new` and `ServerConfigBuilder::new`, and the `authorize` setter is removed. Builders no longer default to `authorizer::any()`. Migration: pass `authorizer::any()` to keep accepting every authenticated SPIFFE ID, or a narrower one such as `authorizer::exact` or `authorizer::trust_domains`.

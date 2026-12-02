@@ -103,6 +103,19 @@ Most users will interact with one or more of the following:
 
 ---
 
+## Stability and Versioning
+
+All four crates are pre-1.0. Patch releases are compatible and carry fixes and new
+features; only a security fix, or rejecting input the SPIFFE specifications forbid, can
+make previously accepted input fail, and the CHANGELOG says what. Breaking changes come in scheduled releases of all four crates together, at
+most one every six months and announced in advance in a pinned `breaking-release`
+issue, apart from two narrow exceptions.
+The MSRV is Rust 1.88. [STABILITY.md](STABILITY.md) describes what counts as a breaking
+change, the schedule and its exceptions, the MSRV and experimental-feature policies, and
+security fixes.
+
+---
+
 ## Contributing
 
 Contributions are welcome. Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
