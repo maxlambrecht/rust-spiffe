@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-This release starts the [stability and versioning policy](../STABILITY.md).
+From this release on, the crates follow the [stability and versioning policy](../STABILITY.md).
 
 ### Breaking changes
 
