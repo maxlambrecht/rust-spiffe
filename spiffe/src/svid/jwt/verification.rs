@@ -1,15 +1,12 @@
 //! Offline JWT-SVID header, audience, and temporal policy.
 
+use super::claims::{numeric_date, MAX_TIMESTAMP_NANOS};
 use super::{Header, JsonError, JwtSvidError, JwtVerificationError};
 use jsonwebtoken::errors::ErrorKind;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use std::time::{SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
-
-// Fixed independently of downstream time/large-dates feature unification.
-const MIN_TIMESTAMP_NANOS: i128 = -377_705_116_800_000_000_000;
-const MAX_TIMESTAMP_NANOS: i128 = 253_402_300_799_999_999_999;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,59 +48,8 @@ pub(super) fn parse_not_before(json: &[u8]) -> Result<Option<OffsetDateTime>, Jw
         serde_json::from_slice(json).map_err(|_json_error| JwtSvidError::InvalidNotBefore)?;
     claim
         .nbf
-        .map(|raw| numeric_date(raw).ok_or(JwtSvidError::InvalidNotBefore))
+        .map(|raw| numeric_date(raw.get()).ok_or(JwtSvidError::InvalidNotBefore))
         .transpose()
-}
-
-// Convert the original JSON decimal to exact nanoseconds, without f64 rounding.
-// Only numbers exactly representable at nanosecond precision in years
-// -9999..=9999 are supported. JSON syntax has already been checked by RawValue.
-fn numeric_date(raw: &RawValue) -> Option<OffsetDateTime> {
-    let text = raw.get();
-    let (negative, unsigned) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
-    if !unsigned.as_bytes().first()?.is_ascii_digit() {
-        return None;
-    }
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
-        None => (unsigned, 0),
-    };
-    let fractional_digits = mantissa
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    let Some(last_nonzero) = mantissa
-        .bytes()
-        .rposition(|b| b.is_ascii_digit() && b != b'0')
-    else {
-        return OffsetDateTime::from_unix_timestamp_nanos(0).ok();
-    };
-    let significant = mantissa.get(..=last_nonzero)?;
-    let trailing_zeros = mantissa
-        .get(last_nonzero + 1..)?
-        .bytes()
-        .filter(u8::is_ascii_digit)
-        .count();
-    let mut coefficient = 0i128;
-    for digit in significant.bytes().filter(|b| *b != b'.') {
-        coefficient = coefficient
-            .checked_mul(10)?
-            .checked_add(i128::from(digit - b'0'))?;
-    }
-    let power = 9i32
-        .checked_add(exponent)?
-        .checked_sub(i32::try_from(fractional_digits).ok()?)?
-        .checked_add(i32::try_from(trailing_zeros).ok()?)?;
-    // Trailing zeros have been removed, so a negative power loses precision.
-    let nanos = coefficient.checked_mul(10i128.checked_pow(u32::try_from(power).ok()?)?)?;
-    let nanos = if negative {
-        nanos.checked_neg()?
-    } else {
-        nanos
-    };
-    if !(MIN_TIMESTAMP_NANOS..=MAX_TIMESTAMP_NANOS).contains(&nanos) {
-        return None;
-    }
-    OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
 }
 
 pub(super) fn clock_timestamp(now: SystemTime) -> Result<OffsetDateTime, JwtSvidError> {
