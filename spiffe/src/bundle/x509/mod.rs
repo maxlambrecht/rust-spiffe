@@ -264,12 +264,6 @@ impl X509BundleSet {
     pub fn is_empty(&self) -> bool {
         self.bundles.is_empty()
     }
-
-    /// Returns the [`X509Bundle`] associated with the given [`TrustDomain`].
-    #[deprecated(since = "0.9.0", note = "Use `X509BundleSet::get` instead.")]
-    pub fn bundle_for(&self, trust_domain: &TrustDomain) -> Option<&Arc<X509Bundle>> {
-        self.bundles.get(trust_domain)
-    }
 }
 
 impl Default for X509BundleSet {

@@ -362,12 +362,6 @@ impl JwtBundleSet {
     pub fn is_empty(&self) -> bool {
         self.bundles.is_empty()
     }
-
-    /// Returns the [`JwtBundle`] associated with the given [`TrustDomain`].
-    #[deprecated(since = "0.9.0", note = "Use `JwtBundleSet::get` instead.")]
-    pub fn bundle_for(&self, trust_domain: &TrustDomain) -> Option<&Arc<JwtBundle>> {
-        self.bundles.get(trust_domain)
-    }
 }
 
 impl Default for JwtBundleSet {
@@ -664,17 +658,5 @@ mod jwt_bundle_test {
         assert_eq!(set2.len(), 2);
         assert!(set2.get(&td1).is_some());
         assert!(set2.get(&td2).is_some());
-    }
-
-    #[test]
-    fn test_bundle_for() {
-        let trust_domain = td("example.org");
-        let mut set = JwtBundleSet::new();
-        set.add_bundle(JwtBundle::new(trust_domain.clone()));
-
-        #[expect(deprecated, reason = "testing deprecated API")]
-        {
-            assert!(set.bundle_for(&trust_domain).is_some());
-        }
     }
 }
