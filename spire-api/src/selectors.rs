@@ -16,9 +16,9 @@ impl From<Selector> for SpiffeSelector {
                 r#type: UNIX_TYPE.to_string(),
                 value: unix_selector.into(),
             },
-            Selector::Generic((k, v)) => Self {
-                r#type: k,
-                value: v,
+            Selector::Generic { kind, value } => Self {
+                r#type: kind,
+                value,
             },
         }
     }
@@ -32,8 +32,14 @@ pub enum Selector {
     K8s(K8s),
     /// Represents a SPIFFE identity selector based on Unix system constructs such as PID, GID, and UID.
     Unix(Unix),
-    /// Represents a generic SPIFFE identity selector defined by a key-value pair.
-    Generic((String, String)),
+    /// A selector given by its SPIRE type and value, such as `kind: "docker"` and
+    /// `value: "label:app:web"`. They are sent as given.
+    Generic {
+        /// The selector type, such as `k8s`, `unix` or `docker`.
+        kind: String,
+        /// The selector value, such as `label:app:web`.
+        value: String,
+    },
 }
 
 const K8S_SA_TYPE: &str = "sa";
@@ -211,6 +217,17 @@ mod tests {
 
         assert_eq!(uid, format!("uid:{}", u32::MAX));
         assert_eq!(gid, "gid:65536");
+    }
+
+    #[test]
+    fn generic_selector_keeps_kind_and_value() {
+        let selector = Selector::Generic {
+            kind: "docker".to_owned(),
+            value: "label:app:web".to_owned(),
+        };
+        let spiffe_selector: SpiffeSelector = selector.into();
+        assert_eq!(spiffe_selector.r#type, "docker");
+        assert_eq!(spiffe_selector.value, "label:app:web");
     }
 
     #[test]

@@ -170,9 +170,9 @@ impl DelegateAttestationRequest {
 pub struct DelegatePid(i32);
 
 impl DelegatePid {
-    /// Returns the numeric process ID.
-    pub const fn get(self) -> i32 {
-        self.0
+    /// Returns the numeric process ID, in `1..=i32::MAX`.
+    pub const fn get(self) -> u32 {
+        self.0.unsigned_abs()
     }
 }
 
@@ -371,7 +371,7 @@ impl DelegatedIdentityClient {
             },
             DelegateAttestationRequest::Pid(pid) => SubscribeToX509sviDsRequest {
                 selectors: Vec::new(),
-                pid: pid.get(),
+                pid: pid.0,
             },
         };
 
@@ -692,7 +692,7 @@ fn make_x509svid_request(attest_type: DelegateAttestationRequest) -> SubscribeTo
         },
         DelegateAttestationRequest::Pid(pid) => SubscribeToX509sviDsRequest {
             selectors: Vec::new(),
-            pid: pid.get(),
+            pid: pid.0,
         },
     }
 }
@@ -715,7 +715,7 @@ fn make_jwtsvid_request<T: AsRef<str> + ToString>(
         DelegateAttestationRequest::Pid(pid) => FetchJwtsviDsRequest {
             audience,
             selectors: Vec::new(),
-            pid: pid.get(),
+            pid: pid.0,
         },
     })
 }
@@ -906,6 +906,21 @@ mod tests {
         let cause = std::error::Error::source(&err).expect("local cause");
         assert_eq!(cause.to_string(), "admin socket refused");
         assert!(cause.downcast_ref::<std::io::Error>().is_some());
+    }
+
+    #[test]
+    fn delegate_pid_round_trips_u32_and_fills_the_wire_field() {
+        for pid in [1, 500, i32::MAX.unsigned_abs()] {
+            let DelegateAttestationRequest::Pid(delegate) =
+                DelegateAttestationRequest::for_pid(pid).unwrap()
+            else {
+                panic!("expected a PID request");
+            };
+            assert_eq!(delegate.get(), pid);
+            let request =
+                make_jwtsvid_request(&["aud"], DelegateAttestationRequest::Pid(delegate)).unwrap();
+            assert_eq!(i64::from(request.pid), i64::from(pid));
+        }
     }
 
     #[test]
