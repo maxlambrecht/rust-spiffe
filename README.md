@@ -107,7 +107,8 @@ Most users will interact with one or more of the following:
 
 All four crates are pre-1.0. Patch releases are compatible and carry fixes and new
 features. Breaking changes come in scheduled releases of all four crates together, at
-most one every six months and announced in advance, apart from two narrow exceptions.
+most one every six months and announced in advance in a pinned `breaking-release`
+issue, apart from two narrow exceptions.
 The MSRV is Rust 1.88. [STABILITY.md](STABILITY.md) describes what counts as a breaking
 change, the schedule and its exceptions, the MSRV and experimental-feature policies, and
 security fixes.

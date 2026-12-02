@@ -29,8 +29,9 @@ The four crates share one breaking-release schedule: a break in any of them is a
 The December 2026 release is the last planned breaking release for at least six
 months after it is published; its release notes give the date. After that there is
 at most one scheduled breaking release every six months. At least six weeks before
-one, a GitHub issue labelled `breaking-release` lists what will change, and the scope
-freezes two weeks before the release.
+one, a pinned GitHub issue labelled `breaking-release` lists what will change; watch
+the repository's issues to be notified. The scope freezes two weeks before the
+release.
 
 When an API is replaced or removed, the replacement and a `#[deprecated]` attribute
 pointing to it ship in a patch release, no later than that six-week notice. The old
