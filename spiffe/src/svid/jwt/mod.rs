@@ -50,6 +50,11 @@ use jsonwebtoken::{DecodingKey, Validation};
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 mod authority;
 
+mod claims;
+
+use claims::ClaimSet;
+pub use claims::JwtClaimError;
+
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 mod verification;
 
@@ -372,9 +377,52 @@ impl AsRef<str> for Token {
     }
 }
 
-/// Required JWT-SVID claims.
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+/// The claims of a JWT-SVID: typed access to the required `sub`, `aud` and `exp`
+/// claims, to the registered `nbf`, `iat`, `iss` and `jti` claims, and read-only
+/// access to every other claim as a [`serde_json::Value`].
+///
+/// ## Trust
+///
+/// The claims are only as trustworthy as the token they came from. Trust them
+/// after `JwtSvid::parse_and_validate` or the Workload API's
+/// `validate_jwt_token` succeeds, or when the token was fetched from a trusted
+/// Workload API endpoint ([`JwtSvid::from_workload_api_token`]). Claims of a
+/// token parsed with [`JwtSvid::parse_insecure`] from any other source are
+/// attacker-controlled.
+///
+/// Offline verification checks only `sub`, `aud`, `exp` and a present `nbf`. It
+/// does not check `iat`, `iss`, `jti` or any other claim. Applications that rely
+/// on them must apply their own policy.
+///
+/// ## Reading claims
+///
+/// Each accessor other than [`Self::sub`], [`Self::aud`] and [`Self::exp`]
+/// returns `Ok(None)` when the claim is absent, and [`JwtClaimError`] when it is
+/// present but cannot be read reliably. Reading a claim never changes whether
+/// the token was accepted: a token with a malformed optional claim still parses,
+/// and only that claim's accessor reports the error.
+///
+/// Only [`JwtSvid`] parsing retains the claim set. A `Claims` value deserialized
+/// directly through `serde` holds only `sub`, `aud` and `exp`, and its other
+/// accessors return [`JwtClaimError::NotRetained`]. Serialization emits only
+/// `sub`, `aud` and `exp`.
+///
+/// `Debug` output shows `sub`, `aud` and `exp`, and the names but not the values
+/// of the other claims.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
 pub struct Claims {
+    sub: String,
+    aud: Vec<String>,
+    exp: i64,
+    #[serde(skip)]
+    set: ClaimSet,
+}
+
+// Required JWT-SVID claims. These decide whether a token is accepted, for both
+// parse-only and offline verification. The serde name keeps error messages unchanged.
+#[derive(Deserialize)]
+#[serde(rename = "Claims")]
+struct RequiredClaims {
     sub: String,
     #[serde(deserialize_with = "string_or_seq_string")]
     aud: Vec<String>,
@@ -395,6 +443,99 @@ impl Claims {
     /// Returns the expiration timestamp (from the `exp` claim).
     pub const fn exp(&self) -> i64 {
         self.exp
+    }
+
+    /// Returns the not-before time (from the `nbf` claim), if present.
+    ///
+    /// The `NumericDate` is converted exactly from its JSON text, with the range and
+    /// precision that offline verification applies to `nbf`: years -9999 through
+    /// 9999, at nanosecond precision. On a token accepted by
+    /// `JwtSvid::parse_and_validate`, this is the instant that was checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JwtClaimError::InvalidValue`] if `nbf` is not a JSON number
+    /// (including `null`) or is outside the supported range or precision, and
+    /// any other [`JwtClaimError`] that [`Self::claim`] returns for `nbf`.
+    pub fn nbf(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+        self.set.not_before()
+    }
+
+    /// Returns the issued-at time (from the `iat` claim), if present.
+    ///
+    /// Converted like [`Self::nbf`]. Offline verification does not check `iat`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JwtClaimError::InvalidValue`] if `iat` is not a JSON number
+    /// (including `null`) or is outside the supported range or precision, and
+    /// any other [`JwtClaimError`] that [`Self::claim`] returns for `iat`.
+    pub fn iat(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+        self.set.issued_at()
+    }
+
+    /// Returns the issuer (from the `iss` claim), if present.
+    ///
+    /// Offline verification does not check `iss`, and the verification key is
+    /// selected by the trust domain of `sub`, not by `iss`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JwtClaimError::InvalidValue`] if `iss` is not a JSON string
+    /// (including `null`), and any other [`JwtClaimError`] that [`Self::claim`]
+    /// returns for `iss`.
+    pub fn iss(&self) -> Result<Option<&str>, JwtClaimError> {
+        self.set.string("iss")
+    }
+
+    /// Returns the JWT ID (from the `jti` claim), if present.
+    ///
+    /// Offline verification does not check `jti`, and this crate does not detect
+    /// replay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JwtClaimError::InvalidValue`] if `jti` is not a JSON string
+    /// (including `null`), and any other [`JwtClaimError`] that [`Self::claim`]
+    /// returns for `jti`.
+    pub fn jti(&self) -> Result<Option<&str>, JwtClaimError> {
+        self.set.string("jti")
+    }
+
+    /// Returns the JSON value of the claim `name`, if present.
+    ///
+    /// Any claim can be read, including registered claims such as `sub` or `nbf`
+    /// and nested objects such as `act`. Names match after JSON unescaping and are
+    /// case-sensitive. Numbers outside the `i64` and `u64` ranges are held as
+    /// `f64`, as [`serde_json::Value`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns:
+    /// - [`JwtClaimError::Duplicate`] if the name appears more than once,
+    /// - [`JwtClaimError::Unrepresentable`] if [`serde_json::Value`] cannot hold
+    ///   the value,
+    /// - [`JwtClaimError::UnreadableClaimSet`] if the claim set is not a JSON
+    ///   object of valid UTF-8,
+    /// - [`JwtClaimError::NotRetained`] if these claims were deserialized
+    ///   directly through `serde`.
+    pub fn claim(&self, name: &str) -> Result<Option<&serde_json::Value>, JwtClaimError> {
+        self.set.get(name)
+    }
+}
+
+/// Deserializes and checks only `sub`, `aud` and `exp`, as before the claim set
+/// was retained. The other accessors of the result return
+/// [`JwtClaimError::NotRetained`].
+impl<'de> Deserialize<'de> for Claims {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let RequiredClaims { sub, aud, exp } = RequiredClaims::deserialize(deserializer)?;
+        Ok(Self {
+            sub,
+            aud,
+            exp,
+            set: ClaimSet::NotRetained,
+        })
     }
 }
 
@@ -430,6 +571,8 @@ impl JwtSvid {
     ///
     /// This parse-only path treats `typ: null` as omission and ignores additional
     /// headers and optional claims. Offline verification applies a stricter policy.
+    /// Optional claims are still retained for [`Self::claims`], and a malformed
+    /// optional claim is reported by its accessor, not here.
     pub fn parse_insecure(token: &str) -> Result<Self, JwtSvidError> {
         Self::from_str(token)
     }
@@ -575,7 +718,7 @@ impl JwtSvid {
             .map_err(|source| JwtSvidError::InvalidToken(JwtVerificationError::new(source)))?;
 
         // Authenticate the original bytes and validate required exp and aud.
-        jsonwebtoken::decode::<Claims>(token, &dec_key, &validation)
+        jsonwebtoken::decode::<RequiredClaims>(token, &dec_key, &validation)
             .map_err(|source| JwtSvidError::InvalidToken(JwtVerificationError::new(source)))?;
 
         // Enforce the audience independently of the dependency's claim parsing.
@@ -622,10 +765,11 @@ impl JwtSvid {
         &self.kid
     }
 
-    /// Returns the parsed claims.
+    /// Returns the parsed claims, including every claim in the token.
     ///
-    /// Trust in these claims depends on how the token was obtained or validated.
-    /// See the [module documentation](self) for the available verification options.
+    /// Trust in these claims depends on how the token was obtained or validated:
+    /// see [`Claims`]. Claims of a token from [`Self::parse_insecure`] are trusted
+    /// only when a trusted Workload API endpoint issued or validated the token.
     pub const fn claims(&self) -> &Claims {
         &self.claims
     }
@@ -699,7 +843,7 @@ impl JwtSvid {
         let claims_json = decode_b64url_to_vec(claims_b64)?;
 
         let header = parse_header(&header_json)?;
-        let claims: Claims = serde_json::from_slice(&claims_json)
+        let required: RequiredClaims = serde_json::from_slice(&claims_json)
             .map_err(|source| JwtSvidError::InvalidJson(JsonError::new(source)))?;
 
         // Validate typ if present.
@@ -716,11 +860,19 @@ impl JwtSvid {
         let kid = header.kid.ok_or(JwtSvidError::MissingKeyId)?;
 
         // Parse SPIFFE ID.
-        let spiffe_id = SpiffeId::from_str(&claims.sub)?;
+        let spiffe_id = SpiffeId::from_str(&required.sub)?;
 
         // Parse exp.
-        let expiry = OffsetDateTime::from_unix_timestamp(claims.exp)
+        let expiry = OffsetDateTime::from_unix_timestamp(required.exp)
             .map_err(|time::error::ComponentRange { .. }| JwtSvidError::InvalidExpiration)?;
+
+        // The token is accepted; retaining the claim set cannot reject it.
+        let claims = Claims {
+            sub: required.sub,
+            aud: required.aud,
+            exp: required.exp,
+            set: ClaimSet::from_json(&claims_json),
+        };
 
         Ok((
             Self {
@@ -1000,6 +1152,221 @@ mod tests {
         JwtSvid::parse_insecure(&token).unwrap();
         JwtSvid::from_workload_api_token(&token).unwrap();
         token.parse::<JwtSvid>().unwrap();
+    }
+
+    const REQUIRED: &str = r#""sub":"spiffe://example.org/service","aud":"aud1","exp":4294967295"#;
+
+    fn claims_of(extra: &str) -> Claims {
+        let token = mk_token(
+            r#"{"alg":"ES256","kid":"k1"}"#,
+            &format!("{{{REQUIRED}{extra}}}"),
+        );
+        JwtSvid::parse_insecure(&token).unwrap().claims().clone()
+    }
+
+    fn at(nanos: i128) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp_nanos(nanos).unwrap()
+    }
+
+    #[test]
+    fn claims_present_registered_and_custom() {
+        let claims = claims_of(
+            r#","nbf":1700000000,"iat":1700000000.123456789,"iss":"https://issuer.example","jti":"id-1","act":{"sub":"spiffe://example.org/actor","act":{"sub":"spiffe://example.org/root"}},"roles":["reader"],"name":"svc""#,
+        );
+        assert_eq!(claims.nbf(), Ok(Some(at(1_700_000_000_000_000_000))));
+        assert_eq!(claims.iat(), Ok(Some(at(1_700_000_000_123_456_789))));
+        assert_eq!(claims.iss(), Ok(Some("https://issuer.example")));
+        assert_eq!(claims.jti(), Ok(Some("id-1")));
+
+        let act = claims.claim("act").unwrap().unwrap();
+        assert_eq!(act.pointer("/sub").unwrap(), "spiffe://example.org/actor");
+        assert_eq!(
+            act.pointer("/act/sub").unwrap(),
+            "spiffe://example.org/root"
+        );
+        assert_eq!(
+            claims.claim("roles"),
+            Ok(Some(&serde_json::json!(["reader"])))
+        );
+        // Names match after JSON unescaping, case-sensitively.
+        assert_eq!(claims.claim("name"), Ok(Some(&serde_json::json!("svc"))));
+        assert_eq!(claims.claim("Name"), Ok(None));
+
+        // The required claims are readable both ways and agree.
+        assert_eq!(claims.sub(), "spiffe://example.org/service");
+        assert_eq!(
+            claims.claim("sub"),
+            Ok(Some(&serde_json::json!("spiffe://example.org/service")))
+        );
+        assert_eq!(claims.claim("aud"), Ok(Some(&serde_json::json!("aud1"))));
+        assert_eq!(claims.claim("exp"), Ok(Some(&serde_json::json!(u32::MAX))));
+    }
+
+    #[test]
+    fn claims_absent_return_none() {
+        let claims = claims_of("");
+        assert_eq!(claims.nbf(), Ok(None));
+        assert_eq!(claims.iat(), Ok(None));
+        assert_eq!(claims.iss(), Ok(None));
+        assert_eq!(claims.jti(), Ok(None));
+        assert_eq!(claims.claim("act"), Ok(None));
+    }
+
+    #[test]
+    fn claims_numeric_date_range_and_precision() {
+        for (value, expected) in [
+            ("0", Some(0)),
+            ("-1.5", Some(-1_500_000_000)),
+            ("2e9", Some(2_000_000_000_000_000_000)),
+            ("1.000000001", Some(1_000_000_001)),
+            ("253402300799.999999999", Some(253_402_300_799_999_999_999)),
+            ("-377705116800", Some(-377_705_116_800_000_000_000)),
+            // Outside years -9999..=9999, or finer than a nanosecond.
+            ("253402300800", None),
+            ("-377705116801", None),
+            ("1.0000000001", None),
+            ("1e400", None),
+        ] {
+            let claims = claims_of(&format!(r#","nbf":{value},"iat":{value}"#));
+            for (name, result) in [("nbf", claims.nbf()), ("iat", claims.iat())] {
+                match expected {
+                    Some(nanos) => assert_eq!(result, Ok(Some(at(nanos))), "{name}={value}"),
+                    None => assert!(result.is_err(), "{name}={value}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn claims_wrongly_typed_registered_claims_error() {
+        for value in ["null", r#""1700000000""#, "true", "[]", "{}"] {
+            let claims = claims_of(&format!(
+                r#","nbf":{value},"iat":{value},"iss":{value},"jti":{value}"#
+            ));
+            for (name, error) in [
+                ("nbf", claims.nbf().unwrap_err()),
+                ("iat", claims.iat().unwrap_err()),
+            ] {
+                assert_eq!(
+                    error,
+                    JwtClaimError::InvalidValue(name.to_owned()),
+                    "{value}"
+                );
+            }
+            if value.starts_with('"') {
+                assert_eq!(claims.iss(), Ok(Some("1700000000")));
+            } else {
+                for (name, result) in [("iss", claims.iss()), ("jti", claims.jti())] {
+                    assert_eq!(
+                        result,
+                        Err(JwtClaimError::InvalidValue(name.to_owned())),
+                        "{value}"
+                    );
+                }
+            }
+            // The raw value stays readable.
+            assert!(claims.claim("nbf").unwrap().is_some());
+        }
+        let claims = claims_of(r#","iss":1,"jti":["id"]"#);
+        assert_eq!(claims.iss(), Err(JwtClaimError::InvalidValue("iss".into())));
+        assert_eq!(claims.jti(), Err(JwtClaimError::InvalidValue("jti".into())));
+        let claims = claims_of(r#","nbf":"later""#);
+        assert_eq!(claims.nbf(), Err(JwtClaimError::InvalidValue("nbf".into())));
+    }
+
+    #[test]
+    fn claims_duplicates_are_not_resolved() {
+        let claims = claims_of(r#","x":1,"iat":1,"x":2,"iat":2,"jti":"a","jti":"b""#);
+        assert_eq!(claims.claim("x"), Err(JwtClaimError::Duplicate("x".into())));
+        assert_eq!(claims.iat(), Err(JwtClaimError::Duplicate("iat".into())));
+        assert_eq!(claims.jti(), Err(JwtClaimError::Duplicate("jti".into())));
+        assert_eq!(
+            claims.claim("sub").unwrap().unwrap(),
+            "spiffe://example.org/service"
+        );
+    }
+
+    #[test]
+    fn claims_unrepresentable_values_are_isolated() {
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for value in ["1e400", "-1e400", r#""\ud800""#, deep.as_str()] {
+            let claims = claims_of(&format!(r#","x":{value},"iat":{value},"jti":"id-1""#));
+            assert_eq!(
+                claims.claim("x"),
+                Err(JwtClaimError::Unrepresentable("x".into()))
+            );
+            assert_eq!(
+                claims.iat(),
+                Err(JwtClaimError::Unrepresentable("iat".into()))
+            );
+            assert_eq!(claims.jti(), Ok(Some("id-1")));
+        }
+    }
+
+    #[test]
+    fn claims_unreadable_claim_set() {
+        let header = r#"{"alg":"ES256","kid":"k1"}"#;
+        let array = mk_token(
+            header,
+            r#"["spiffe://example.org/service","aud1",4294967295]"#,
+        );
+
+        let claims_bytes = [format!("{{{REQUIRED},\"x\":\"").as_bytes(), &[0xff], b"\"}"].concat();
+        let invalid_utf8 = {
+            use base64ct::{Base64UrlUnpadded, Encoding as _};
+            format!(
+                "{}.{}.sig",
+                Base64UrlUnpadded::encode_string(header.as_bytes()),
+                Base64UrlUnpadded::encode_string(&claims_bytes)
+            )
+        };
+
+        for token in [array, invalid_utf8] {
+            let svid = JwtSvid::parse_insecure(&token).unwrap();
+            let claims = svid.claims();
+            assert_eq!(claims.sub(), "spiffe://example.org/service");
+            assert_eq!(claims.aud(), &["aud1".to_owned()]);
+            assert_eq!(claims.claim("sub"), Err(JwtClaimError::UnreadableClaimSet));
+            assert_eq!(claims.nbf(), Err(JwtClaimError::UnreadableClaimSet));
+            assert_eq!(claims.iss(), Err(JwtClaimError::UnreadableClaimSet));
+        }
+    }
+
+    #[test]
+    fn claims_serde_impls_keep_required_claims_only() {
+        let json = format!(r#"{{{REQUIRED},"iat":1,"act":{{"sub":"x"}}}}"#);
+        let claims: Claims = serde_json::from_str(&json).unwrap();
+        assert_eq!(claims.sub(), "spiffe://example.org/service");
+        assert_eq!(claims.claim("act"), Err(JwtClaimError::NotRetained));
+        assert_eq!(claims.iat(), Err(JwtClaimError::NotRetained));
+
+        let parsed = claims_of(r#","iat":1,"act":{"sub":"x"}"#);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap(),
+            serde_json::json!({"sub":"spiffe://example.org/service","aud":["aud1"],"exp":u32::MAX})
+        );
+    }
+
+    #[test]
+    fn claims_debug_lists_names_not_values() {
+        let svid = JwtSvid::parse_insecure(&mk_token(
+            r#"{"alg":"ES256","kid":"k1"}"#,
+            &format!(r#"{{{REQUIRED},"jti":"jti-value-must-not-leak","private":{{"note":"value-must-not-leak"}}}}"#),
+        ))
+        .unwrap();
+        for debug in [format!("{:?}", svid.claims()), format!("{svid:?}")] {
+            assert!(debug.contains("\"jti\""), "{debug}");
+            assert!(debug.contains("\"private\""), "{debug}");
+            assert!(!debug.contains("must-not-leak"), "{debug}");
+        }
+    }
+
+    #[test]
+    fn claim_error_display_names_claim_only() {
+        assert_eq!(
+            JwtClaimError::InvalidValue("iat".into()).to_string(),
+            "JWT claim 'iat' has an invalid type or value"
+        );
     }
 
     #[test]
@@ -1406,7 +1773,12 @@ mod test {
         alg: Algorithm,
         encoding_key: &EncodingKey,
     ) -> String {
-        let claims = Claims { sub, aud, exp };
+        let claims = Claims {
+            sub,
+            aud,
+            exp,
+            set: ClaimSet::NotRetained,
+        };
 
         let mut header = Header::new(alg);
         header.typ = typ;

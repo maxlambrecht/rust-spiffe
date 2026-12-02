@@ -1,0 +1,255 @@
+//! The retained JWT-SVID claim set.
+//!
+//! The required-claims parser decides whether a token is accepted. This module
+//! reads the same decoded payload a second time and never rejects. A claim that
+//! cannot be read reliably is recorded as such, and its accessor reports an error.
+
+use std::collections::btree_map::Entry;
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use serde_json::Value;
+use thiserror::Error;
+use time::OffsetDateTime;
+
+// Fixed independently of downstream time/large-dates feature unification.
+const MIN_TIMESTAMP_NANOS: i128 = -377_705_116_800_000_000_000;
+pub(super) const MAX_TIMESTAMP_NANOS: i128 = 253_402_300_799_999_999_999;
+
+/// An error reading a claim from a JWT-SVID claim set.
+///
+/// A claim that is present but cannot be read reliably returns this error rather
+/// than `None`. Callers that depend on the claim should reject the token. The
+/// error names the claim but never includes its value.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum JwtClaimError {
+    /// The claim name appears more than once in the claim set.
+    #[error("JWT claim '{0}' appears more than once")]
+    Duplicate(String),
+
+    /// The claim value cannot be held by [`serde_json::Value`]: a number outside
+    /// the `f64` range, a lone UTF-16 surrogate escape, or nesting deeper than
+    /// 128 levels.
+    #[error("JWT claim '{0}' cannot be represented as a JSON value")]
+    Unrepresentable(String),
+
+    /// A registered claim has the wrong JSON type for RFC 7519 (including
+    /// `null`), or a `NumericDate` outside the supported range or precision.
+    #[error("JWT claim '{0}' has an invalid type or value")]
+    InvalidValue(String),
+
+    /// The claim set is not a JSON object of valid UTF-8, so no claim can be read
+    /// by name. The required `sub`, `aud` and `exp` claims are still available.
+    #[error("JWT claim set cannot be read as a JSON object")]
+    UnreadableClaimSet,
+
+    /// The claims were deserialized directly through `serde`, which retains only
+    /// `sub`, `aud` and `exp`. Only [`JwtSvid`](super::JwtSvid) parsing retains the
+    /// claim set.
+    #[error("JWT claims other than 'sub', 'aud' and 'exp' were not retained")]
+    NotRetained,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ClaimSet {
+    Retained(RetainedClaims),
+    Unreadable,
+    NotRetained,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RetainedClaims {
+    claims: BTreeMap<String, ClaimEntry>,
+    // Converted from the original JSON text, so they match the offline `nbf` check exactly.
+    nbf: Option<OffsetDateTime>,
+    iat: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ClaimEntry {
+    Value(Value),
+    Duplicate,
+    Unrepresentable,
+}
+
+// Claim values may carry data the caller did not expect to log; show names only.
+impl fmt::Debug for ClaimSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Retained(retained) => f
+                .debug_tuple("Retained")
+                .field(&retained.claims.keys().collect::<Vec<_>>())
+                .finish(),
+            Self::Unreadable => f.write_str("Unreadable"),
+            Self::NotRetained => f.write_str("NotRetained"),
+        }
+    }
+}
+
+impl ClaimSet {
+    /// Reads every claim of an already accepted payload. Never fails: problems are
+    /// recorded per claim, or for the whole set when it cannot be split into claims.
+    pub(super) fn from_json(json: &[u8]) -> Self {
+        // `RawValue` skips a value with the same leniency as the required-claims
+        // parser, so one unusual claim cannot hide the others.
+        let Ok(RawClaims(raw_claims)) = serde_json::from_slice::<RawClaims<'_>>(json) else {
+            return Self::Unreadable;
+        };
+        let mut retained = RetainedClaims {
+            claims: BTreeMap::new(),
+            nbf: None,
+            iat: None,
+        };
+        for (name, raw) in raw_claims {
+            match retained.claims.entry(name) {
+                Entry::Occupied(mut entry) => {
+                    entry.insert(ClaimEntry::Duplicate);
+                }
+                Entry::Vacant(entry) => {
+                    match entry.key().as_str() {
+                        "nbf" => retained.nbf = numeric_date(raw.get()),
+                        "iat" => retained.iat = numeric_date(raw.get()),
+                        _ => {}
+                    }
+                    entry.insert(
+                        serde_json::from_str(raw.get())
+                            .map_or(ClaimEntry::Unrepresentable, ClaimEntry::Value),
+                    );
+                }
+            }
+        }
+        Self::Retained(retained)
+    }
+
+    const fn retained(&self) -> Result<&RetainedClaims, JwtClaimError> {
+        match self {
+            Self::Retained(retained) => Ok(retained),
+            Self::Unreadable => Err(JwtClaimError::UnreadableClaimSet),
+            Self::NotRetained => Err(JwtClaimError::NotRetained),
+        }
+    }
+
+    pub(super) fn get(&self, name: &str) -> Result<Option<&Value>, JwtClaimError> {
+        match self.retained()?.claims.get(name) {
+            None => Ok(None),
+            Some(ClaimEntry::Value(value)) => Ok(Some(value)),
+            Some(ClaimEntry::Duplicate) => Err(JwtClaimError::Duplicate(name.to_owned())),
+            Some(ClaimEntry::Unrepresentable) => {
+                Err(JwtClaimError::Unrepresentable(name.to_owned()))
+            }
+        }
+    }
+
+    pub(super) fn string(&self, name: &str) -> Result<Option<&str>, JwtClaimError> {
+        self.get(name)?
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| JwtClaimError::InvalidValue(name.to_owned()))
+            })
+            .transpose()
+    }
+
+    pub(super) fn not_before(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+        self.numeric_date("nbf", |retained| retained.nbf)
+    }
+
+    pub(super) fn issued_at(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+        self.numeric_date("iat", |retained| retained.iat)
+    }
+
+    fn numeric_date(
+        &self,
+        name: &str,
+        date: impl FnOnce(&RetainedClaims) -> Option<OffsetDateTime>,
+    ) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+        if self.get(name)?.is_none() {
+            return Ok(None);
+        }
+        self.retained()
+            .map(date)?
+            .map(Some)
+            .ok_or_else(|| JwtClaimError::InvalidValue(name.to_owned()))
+    }
+}
+
+// The claim set split into one raw JSON value per claim, in payload order.
+struct RawClaims<'a>(Vec<(String, &'a RawValue)>);
+
+impl<'de> Deserialize<'de> for RawClaims<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RawClaimsVisitor;
+
+        impl<'de> Visitor<'de> for RawClaimsVisitor {
+            type Value = RawClaims<'de>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut claims = Vec::new();
+                while let Some(claim) = map.next_entry()? {
+                    claims.push(claim);
+                }
+                Ok(RawClaims(claims))
+            }
+        }
+
+        deserializer.deserialize_map(RawClaimsVisitor)
+    }
+}
+
+// Convert the original JSON decimal to exact nanoseconds, without f64 rounding.
+// Only numbers exactly representable at nanosecond precision in years
+// -9999..=9999 are supported. `text` is one JSON value already checked by the
+// JSON parser; anything other than a number returns `None`.
+pub(super) fn numeric_date(text: &str) -> Option<OffsetDateTime> {
+    let (negative, unsigned) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
+    if !unsigned.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+        None => (unsigned, 0),
+    };
+    let fractional_digits = mantissa
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    let Some(last_nonzero) = mantissa
+        .bytes()
+        .rposition(|b| b.is_ascii_digit() && b != b'0')
+    else {
+        return OffsetDateTime::from_unix_timestamp_nanos(0).ok();
+    };
+    let significant = mantissa.get(..=last_nonzero)?;
+    let trailing_zeros = mantissa
+        .get(last_nonzero + 1..)?
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .count();
+    let mut coefficient = 0i128;
+    for digit in significant.bytes().filter(|b| *b != b'.') {
+        coefficient = coefficient
+            .checked_mul(10)?
+            .checked_add(i128::from(digit - b'0'))?;
+    }
+    let power = 9i32
+        .checked_add(exponent)?
+        .checked_sub(i32::try_from(fractional_digits).ok()?)?
+        .checked_add(i32::try_from(trailing_zeros).ok()?)?;
+    // Trailing zeros have been removed, so a negative power loses precision.
+    let nanos = coefficient.checked_mul(10i128.checked_pow(u32::try_from(power).ok()?)?)?;
+    let nanos = if negative {
+        nanos.checked_neg()?
+    } else {
+        nanos
+    };
+    if !(MIN_TIMESTAMP_NANOS..=MAX_TIMESTAMP_NANOS).contains(&nanos) {
+        return None;
+    }
+    OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
+}

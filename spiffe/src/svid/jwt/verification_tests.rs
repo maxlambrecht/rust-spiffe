@@ -733,3 +733,41 @@ fn jwt_claim_retention_preserves_acceptance() {
     );
     JwtSvid::parse_insecure(&token).unwrap();
 }
+
+// On a verified token, `nbf()` is the instant the offline check compared, and
+// the other claims are readable from the same verified payload.
+#[test]
+fn jwt_verified_claims_match_checked_values() {
+    let fixture = Fixture::es256();
+    let payload = r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":2000000600,"nbf":1999999999.123456789,"iat":1999999999,"iss":"spire","act":{"sub":"spiffe://example.org/actor"}}"#;
+    let token = fixture.sign(JwtAlg::ES256, HEADER, payload);
+    let svid = fixture.validate(&token, 0).unwrap();
+    let claims = svid.claims();
+    let nbf = OffsetDateTime::from_unix_timestamp_nanos(1_999_999_999_123_456_789).unwrap();
+    assert_eq!(claims.nbf(), Ok(Some(nbf)));
+    assert_eq!(
+        claims.iat(),
+        Ok(Some(
+            OffsetDateTime::from_unix_timestamp(1_999_999_999).unwrap()
+        ))
+    );
+    assert_eq!(claims.iss(), Ok(Some("spire")));
+    assert_eq!(claims.jti(), Ok(None));
+    assert_eq!(
+        claims
+            .claim("act")
+            .unwrap()
+            .unwrap()
+            .pointer("/sub")
+            .unwrap(),
+        "spiffe://example.org/actor"
+    );
+
+    // One nanosecond before the retained `nbf`, verification rejects the token.
+    assert_kind(
+        JwtSvid::parse_and_validate_with_clock(&token, &fixture.bundles, &["audience"], || {
+            UNIX_EPOCH + Duration::new(1_999_999_999, 123_456_788)
+        }),
+        JwtVerificationErrorKind::NotYetValid,
+    );
+}
