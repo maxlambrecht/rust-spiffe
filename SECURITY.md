@@ -4,8 +4,9 @@
 
 Security fixes ship as patch releases of the current release line of each crate.
 After a breaking release, the previous line also receives security fixes for six
-months, starting with the first breaking release after `spiffe` 0.20. Older lines are
-not supported. See [`STABILITY.md`](STABILITY.md#security-fixes).
+months, starting with the first breaking release after `spiffe` 0.20. If a fix for the
+previous line would itself need a breaking change, that line's support ends on the date
+of the advisory. Older lines are not supported. See [`STABILITY.md`](STABILITY.md#security-fixes).
 
 ## Reporting a Vulnerability
 

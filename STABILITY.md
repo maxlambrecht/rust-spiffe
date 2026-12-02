@@ -10,8 +10,10 @@ The crates are pre-1.0 and follow [Cargo's SemVer rules][cargo-semver], so in `0
 the `y` is what changes on a breaking release. A breaking change is always a new
 `0.y.0`. Scheduled ones are described below; the only other `0.y.0` releases are the two
 exceptions listed there. Patch releases are compatible with every earlier release of the
-same `0.y` line, and they carry bug fixes, security fixes, new APIs and new features. A
-dependency like `spiffe = "0.20"` keeps getting all of those until you decide to move
+same `0.y` line, and they carry bug fixes, security fixes, new APIs and new features. The
+one way a patch can break a working deployment is the behavior rule below: a security fix,
+or rejecting input the SPIFFE specifications forbid, can make previously accepted input
+fail, and the CHANGELOG says what. A dependency like `spiffe = "0.20"` keeps getting all of those until you decide to move
 to the next breaking release.
 
 | Crate | Line this policy starts with | MSRV |
@@ -24,7 +26,8 @@ to the next breaking release.
 ## Breaking releases
 
 The four crates share one breaking-release schedule: a break in any of them is a
-`0.y.0` of all four, so there is a single date to plan for.
+`0.y.0` of all four, so there is a single date to plan for. A crate with nothing under
+Breaking changes is still released as a new `0.y.0` on that date, and needs no migration.
 
 The December 2026 release is the last planned breaking release for at least six
 months after it is published; its release notes give the date. After that there is

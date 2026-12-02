@@ -131,7 +131,10 @@ Reviews are done on a best-effort basis. Please allow time for feedback.
 Changes follow the [stability and versioning policy](STABILITY.md). New APIs and
 features ship in patch releases, so they must be compatible. A breaking change waits
 for the next scheduled breaking release: say so in the PR, and where an API is
-replaced, add the replacement first and mark the old item `#[deprecated]`.
+replaced, add the replacement first and mark the old item `#[deprecated]`. Two kinds
+of change can still ship in a patch: a security fix, and rejecting input the SPIFFE
+specifications forbid; list them under `Security` or `Fixed` with what now fails. The
+only breaking releases outside the schedule are the two exceptions in the policy.
 
 ---
 
