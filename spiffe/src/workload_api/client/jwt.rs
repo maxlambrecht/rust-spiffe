@@ -149,6 +149,13 @@ impl WorkloadApiClient {
     /// The client does not parse the tokens, check their subjects against a
     /// supplied SPIFFE ID, or authenticate them.
     ///
+    /// When no SPIFFE ID is requested and the workload is entitled to more than
+    /// one identity, the response can contain several JWT-SVIDs. This method then
+    /// returns the first one and does not report that others exist. Callers that
+    /// must reject that ambiguity should use [`Self::fetch_all_jwt_svids`] and
+    /// require exactly one result, or request a specific identity with
+    /// [`Self::fetch_jwt_svid`], which checks every token's subject against it.
+    ///
     /// To authenticate a token, use [`Self::validate_jwt_token`] with a trusted
     /// Workload API endpoint or `JwtSvid::parse_and_validate` with an offline
     /// verification backend and trusted bundles.
