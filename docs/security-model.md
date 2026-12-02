@@ -99,13 +99,11 @@ anchor is outside the protection this library can provide.
   precision with zero clock skew: `now < exp` and, when present, `now >= nbf`.
   Equality with expiration rejects; equality with activation accepts, as defined
   by [RFC 7519 sections 4.1.4–4.1.5](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.4).
-  `exp` remains required integer seconds. A present `nbf` must be a JSON number
-  exactly representable as nanoseconds in years -9999 through 9999; negative
-  dates, decimals, and exponent notation are supported. Nonzero sub-nanosecond
-  precision, exponents outside the signed 32-bit range, and out-of-range dates
-  reject. A pre-epoch or out-of-range verification clock fails closed.
-  jsonwebtoken still verifies the signature, required expiration presence, and
-  audience; its temporal checks are disabled to avoid a second clock and rounding.
+  `exp` is required, in integer seconds. A present `nbf` must be an exact
+  `NumericDate`, or the token is rejected; the `spiffe` README lists the accepted
+  forms. A pre-epoch or out-of-range verification clock fails closed. jsonwebtoken
+  verifies the signature and audience; its own time checks are off so there is
+  only one clock.
 - Offline validation authenticates the SPIFFE subject in `sub`. It leaves
   `iat` and `iss` unchecked, including issuer format and ownership of the
   verification key. Applications relying on `iss` must establish that binding.
@@ -165,15 +163,11 @@ anchor is outside the protection this library can provide.
 - Source freshness is operational as well as cryptographic: callers should use
   source health/update APIs and must not assume a cached value remains current
   after shutdown or a prolonged endpoint failure.
-- Status messages, details, and metadata returned by the Workload API or the
-  SPIRE Agent Admin API are untrusted text. `Display` and `Debug` of the error
-  types, their source chains, and the library's logs omit them; a status is
-  rendered by its code. Callers read the raw message explicitly through
-  `GrpcStatusError::message()` or the `WorkloadApiError::PermissionDenied` field.
-  A status the client generated locally keeps its local cause, such as an I/O
-  error, in the source chain, unless that cause's own chain reaches another
-  status. The library's log lines render an error with its source chain, so a
-  failed connection still logs the local cause.
+- Status messages, details and metadata from the Workload API or the SPIRE Agent
+  Admin API are untrusted text. Error `Display`, `Debug`, source chains and the
+  library's logs show a status by its code, plus any local cause such as an I/O
+  error. Callers read the message explicitly with `GrpcStatusError::message()` or
+  the `WorkloadApiError::PermissionDenied` field.
 
 ### TLS peer verification and authorization
 
@@ -205,12 +199,11 @@ anchor is outside the protection this library can provide.
   malformed identities, lock/cache failures that prevent safe validation, and
   unsupported algorithms fail closed.
 
-- Both resolvers and verifiers load converted TLS material first and then acquire
-  the coherent atomic source snapshot. That source load is the material acquisition
-  linearization point. An acquisition after publication of revision N cannot use
-  converted revision N-1, even while the existing watcher is stalled. Each
-  converted revision is Ready or Blocked; conversion failure replaces old Ready
-  material with Blocked, and verifier caches cannot bypass the availability check.
+- The resolvers and verifiers load the converted TLS material, then the source's
+  current revision, and refuse an older revision. Once the source publishes revision
+  N, no new handshake uses material converted from N-1, even if the watcher is
+  stalled. If converting new material fails, the old material is withdrawn rather
+  than kept, and cached verifiers can't bypass that check.
 - Terminal source or TLS watcher closure has an explicit `TerminalSourcePolicy`.
   `FailClosed` (the default) denies new acquisitions when refresh ends, so new
   handshakes fail after the source is shut down or fails permanently.

@@ -97,14 +97,12 @@ an unauthenticated claim.
 
 ## Material updates and terminal policy
 
-Both certificate resolvers and both verifiers acquire one coherent source
-revision. Valid trust removal takes effect at source publication. Each acquisition
-loads converted material first, then the atomic source snapshot: this second load
-is its linearization point. If that source revision is newer, the acquisition
-fails while conversion is pending. Conversion failures publish a Blocked revision,
-so old roots and cached verifiers cannot continue authorizing new acquisitions.
-Valid later material restores availability. Ordinary transport outages and
-rejected updates retain the accepted revision.
+Every handshake uses the certificates and trust bundles of a single source revision.
+A handshake loads the converted TLS material, then the source's current revision, and
+refuses to proceed if the source is already newer than the material. So once the
+source publishes a change, such as a removed bundle, no new handshake uses the old
+material. If converting new material fails, handshakes fail until a valid update
+arrives. Transport outages and rejected updates keep the accepted revision in use.
 
 Terminal closure has an explicit policy on each builder. `FailClosed` is the
 default: new acquisitions, and so new handshakes, fail once the source is shut down
@@ -144,15 +142,15 @@ not enforced: a rejected response leaves the accepted revision in use, and the n
 accepted response clears them. Rejections do not notify `changed()`; read them with
 `current()`.
 
-`current()` enforces availability immediately; `changed()` acknowledges watcher
-publication, so a stalled watcher can delay notifications without allowing old
-trust. `is_refreshing()` describes lifecycle, not current connectivity or bounded
-response age. A status subscription retains the source for revision checks, but
-does not keep the TLS watcher alive after its configuration is dropped. Drop the
-subscription to release its source reference. Existing connections and already acquired credentials
-are not retroactively revoked. Session resumption remains disabled by default;
-customizers that override resumption or replace security callbacks own those
-resulting guarantees.
+`current()` always reflects whether material is available now. `changed()` fires
+when the watcher publishes, so a stalled watcher can delay notifications but never
+lets old trust through. `is_refreshing()` describes the watcher's lifecycle, not
+connectivity. A status subscription keeps a reference to the source until you drop
+it, but doesn't keep the TLS watcher alive after its configuration is dropped.
+
+Existing connections are not revoked when material changes. Session resumption is
+disabled; a `config_customizer` that turns it back on, or replaces security
+callbacks, takes responsibility for what that changes.
 
 ---
 
@@ -310,11 +308,9 @@ The verifiers report a failure to rustls in one of two forms, each wrapping a
 | The peer's identity is not acceptable | `TrustDomainNotAllowed`, `NoBundle`, `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
 | This side cannot verify | `SourceClosed`, `PendingRevision`, `MaterialUnavailable`, and any other variant | `Other(_)` | `handshake_failure` |
 
-`certificate_unknown` is the alert rustls sends for `CertificateError::Other`,
-which is the only certificate error that can carry the `spiffe_rustls::Error`
-for callers to downcast. `access_denied` (`ApplicationVerificationFailure`)
-would describe an unacceptable identity better, and `unknown_ca`
-(`UnknownIssuer`) a missing bundle, but those rustls variants carry no payload.
+Rejections use `CertificateError::Other` because it's the only certificate error that
+can carry the `spiffe_rustls::Error` for you to downcast. rustls's more specific
+variants, such as the ones for `access_denied` and `unknown_ca`, carry no payload.
 
 Failures that rustls detects itself, such as an unknown issuer or an expired
 certificate, keep their own `rustls::Error` and alert. To read the reason of a
@@ -452,6 +448,18 @@ every SVID private key, including rotated ones. The builder uses, in order:
 If none is available, `build()` returns `Error::NoCryptoProvider`. `spiffe-rustls` never
 installs a process-default provider, so the application decides whether and when one is
 installed.
+
+Before 0.12, `spiffe-rustls` installed a process default the first time a builder ran. If
+your application relied on that and enables both rustls's `ring` and `aws_lc_rs` features
+anywhere in its dependency graph, its other rustls configurations will now panic at
+`ClientConfig::builder()`, because rustls can't choose between them. Install a provider at
+startup, before building any rustls configuration:
+
+```rust
+rustls::crypto::ring::default_provider()
+    .install_default()
+    .expect("no process-default crypto provider is installed yet");
+```
 
 ```rust
 use spiffe_rustls::{authorizer, mtls_client};
@@ -601,27 +609,17 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
 
 ## Security Considerations
 
-* Both SPIFFE peer verifiers require the authenticated leaf to carry
-  `BasicConstraints` with `cA=false`, as required by
-  [X.509-SVID §5.2](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/X509-SVID.md#52-leaf-validation).
-  A missing extension now fails with `Error::InvalidLeaf`; `cA=true` and
-  malformed values remain rejected before authorization. This intentional
-  acceptance tightening may require custom issuers to correct their leaf
-  certificate profile. It affects SPIFFE peer verification only; ordinary
-  caller-supplied rustls policies and intermediate/trust-anchor handling are
-  unchanged.
+* A peer leaf must have `BasicConstraints` with `cA=false`
+  ([X.509-SVID §5.2](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/X509-SVID.md#52-leaf-validation)),
+  or verification fails with `Error::InvalidLeaf`.
 * Certificates must contain **exactly one** SPIFFE ID URI SAN
 * Trust bundles are sourced exclusively from the Workload API
 * The default trust-domain policy accepts any trust domain present in the source bundle set
 * `authorizer::any()` accepts any authenticated SPIFFE ID from any trust domain accepted by the configured trust-domain policy. By default, this means every trust domain in the source bundle set. Builders require an explicit authorizer, so it is never applied implicitly.
 * Authorization runs **after** cryptographic verification
-* Every non-anchor issuer in an accepted path must permit certificate signing when
-  `KeyUsage` is present. Malformed or duplicate `KeyUsage` makes an issuer ineligible.
-  Missing `KeyUsage` remains accepted under RFC 5280 path-validation policy; the
-  extension need not be critical. Unused restricted certificates do not invalidate
-  a permitted alternative path, and explicit trust anchors retain their existing semantics.
-  Issuer extension OIDs must use valid DER so a malformed KU identifier cannot be
-  mistaken for an absent extension.
+* An intermediate whose `KeyUsage` is present without `keyCertSign`, or is malformed or
+  duplicated, can't be used as an issuer. One without `KeyUsage` can, as RFC 5280
+  allows. A path that verifies without such intermediates is still accepted.
 * Material updates are atomic; new handshakes use fresh material
 
 ## License
