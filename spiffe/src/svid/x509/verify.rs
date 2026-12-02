@@ -29,7 +29,7 @@ use webpki::{ExtendedKeyUsageValidator, KeyPurposeIdIter};
 /// # let _ = options;
 /// # }
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct X509VerifyOptions<'a> {
     algorithms: &'a [&'a dyn SignatureVerificationAlgorithm],
     time: Option<SystemTime>,
