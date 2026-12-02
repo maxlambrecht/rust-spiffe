@@ -98,6 +98,7 @@
 //! | Feature | Description |
 //! |---------|-------------|
 //! | `broker-api` | SPIFFE Broker API bindings: generated client and messages, the security-header interceptor, and workload-reference helpers |
+//! | `broker-api-server` | `broker-api` plus the generated server trait and service, for a provider or for a fake provider in a broker's tests |
 //!
 //! **Notes:**
 //!
