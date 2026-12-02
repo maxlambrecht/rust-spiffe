@@ -103,6 +103,24 @@ mod tests {
         assert_eq!(uri, "http://127.0.0.1:8080");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn log_rendering_of_a_missing_socket_keeps_the_os_error() {
+        let path = std::env::temp_dir().join(format!(
+            "spiffe-connector-missing-{}.sock",
+            std::process::id()
+        ));
+        assert!(!path.exists());
+
+        let err = connect(&Endpoint::Unix(path)).await.unwrap_err();
+        assert!(matches!(err, TransportError::Connect(_)), "{err:?}");
+
+        // The connect error wraps `tonic::transport::Error`, whose own `Display` is
+        // only "transport error"; the OS error is further down the source chain.
+        let logged = crate::observability::error_chain(&err).to_string();
+        assert!(logged.contains("(os error 2)"), "{logged}");
+    }
+
     #[test]
     fn tcp_uri_brackets_ipv6() {
         let uri = tcp_uri(IpAddr::V6(Ipv6Addr::LOCALHOST), 443);

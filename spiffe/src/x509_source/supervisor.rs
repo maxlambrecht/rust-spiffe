@@ -2,6 +2,7 @@ use super::builder::{ReconnectConfig, ResourceLimits};
 use super::errors::{MetricsErrorKind, X509SourceError, X509UpdateRejection};
 use super::limits::validate_context;
 use super::metrics::MetricsRecorder;
+use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
 use crate::workload_api::error::WorkloadApiError;
 use crate::workload_api::supervisor_common::{
@@ -54,13 +55,13 @@ pub(super) async fn try_create_client(
             if should_warn {
                 warn!(
                     "Failed to create WorkloadApiClient; retrying: error={}, backoff_ms={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis()
                 );
             } else {
                 debug!(
                     "Failed to create WorkloadApiClient (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis(),
                     error_tracker.consecutive_count()
                 );
@@ -124,7 +125,10 @@ pub(super) async fn try_connect_stream(
             if phase == StreamPhase::InitialSync
                 && (e.is_invalid_argument() || e.is_unimplemented())
             {
-                warn!("Initial sync: FetchX509SVID failed; not retrying: error={e}");
+                warn!(
+                    "Initial sync: FetchX509SVID failed; not retrying: error={}",
+                    error_chain(&e)
+                );
                 if let Some(m) = metrics {
                     m.record_error(MetricsErrorKind::StreamConnect);
                 }
@@ -157,13 +161,13 @@ pub(super) async fn try_connect_stream(
             if should_warn {
                 warn!(
                     "Failed to connect to Workload API stream; retrying: error={}, backoff_ms={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis()
                 );
             } else {
                 debug!(
                     "Failed to connect to Workload API stream (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis(),
                     error_tracker.consecutive_count()
                 );
@@ -224,7 +228,8 @@ pub(super) async fn initial_sync_with_retry(
                     if inner.is_invalid_argument() {
                         warn!(
                             "Initial sync: Workload API rejected the request as invalid \
-                             (INVALID_ARGUMENT); not retrying: error={e}"
+                             (INVALID_ARGUMENT); not retrying: error={}",
+                            error_chain(&e)
                         );
                         return Err(e);
                     }
@@ -297,7 +302,10 @@ async fn try_sync_once(
         Some(Ok(ctx)) => {
             let selected_svid =
                 validate_context(&ctx, picker, limits, metrics).inspect_err(|e| {
-                    warn!("Initial X509 context rejected; will retry: error={e}");
+                    warn!(
+                        "Initial X509 context rejected; will retry: error={}",
+                        error_chain(&e)
+                    );
                 })?;
 
             Ok((Arc::new(ctx), selected_svid))
@@ -305,9 +313,15 @@ async fn try_sync_once(
         Some(Err(e)) => {
             // Record StreamError (or NoIdentityIssued) for stream read errors.
             if e.is_invalid_argument() || e.is_unimplemented() {
-                warn!("Initial sync: FetchX509SVID stream error; not retrying: error={e}");
+                warn!(
+                    "Initial sync: FetchX509SVID stream error; not retrying: error={}",
+                    error_chain(&e)
+                );
             } else {
-                warn!("Initial sync: Workload API stream error; will retry: error={e}");
+                warn!(
+                    "Initial sync: Workload API stream error; will retry: error={}",
+                    error_chain(&e)
+                );
             }
             if let Some(m) = metrics {
                 m.record_error(stream_error_kind(&e));
@@ -530,11 +544,11 @@ impl Inner {
                                 update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
 
                             if should_warn {
-                                warn!("Rejected X509 context update: error={e}");
+                                warn!("Rejected X509 context update: error={}", error_chain(&e));
                             } else {
                                 debug!(
                                     "Rejected X509 context update (repeated): error={}, consecutive_rejections={}",
-                                    e,
+                                    error_chain(&e),
                                     update_rejection_tracker.consecutive_count()
                                 );
                             }
@@ -549,7 +563,8 @@ impl Inner {
                     self.withdraw(&e);
                     warn!(
                         "Workload API stream error; reconnecting: id={}, error={}",
-                        supervisor_id, e
+                        supervisor_id,
+                        error_chain(&e)
                     );
                     self.record_error(stream_error_kind(&e));
                     return StreamResult {

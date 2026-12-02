@@ -5,6 +5,7 @@ use super::metrics::MetricsRecorder;
 use super::source::{ApplyUpdateResult, Inner};
 use super::types::ClientFactory;
 use crate::bundle::jwt::JwtBundleSet;
+use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
 use crate::workload_api::error::WorkloadApiError;
 use crate::workload_api::supervisor_common::{
@@ -53,13 +54,13 @@ pub(super) async fn try_create_client(
             if should_warn {
                 warn!(
                     "Failed to create WorkloadApiClient; retrying: error={}, backoff_ms={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis()
                 );
             } else {
                 debug!(
                     "Failed to create WorkloadApiClient (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis(),
                     error_tracker.consecutive_count()
                 );
@@ -123,7 +124,10 @@ pub(super) async fn try_connect_stream(
             if phase == StreamPhase::InitialSync
                 && (e.is_invalid_argument() || e.is_unimplemented())
             {
-                warn!("Initial sync: FetchJWTBundles failed; not retrying: error={e}");
+                warn!(
+                    "Initial sync: FetchJWTBundles failed; not retrying: error={}",
+                    error_chain(&e)
+                );
                 if let Some(m) = metrics {
                     m.record_error(MetricsErrorKind::StreamConnect);
                 }
@@ -156,13 +160,13 @@ pub(super) async fn try_connect_stream(
             if should_warn {
                 warn!(
                     "Failed to connect to Workload API stream; retrying: error={}, backoff_ms={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis()
                 );
             } else {
                 debug!(
                     "Failed to connect to Workload API stream (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
-                    e,
+                    error_chain(&e),
                     backoff.as_millis(),
                     error_tracker.consecutive_count()
                 );
@@ -213,7 +217,8 @@ pub(super) async fn initial_sync_with_retry(
                     if inner.is_invalid_argument() {
                         warn!(
                             "Initial sync: Workload API rejected the request as invalid \
-                             (INVALID_ARGUMENT); not retrying: error={e}"
+                             (INVALID_ARGUMENT); not retrying: error={}",
+                            error_chain(&e)
                         );
                         return Err(e);
                     }
@@ -282,7 +287,10 @@ async fn try_sync_once(
     match stream.next().await {
         Some(Ok(bundle_set)) => {
             validate_bundle_set(&bundle_set, limits, metrics).inspect_err(|e| {
-                warn!("Initial JWT bundle set rejected; will retry: error={e}");
+                warn!(
+                    "Initial JWT bundle set rejected; will retry: error={}",
+                    error_chain(&e)
+                );
             })?;
 
             Ok(Arc::new(bundle_set))
@@ -290,9 +298,15 @@ async fn try_sync_once(
         Some(Err(e)) => {
             // Record StreamError (or NoIdentityIssued) for stream read errors.
             if e.is_invalid_argument() || e.is_unimplemented() {
-                warn!("Initial sync: FetchJWTBundles stream error; not retrying: error={e}");
+                warn!(
+                    "Initial sync: FetchJWTBundles stream error; not retrying: error={}",
+                    error_chain(&e)
+                );
             } else {
-                warn!("Initial sync: Workload API stream error; will retry: error={e}");
+                warn!(
+                    "Initial sync: Workload API stream error; will retry: error={}",
+                    error_chain(&e)
+                );
             }
             if let Some(m) = metrics {
                 m.record_error(stream_error_kind(&e));
@@ -498,11 +512,11 @@ impl Inner {
                                 update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
 
                             if should_warn {
-                                warn!("Rejected JWT bundle set update: error={e}");
+                                warn!("Rejected JWT bundle set update: error={}", error_chain(&e));
                             } else {
                                 debug!(
                                     "Rejected JWT bundle set update (repeated): error={}, consecutive_rejections={}",
-                                    e,
+                                    error_chain(&e),
                                     update_rejection_tracker.consecutive_count()
                                 );
                             }
@@ -522,7 +536,10 @@ impl Inner {
                 }
                 Some(Err(e)) => {
                     self.withdraw(&e);
-                    warn!("Workload API stream error; reconnecting: id={supervisor_id}, error={e}");
+                    warn!(
+                        "Workload API stream error; reconnecting: id={supervisor_id}, error={}",
+                        error_chain(&e)
+                    );
                     self.record_error(stream_error_kind(&e));
                     return StreamResult {
                         cancelled: false,

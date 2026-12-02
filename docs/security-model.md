@@ -167,11 +167,13 @@ anchor is outside the protection this library can provide.
   after shutdown or a prolonged endpoint failure.
 - Status messages, details, and metadata returned by the Workload API or the
   SPIRE Agent Admin API are untrusted text. `Display` and `Debug` of the error
-  types, their source chains, and the library's logs omit them; only the status
-  code is rendered. Callers read the raw message explicitly through
+  types, their source chains, and the library's logs omit them; a status is
+  rendered by its code. Callers read the raw message explicitly through
   `GrpcStatusError::message()` or the `WorkloadApiError::PermissionDenied` field.
   A status the client generated locally keeps its local cause, such as an I/O
-  error, in the source chain.
+  error, in the source chain, unless that cause's own chain reaches another
+  status. The library's log lines render an error with its source chain, so a
+  failed connection still logs the local cause.
 
 ### TLS peer verification and authorization
 
