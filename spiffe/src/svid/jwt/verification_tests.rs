@@ -743,13 +743,11 @@ fn jwt_verified_claims_match_checked_values() {
     let token = fixture.sign(JwtAlg::ES256, HEADER, payload);
     let svid = fixture.validate(&token, 0).unwrap();
     let claims = svid.claims();
-    let nbf = OffsetDateTime::from_unix_timestamp_nanos(1_999_999_999_123_456_789).unwrap();
+    let nbf = UNIX_EPOCH + Duration::new(1_999_999_999, 123_456_789);
     assert_eq!(claims.nbf(), Ok(Some(nbf)));
     assert_eq!(
         claims.iat(),
-        Ok(Some(
-            OffsetDateTime::from_unix_timestamp(1_999_999_999).unwrap()
-        ))
+        Ok(Some(UNIX_EPOCH + Duration::from_secs(1_999_999_999)))
     );
     assert_eq!(claims.iss(), Ok(Some("spire")));
     assert_eq!(claims.jti(), Ok(None));

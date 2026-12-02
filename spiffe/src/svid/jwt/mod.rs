@@ -30,6 +30,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde::{de, Deserialize, Deserializer};
 use thiserror::Error;
@@ -226,7 +227,8 @@ pub enum JwtSvidError {
     #[error("token header 'typ' should be 'JWT' or 'JOSE'")]
     InvalidTyp,
 
-    /// Invalid 'exp' claim value.
+    /// Invalid 'exp' claim value, or one that `SystemTime` cannot represent on
+    /// this platform.
     #[error("invalid token expiration ('exp') claim")]
     InvalidExpiration,
 
@@ -408,7 +410,7 @@ impl AsRef<str> for Token {
 pub struct Claims {
     sub: String,
     aud: Vec<String>,
-    exp: i64,
+    exp: SystemTime,
     set: ClaimSet,
 }
 
@@ -434,8 +436,11 @@ impl Claims {
         &self.aud
     }
 
-    /// Returns the expiration timestamp (from the `exp` claim).
-    pub const fn exp(&self) -> i64 {
+    /// Returns the expiration time (from the `exp` claim).
+    ///
+    /// Parsing rejects an `exp` that `SystemTime` cannot represent on this
+    /// platform, so this is the same instant as [`JwtSvid::expiry`].
+    pub const fn exp(&self) -> SystemTime {
         self.exp
     }
 
@@ -448,8 +453,10 @@ impl Claims {
     /// # Errors
     ///
     /// [`JwtClaimError::InvalidValue`] if the value is not a supported
-    /// `NumericDate`, or any other error [`Self::claim`] returns for `nbf`.
-    pub fn nbf(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+    /// `NumericDate` or `SystemTime` cannot represent it on this platform (on
+    /// Windows, anything before 1601), or any other error [`Self::claim`]
+    /// returns for `nbf`.
+    pub fn nbf(&self) -> Result<Option<SystemTime>, JwtClaimError> {
         self.set.not_before()
     }
 
@@ -460,8 +467,9 @@ impl Claims {
     /// # Errors
     ///
     /// [`JwtClaimError::InvalidValue`] if the value is not a supported
-    /// `NumericDate`, or any other error [`Self::claim`] returns for `iat`.
-    pub fn iat(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+    /// `NumericDate` or `SystemTime` cannot represent it on this platform, or
+    /// any other error [`Self::claim`] returns for `iat`.
+    pub fn iat(&self) -> Result<Option<SystemTime>, JwtClaimError> {
         self.set.issued_at()
     }
 
@@ -634,7 +642,7 @@ impl JwtSvid {
             token,
             bundle_source,
             expected_audience,
-            std::time::SystemTime::now,
+            SystemTime::now,
         )
     }
 
@@ -643,7 +651,7 @@ impl JwtSvid {
         token: &str,
         bundle_source: &B,
         expected_audience: &[T],
-        clock: impl FnOnce() -> std::time::SystemTime,
+        clock: impl FnOnce() -> SystemTime,
     ) -> Result<Self, JwtSvidError>
     where
         B: BundleSource<Item = JwtBundle>,
@@ -725,9 +733,9 @@ impl JwtSvid {
         &self.claims.aud
     }
 
-    /// Returns the token expiration timestamp (from the `exp` claim).
-    pub const fn expiry(&self) -> OffsetDateTime {
-        self.expiry
+    /// Returns the token expiration time (from the `exp` claim).
+    pub const fn expiry(&self) -> SystemTime {
+        self.claims.exp
     }
 
     /// Returns the `kid` header.
@@ -837,12 +845,14 @@ impl JwtSvid {
         // Parse exp.
         let expiry = OffsetDateTime::from_unix_timestamp(required.exp)
             .map_err(|time::error::ComponentRange { .. }| JwtSvidError::InvalidExpiration)?;
+        // Fail closed if this platform's `SystemTime` cannot represent it.
+        let exp = claims::system_time(expiry).ok_or(JwtSvidError::InvalidExpiration)?;
 
         // The token is accepted; retaining the claim set cannot reject it.
         let claims = Claims {
             sub: required.sub,
             aud: required.aud,
-            exp: required.exp,
+            exp,
             set: ClaimSet::from_json(&claims_json),
         };
 
@@ -1136,8 +1146,80 @@ mod tests {
         JwtSvid::parse_insecure(&token).unwrap().claims().clone()
     }
 
-    fn at(nanos: i128) -> OffsetDateTime {
-        OffsetDateTime::from_unix_timestamp_nanos(nanos).unwrap()
+    fn at(nanos: i128) -> SystemTime {
+        claims::system_time(OffsetDateTime::from_unix_timestamp_nanos(nanos).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn system_time_conversion_edges() {
+        use std::time::{Duration, UNIX_EPOCH};
+        assert_eq!(at(0), UNIX_EPOCH);
+        assert_eq!(at(1), UNIX_EPOCH + Duration::from_nanos(1));
+        assert_eq!(at(-1), UNIX_EPOCH - Duration::from_nanos(1));
+        assert_eq!(at(-1_500_000_000), UNIX_EPOCH - Duration::from_millis(1500));
+        assert_eq!(
+            at(1_700_000_000_123_456_789),
+            UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789)
+        );
+        assert_eq!(
+            at(253_402_300_799_999_999_999),
+            UNIX_EPOCH + Duration::new(253_402_300_799, 999_999_999)
+        );
+    }
+
+    #[test]
+    fn exp_and_expiry_are_the_same_system_time() {
+        use std::time::{Duration, UNIX_EPOCH};
+        for (exp, expected) in [
+            ("4294967295", UNIX_EPOCH + Duration::from_secs(0xFFFF_FFFF)),
+            ("0", UNIX_EPOCH),
+            ("-1", UNIX_EPOCH - Duration::from_secs(1)),
+        ] {
+            let svid = JwtSvid::parse_insecure(&mk_token(
+                r#"{"alg":"ES256","kid":"k1"}"#,
+                &format!(r#"{{"sub":"spiffe://example.org/service","aud":"aud1","exp":{exp}}}"#),
+            ))
+            .unwrap();
+            assert_eq!(svid.expiry(), expected, "exp={exp}");
+            assert_eq!(svid.claims().exp(), expected, "exp={exp}");
+        }
+    }
+
+    // `SystemTime` on Windows starts in 1601, so instants the `NumericDate`
+    // grammar accepts before then are not representable there. Unix platforms
+    // represent the whole range.
+    #[test]
+    fn pre_1601_times_follow_system_time_range() {
+        // 1600-01-01T00:00:00Z.
+        let before_1601 = "-11676096000";
+        let claims = claims_of(&format!(r#","nbf":{before_1601},"iat":{before_1601}"#));
+        let token = mk_token(
+            r#"{"alg":"ES256","kid":"k1"}"#,
+            &format!(
+                r#"{{"sub":"spiffe://example.org/service","aud":"aud1","exp":{before_1601}}}"#
+            ),
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                claims.nbf(),
+                Err(JwtClaimError::InvalidValue("nbf".to_owned()))
+            );
+            assert_eq!(
+                claims.iat(),
+                Err(JwtClaimError::InvalidValue("iat".to_owned()))
+            );
+            assert!(matches!(
+                JwtSvid::parse_insecure(&token),
+                Err(JwtSvidError::InvalidExpiration)
+            ));
+        } else {
+            assert_eq!(claims.nbf(), Ok(Some(at(-11_676_096_000_000_000_000))));
+            assert_eq!(claims.iat(), Ok(Some(at(-11_676_096_000_000_000_000))));
+            assert_eq!(
+                JwtSvid::parse_insecure(&token).unwrap().expiry(),
+                at(-11_676_096_000_000_000_000)
+            );
+        }
     }
 
     #[test]
@@ -1478,7 +1560,7 @@ mod test {
     use p256::ecdsa::SigningKey;
     use p256::elliptic_curve::pkcs8::EncodePrivateKey as _;
     use p256::elliptic_curve::Generate as _;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     fn b64u(data: &[u8]) -> String {
         Base64UrlUnpadded::encode_string(data)

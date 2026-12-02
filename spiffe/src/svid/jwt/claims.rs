@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
@@ -152,11 +153,11 @@ impl ClaimSet {
             .transpose()
     }
 
-    pub(super) fn not_before(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+    pub(super) fn not_before(&self) -> Result<Option<SystemTime>, JwtClaimError> {
         self.numeric_date("nbf", |retained| retained.nbf)
     }
 
-    pub(super) fn issued_at(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+    pub(super) fn issued_at(&self) -> Result<Option<SystemTime>, JwtClaimError> {
         self.numeric_date("iat", |retained| retained.iat)
     }
 
@@ -164,12 +165,13 @@ impl ClaimSet {
         &self,
         name: &str,
         date: impl FnOnce(&RetainedClaims) -> Option<OffsetDateTime>,
-    ) -> Result<Option<OffsetDateTime>, JwtClaimError> {
+    ) -> Result<Option<SystemTime>, JwtClaimError> {
         if self.get(name)?.is_none() {
             return Ok(None);
         }
         self.retained()
             .map(date)?
+            .and_then(system_time)
             .map(Some)
             .ok_or_else(|| JwtClaimError::InvalidValue(name.to_owned()))
     }
@@ -206,6 +208,22 @@ impl<'de> Deserialize<'de> for RawClaims<'de> {
 // Only numbers exactly representable at nanosecond precision in years
 // -9999..=9999 are supported. `text` is one JSON value already checked by the
 // JSON parser; anything other than a number returns `None`.
+/// Converts an instant to `SystemTime`, or `None` if the platform's `SystemTime`
+/// cannot represent it (on Windows, anything before 1601).
+pub(super) fn system_time(instant: OffsetDateTime) -> Option<SystemTime> {
+    const NANOS_PER_SEC: u128 = 1_000_000_000;
+    let nanos = instant.unix_timestamp_nanos();
+    let magnitude = nanos.unsigned_abs();
+    let secs = u64::try_from(magnitude / NANOS_PER_SEC).ok()?;
+    let subsec = u32::try_from(magnitude % NANOS_PER_SEC).ok()?;
+    let offset = Duration::new(secs, subsec);
+    if nanos < 0 {
+        UNIX_EPOCH.checked_sub(offset)
+    } else {
+        UNIX_EPOCH.checked_add(offset)
+    }
+}
+
 pub(super) fn numeric_date(text: &str) -> Option<OffsetDateTime> {
     let (negative, unsigned) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
     if !unsigned.as_bytes().first()?.is_ascii_digit() {
