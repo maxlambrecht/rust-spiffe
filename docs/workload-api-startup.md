@@ -97,16 +97,13 @@ not a hard cutoff. If the task is polled late, for example on a busy runtime, th
 poll can still complete `build()` with a source or a terminal error, or record a
 newer recoverable failure before the timeout is returned.
 
-`last_error` is the most recent recoverable failure observed before the timeout was
-returned, which may be after the deadline. It is `None` if no attempt had failed by
-then. It is a retrospective diagnostic, not the definitive cause of the timeout: a
-later attempt may have been pending for a different reason, or none, when the
-timeout was returned. The error is
-also the timeout's `source()`, and its `Display` includes the cause, for example
-`initial synchronization timed out; last error: x509 source error: no identity
-issued`. The cause is reported exactly as the underlying error reports itself,
-including any status message sent by the server; no endpoint credentials or key
-material are added.
+`last_error` is the latest recoverable failure seen before the timeout was
+returned, or `None`. It's a clue rather than necessarily the cause: when the timeout
+was returned, a later attempt may have been pending for another reason. The
+timeout's `Display` and `source()` include it, for example `initial synchronization
+timed out; last error: x509 source error: no identity issued`. A gRPC status in that
+error is shown by its code only; read the agent's text with
+`GrpcStatusError::message()` and treat it as untrusted.
 
 Wrapping `build()` in `tokio::time::timeout` cancels construction in the same way
 but yields `Elapsed`, without a cause. Prefer `initial_sync_timeout`.
