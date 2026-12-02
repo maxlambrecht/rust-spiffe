@@ -51,8 +51,10 @@
 /// **This module contains generated code. Do not edit these files manually.**
 ///
 /// This is a low-level API whose types and module layout follow the upstream
-/// SPIRE protobuf definitions. While `spire-api` remains pre-1.0, breaking changes
-/// require a minor version bump; patch releases remain compatible. Prefer the
+/// SPIRE protobuf definitions. Patch releases may add fields, messages and enum
+/// values from upstream, so build messages with `..Default::default()` and match
+/// enums with a wildcard arm. Removing or renaming generated items requires a
+/// breaking release. See the [stability and versioning policy]. Prefer the
 /// crate's high-level clients and request types to reduce coupling to generated
 /// bindings.
 ///
@@ -62,6 +64,8 @@
 /// still contain the full credentials; formatting those fields directly is not redacted.
 ///
 /// Regenerate with: `cargo run -p xtask -- gen spire-api` from the repo root.
+///
+/// [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/main/STABILITY.md#what-counts-as-a-breaking-change
 ///
 /// ## Lint Suppressions
 ///

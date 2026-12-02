@@ -10,7 +10,7 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 
 ### Prerequisites
 
-- Rust 1.88 or later (see `rust-version` in `Cargo.toml`)
+- Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version-msrv))
 - `make` (for running the test suite)
 - SPIRE agent (for integration tests)
 
@@ -124,6 +124,14 @@ Reviews are done on a best-effort basis. Please allow time for feedback.
 * [ ] Integration tests pass (if applicable)
 * [ ] Documentation updated (if needed)
 * [ ] CHANGELOG updated (if applicable)
+* [ ] Breaking changes called out under the [stability policy](STABILITY.md#what-counts-as-a-breaking-change) (if any)
+
+### Compatibility
+
+Changes follow the [stability and versioning policy](STABILITY.md). New APIs and
+features ship in patch releases, so they must be compatible. A breaking change waits
+for the next scheduled breaking release: say so in the PR, and where an API is
+replaced, add the replacement first and mark the old item `#[deprecated]`.
 
 ---
 

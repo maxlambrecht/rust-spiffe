@@ -732,7 +732,7 @@ Provides:
 
 The Broker Endpoint requires mutual TLS, so the generated client has no plaintext `connect` and the caller builds the gRPC channel. The channel must also check the provider's SPIFFE ID.
 
-`broker-api` is experimental and may change in a semver-incompatible release. While `spiffe` remains pre-1.0, breaking changes require a minor version bump; patch releases remain compatible.
+`broker-api` is experimental: it does not break in patch releases, but it may change in any scheduled breaking release without a deprecation period. See the [stability and versioning policy](../STABILITY.md#experimental-features).
 
 ---
 
@@ -812,6 +812,14 @@ This project runs `cargo audit` in CI. The RustCrypto JWT backend uses the
 in 0.10.0. The lockfile scan excludes this advisory under the workspace's
 documented exception. `cargo deny`, which checks the graph with all workspace
 features enabled, ignores the same advisory. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) · [Audit configuration](../.cargo/audit.toml) · [cargo-deny configuration](../deny.toml)
+
+## Stability
+
+`spiffe` is pre-1.0. Patch releases of the `0.20` line are compatible and carry fixes
+and new features. Breaking changes ship only in scheduled breaking releases, announced
+in advance. Experimental features such as `broker-api` follow the same rules but may
+change in any breaking release. The MSRV is Rust 1.88. See the [stability and versioning
+policy](../STABILITY.md).
 
 ## License
 

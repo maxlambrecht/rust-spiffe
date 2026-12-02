@@ -133,6 +133,14 @@ The admin socket path is typically configured via the `SPIRE_ADMIN_ENDPOINT_SOCK
 For background and protocol-level details, see the
 [SPIRE Delegated Identity API documentation](https://spiffe.io/docs/latest/deploying/spire_agent/#delegated-identity-api).
 
+## Stability
+
+`spire-api` is pre-1.0. Patch releases of the `0.12` line are compatible and carry fixes
+and new features. Breaking changes ship only in scheduled breaking releases, announced
+in advance. The generated `pb` modules may add upstream fields and enum values in patch
+releases. The MSRV is Rust 1.88. See the [stability and versioning
+policy](../STABILITY.md).
+
 ---
 
 ## License

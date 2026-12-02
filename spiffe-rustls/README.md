@@ -687,6 +687,13 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
   allows. A path that verifies without such intermediates is still accepted.
 * Material updates are atomic; new handshakes use fresh material
 
+## Stability
+
+`spiffe-rustls` is pre-1.0. Patch releases of the `0.12` line are compatible and carry
+fixes and new features. Breaking changes ship only in scheduled breaking releases,
+announced in advance. The MSRV is Rust 1.88. See the [stability and versioning
+policy](../STABILITY.md).
+
 ## License
 
 Licensed under the Apache License, Version 2.0.

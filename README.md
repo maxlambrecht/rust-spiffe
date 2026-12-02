@@ -103,6 +103,16 @@ Most users will interact with one or more of the following:
 
 ---
 
+## Stability and Versioning
+
+All four crates are pre-1.0. Patch releases are compatible and carry fixes and new
+features; breaking changes ship only in scheduled breaking releases, made for all four
+crates together and announced in advance. The MSRV is Rust 1.88.
+[STABILITY.md](STABILITY.md) describes what counts as a breaking change, the release
+schedule, the MSRV and experimental-feature policies, security fixes, and the path to 1.0.
+
+---
+
 ## Contributing
 
 Contributions are welcome. Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
