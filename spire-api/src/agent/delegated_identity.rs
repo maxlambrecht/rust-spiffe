@@ -20,7 +20,7 @@ use crate::pb::spire::api::types::Jwtsvid as ProtoJwtSvid;
 use crate::selectors::Selector;
 
 use spiffe::constants::DEFAULT_SVID;
-use spiffe::transport::{Endpoint, GrpcStatusCode, TransportError};
+use spiffe::transport::{Endpoint, TransportError};
 use spiffe::{
     JwtBundle, JwtBundleError, JwtBundleSet, JwtSvid, JwtSvidError, SpiffeId, SpiffeIdError,
     TrustDomain, X509Bundle, X509BundleError, X509BundleSet, X509Svid, X509SvidError,
@@ -681,31 +681,7 @@ impl DelegatedIdentityClient {
 }
 
 fn status_error(status: tonic::Status) -> DelegatedIdentityError {
-    let code = grpc_status_code(status.code());
-    let message = status.message().to_owned();
-    DelegatedIdentityError::Transport(TransportError::status_with_source(code, message, status))
-}
-
-const fn grpc_status_code(code: tonic::Code) -> GrpcStatusCode {
-    match code {
-        tonic::Code::Ok => GrpcStatusCode::Ok,
-        tonic::Code::Cancelled => GrpcStatusCode::Cancelled,
-        tonic::Code::Unknown => GrpcStatusCode::Unknown,
-        tonic::Code::InvalidArgument => GrpcStatusCode::InvalidArgument,
-        tonic::Code::DeadlineExceeded => GrpcStatusCode::DeadlineExceeded,
-        tonic::Code::NotFound => GrpcStatusCode::NotFound,
-        tonic::Code::AlreadyExists => GrpcStatusCode::AlreadyExists,
-        tonic::Code::PermissionDenied => GrpcStatusCode::PermissionDenied,
-        tonic::Code::ResourceExhausted => GrpcStatusCode::ResourceExhausted,
-        tonic::Code::FailedPrecondition => GrpcStatusCode::FailedPrecondition,
-        tonic::Code::Aborted => GrpcStatusCode::Aborted,
-        tonic::Code::OutOfRange => GrpcStatusCode::OutOfRange,
-        tonic::Code::Unimplemented => GrpcStatusCode::Unimplemented,
-        tonic::Code::Internal => GrpcStatusCode::Internal,
-        tonic::Code::Unavailable => GrpcStatusCode::Unavailable,
-        tonic::Code::DataLoss => GrpcStatusCode::DataLoss,
-        tonic::Code::Unauthenticated => GrpcStatusCode::Unauthenticated,
-    }
+    DelegatedIdentityError::Transport(TransportError::from_tonic_status(status))
 }
 
 fn make_x509svid_request(attest_type: DelegateAttestationRequest) -> SubscribeToX509sviDsRequest {
@@ -749,6 +725,7 @@ mod tests {
     use super::*;
     use crate::pb::spire::api::agent::delegatedidentity::v1::X509svidWithKey;
     use crate::pb::spire::api::types::X509svid as ProtoX509Svid;
+    use spiffe::transport::GrpcStatusCode;
 
     const JWT_TOKEN: &str = "eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy9zZXJ2aWNlIiwiYXVkIjoiYXVkMSIsImV4cCI6NDI5NDk2NzI5NX0.sig";
 
@@ -875,42 +852,60 @@ mod tests {
 
             assert_eq!(grpc.code(), expected);
             assert_eq!(grpc.message(), "detail");
-            assert!(std::error::Error::source(&grpc)
-                .expect("original status")
-                .to_string()
-                .contains("detail"));
+            // A status sent by the agent has no cause of its own.
+            assert!(std::error::Error::source(&grpc).is_none());
         }
     }
 
-    #[test]
-    fn delegated_status_retains_details_metadata_and_nested_cause() {
-        use std::error::Error as _;
+    /// Formats `err` and every error in its source chain with `Display`, `Debug`
+    /// and alternate `Debug`.
+    fn rendered_chain(err: &(dyn std::error::Error + 'static)) -> String {
+        std::iter::successors(Some(err), |e| (*e).source())
+            .map(|e| {
+                format!(
+                    "{e}
+{e:?}
+{e:#?}
+"
+                )
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    }
 
+    #[test]
+    fn delegated_status_omits_agent_text_and_keeps_local_cause() {
         let mut status = tonic::Status::with_details(
             tonic::Code::Unavailable,
-            "agent unavailable",
-            b"diagnostic details".as_slice().into(),
+            "agent-message-canary",
+            b"agent-details-canary".as_slice().into(),
         );
-        status
-            .metadata_mut()
-            .insert("diagnostic", "context".parse().unwrap());
+        status.metadata_mut().insert(
+            "agent-metadata-key",
+            "agent-metadata-canary".parse().unwrap(),
+        );
         status.set_source(Arc::new(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
             "admin socket refused",
         )));
         let err = status_error(status);
-        let source = err.source().expect("transport diagnostic source");
-        // Downcasting here verifies retention internally; consumers use the owned
-        // code/message for behavior and the error chain for diagnostics.
-        let status = source
-            .downcast_ref::<tonic::Status>()
-            .expect("original status");
-        assert_eq!(status.details(), b"diagnostic details");
-        assert_eq!(status.metadata().get("diagnostic").unwrap(), "context");
-        assert_eq!(
-            source.source().expect("nested cause").to_string(),
-            "admin socket refused"
-        );
+
+        assert_eq!(err.to_string(), "gRPC status unavailable");
+        let rendered = rendered_chain(&err);
+        for canary in [
+            "agent-message-canary",
+            "agent-details-canary",
+            "agent-metadata",
+        ] {
+            assert!(!rendered.contains(canary), "{canary} leaked: {rendered}");
+        }
+        let DelegatedIdentityError::Transport(TransportError::Status(grpc)) = &err else {
+            panic!("expected a gRPC status, got {err:?}");
+        };
+        assert_eq!(grpc.message(), "agent-message-canary");
+        let cause = std::error::Error::source(&err).expect("local cause");
+        assert_eq!(cause.to_string(), "admin socket refused");
+        assert!(cause.downcast_ref::<std::io::Error>().is_some());
     }
 
     #[test]
