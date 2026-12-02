@@ -212,7 +212,7 @@ struct Header {
 
 /// Errors that can arise parsing a [`JwtSvid`] from a JWT token or validating
 /// the token signature or audience.
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum JwtSvidError {
     /// The 'sub' claim is not a valid SPIFFE ID.
@@ -274,7 +274,10 @@ pub enum JwtSvidError {
     BundleNotFound(TrustDomain),
 
     /// Cannot find the JWT authority with `key_id`, to validate the token signature.
-    #[error("cannot find JWT authority for key_id: {0}")]
+    ///
+    /// The key ID comes from the token's unverified header, so it is untrusted
+    /// input. `Display` and `Debug` omit it.
+    #[error("cannot find JWT authority for the token's key ID")]
     AuthorityNotFound(String),
 
     /// The token doesn't have the expected audience.
@@ -343,6 +346,89 @@ pub enum JwtSvidError {
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error("cannot decode token")]
     InvalidToken(#[source] JwtVerificationError),
+}
+
+// Written by hand so that `AuthorityNotFound` can omit the token's key ID. Every
+// other variant is formatted as `#[derive(Debug)]` would format it.
+impl fmt::Debug for JwtSvidError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSubject(inner) => f.debug_tuple("InvalidSubject").field(inner).finish(),
+            Self::MissingKeyId => f.write_str("MissingKeyId"),
+            Self::InvalidTyp => f.write_str("InvalidTyp"),
+            Self::InvalidExpiration => f.write_str("InvalidExpiration"),
+            Self::UnsupportedAlgorithm => f.write_str("UnsupportedAlgorithm"),
+            Self::BackendUnsupportedAlgorithm(alg) => f
+                .debug_tuple("BackendUnsupportedAlgorithm")
+                .field(alg)
+                .finish(),
+            Self::InvalidJwtFormat => f.write_str("InvalidJwtFormat"),
+            Self::InvalidBase64 => f.write_str("InvalidBase64"),
+            Self::InvalidJson(inner) => f.debug_tuple("InvalidJson").field(inner).finish(),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidJoseHeader(inner) => {
+                f.debug_tuple("InvalidJoseHeader").field(inner).finish()
+            }
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidNotBefore => f.write_str("InvalidNotBefore"),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidVerificationTime => f.write_str("InvalidVerificationTime"),
+            Self::BundleNotFound(td) => f.debug_tuple("BundleNotFound").field(td).finish(),
+            // The key ID comes from the unverified token header.
+            Self::AuthorityNotFound(_) => f
+                .debug_tuple("AuthorityNotFound")
+                .field(&format_args!("<redacted>"))
+                .finish(),
+            Self::InvalidAudience(expected, actual) => f
+                .debug_tuple("InvalidAudience")
+                .field(expected)
+                .field(actual)
+                .finish(),
+            Self::BundleSourceError(inner) => {
+                f.debug_tuple("BundleSourceError").field(inner).finish()
+            }
+            Self::JwtVerifyNotEnabled => f.write_str("JwtVerifyNotEnabled"),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidAuthorityJwk(inner) => {
+                f.debug_tuple("InvalidAuthorityJwk").field(inner).finish()
+            }
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidAuthorityMetadata(field) => f
+                .debug_tuple("InvalidAuthorityMetadata")
+                .field(field)
+                .finish(),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::AuthorityAlgorithmMismatch { authority, token } => f
+                .debug_struct("AuthorityAlgorithmMismatch")
+                .field("authority", authority)
+                .field("token", token)
+                .finish(),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::UnsupportedAuthorityPurpose => f.write_str("UnsupportedAuthorityPurpose"),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::AuthorityVerificationNotPermitted => {
+                f.write_str("AuthorityVerificationNotPermitted")
+            }
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::AuthorityCurveMismatch(alg) => {
+                f.debug_tuple("AuthorityCurveMismatch").field(alg).finish()
+            }
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidAuthorityKeyComponent(component) => f
+                .debug_tuple("InvalidAuthorityKeyComponent")
+                .field(component)
+                .finish(),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::NonCanonicalRsaComponent(component) => f
+                .debug_tuple("NonCanonicalRsaComponent")
+                .field(component)
+                .finish(),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::WeakRsaAuthority(bits) => f.debug_tuple("WeakRsaAuthority").field(bits).finish(),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::InvalidToken(inner) => f.debug_tuple("InvalidToken").field(inner).finish(),
+        }
+    }
 }
 
 impl From<std::convert::Infallible> for JwtSvidError {

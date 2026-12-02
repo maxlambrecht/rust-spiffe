@@ -769,3 +769,33 @@ fn jwt_verified_claims_match_checked_values() {
         JwtVerificationErrorKind::NotYetValid,
     );
 }
+
+// The key ID comes from the unverified header, so error output must not echo it.
+#[test]
+fn jwt_unknown_authority_error_omits_key_id() {
+    let fixture = Fixture::es256();
+    let header = r#"{"alg":"ES256","kid":"kid-canary\u001b[31m"}"#;
+    let error = fixture
+        .validate(
+            &fixture.sign(JwtAlg::ES256, header, &payload(N + 600, None)),
+            0,
+        )
+        .unwrap_err();
+    let JwtSvidError::AuthorityNotFound(key_id) = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(key_id, "kid-canary\u{1b}[31m");
+    for rendered in [
+        error.to_string(),
+        format!("{error:?}"),
+        format!("{error:#?}"),
+    ] {
+        assert!(!rendered.contains("kid-canary"), "{rendered}");
+        assert!(!rendered.contains('\u{1b}'), "{rendered}");
+    }
+    assert_eq!(
+        error.to_string(),
+        "cannot find JWT authority for the token's key ID"
+    );
+    assert_eq!(format!("{error:?}"), "AuthorityNotFound(<redacted>)");
+}
