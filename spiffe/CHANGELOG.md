@@ -34,6 +34,7 @@
 - SPIFFE ID extraction and local X.509-SVID admission reject malformed URI SAN entries with `CertificateError::ParseX509Certificate` instead of ignoring them, and reject trailing data inside Basic Constraints, Key Usage and Subject Alternative Name extensions.
 - `X509Source` publishes a new context, with a new revision, when the Workload API's default SVID changes, even if a custom picker selects the same credential.
 - Workload API bundle maps are rejected when a key is a SPIFFE ID with a path (pathless IDs and bare trust domain names are still accepted) or when two keys name the same trust domain. X.509 contexts also reject a federated bundle for the local trust domain and conflicting local bundles. A source discards the whole update and keeps its last accepted material.
+- `JwtSvidError::AuthorityNotFound` no longer shows the key ID, which comes from the unverified token header, in `Display` or `Debug`; `Debug` shows `AuthorityNotFound(<redacted>)`. The `String` field is unchanged.
 
 ### Security
 
