@@ -1,7 +1,8 @@
 // Included for each source; exercises public builders and real wire statuses.
 use crate::workload_api::lifecycle_test_support::{poll_once, OnDrop};
 use crate::workload_api::startup_test_support::{self as support, watchdog, Step};
-use crate::{transport::EndpointError, WorkloadApiError};
+use crate::transport::{EndpointError, GrpcStatusCode, GrpcStatusError, TransportError};
+use crate::WorkloadApiError;
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -20,15 +21,30 @@ impl MetricsRecorder for Metrics {
     }
 }
 
-fn status_cause<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a tonic::Status {
-    if let Some(status) = error.downcast_ref::<tonic::Status>() {
+/// The gRPC status carried by the first Workload API error in the cause chain.
+fn grpc_status<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a GrpcStatusError {
+    if let Some(WorkloadApiError::Transport(TransportError::Status(status))) =
+        error.downcast_ref::<WorkloadApiError>()
+    {
         return status;
     }
-    status_cause(
+    grpc_status(
         error
             .source()
             .expect("gRPC status must remain in the cause chain"),
     )
+}
+
+/// Asserts that neither `error` nor any error in its source chain renders the
+/// status message, details or metadata sent by the server.
+fn assert_omits_server_text(error: &(dyn std::error::Error + 'static), message: &str) {
+    let rendered = std::iter::successors(Some(error), |e| (*e).source())
+        .map(|e| format!("{e}\n{e:?}\n{e:#?}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    for canary in [message, "startup-probe", "failure-stage"] {
+        assert!(!rendered.contains(canary), "{canary} leaked: {rendered}");
+    }
 }
 
 /// The cause carried by an initial synchronization timeout.
@@ -91,15 +107,10 @@ async fn unsupported_rpc_headers_and_trailers_fail_once_with_original_status() {
             error.to_string().contains(RPC),
             "RPC must be diagnosed: {error}"
         );
-        let status = status_cause(&error);
-        assert_eq!(status.code(), tonic::Code::Unimplemented);
+        let status = grpc_status(&error);
+        assert_eq!(status.code(), GrpcStatusCode::Unimplemented);
         assert_eq!(status.message(), "required RPC unavailable");
-        let original = status;
-        assert_eq!(original.details(), b"startup-probe");
-        assert_eq!(
-            original.metadata().get("failure-stage").unwrap(),
-            if trailers { "trailers" } else { "headers" }
-        );
+        assert_omits_server_text(&error, "required RPC unavailable");
         assert_eq!(
             watchdog(server.calls.recv()).await.unwrap(),
             format!("/SpiffeWorkloadAPI/{RPC}")
@@ -138,7 +149,7 @@ async fn unsupported_rpc_during_initial_reconnect_remains_terminal() {
         )
         .await
         .unwrap_err();
-        assert_eq!(status_cause(&error).code(), tonic::Code::Unimplemented);
+        assert_eq!(grpc_status(&error).code(), GrpcStatusCode::Unimplemented);
         assert!(error.to_string().contains(RPC));
         for _ in 0..2 {
             watchdog(server.calls.recv()).await.unwrap();
@@ -258,7 +269,7 @@ async fn invalid_argument_headers_and_trailers_keep_existing_fast_failure() {
         )
         .await
         .unwrap_err();
-        assert_eq!(status_cause(&error).code(), tonic::Code::InvalidArgument);
+        assert_eq!(grpc_status(&error).code(), GrpcStatusCode::InvalidArgument);
         watchdog(server.calls.recv()).await.unwrap();
         assert!(matches!(
             server.calls.try_recv(),
@@ -481,7 +492,7 @@ async fn terminal_error_after_recoverable_failure_is_returned_instead_of_timeout
 }
 
 #[tokio::test(start_paused = true)]
-async fn initial_timeout_cause_preserves_server_status_without_adding_material() {
+async fn initial_timeout_cause_keeps_server_status_code_without_server_text() {
     let factory: Factory = Arc::new(|| {
         Box::pin(async {
             let mut status = tonic::Status::with_details(
@@ -505,15 +516,13 @@ async fn initial_timeout_cause_preserves_server_status_without_adding_material()
     let cause = assert_timeout_wraps_cause(&error);
     assert!(matches!(cause, SourceError::Source(WorkloadApiError::Transport(_))));
     assert!(
-        error
-            .to_string()
-            .ends_with("gRPC status unavailable: agent warming up"),
-        "server status message is reported as the wrapped error reports it: {error}"
+        error.to_string().ends_with("gRPC status unavailable"),
+        "the status is reported as the wrapped error reports it: {error}"
     );
-    let status = status_cause(&error);
-    assert_eq!(status.code(), tonic::Code::Unavailable);
-    assert_eq!(status.details(), b"startup-probe");
-    assert_eq!(status.metadata().get("failure-stage").unwrap(), "connect");
+    assert_omits_server_text(&error, "agent warming up");
+    let status = grpc_status(&error);
+    assert_eq!(status.code(), GrpcStatusCode::Unavailable);
+    assert_eq!(status.message(), "agent warming up");
 }
 
 #[tokio::test(start_paused = true)]

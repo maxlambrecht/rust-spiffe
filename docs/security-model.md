@@ -165,6 +165,13 @@ anchor is outside the protection this library can provide.
 - Source freshness is operational as well as cryptographic: callers should use
   source health/update APIs and must not assume a cached value remains current
   after shutdown or a prolonged endpoint failure.
+- Status messages, details, and metadata returned by the Workload API or the
+  SPIRE Agent Admin API are untrusted text. `Display` and `Debug` of the error
+  types, their source chains, and the library's logs omit them; only the status
+  code is rendered. Callers read the raw message explicitly through
+  `GrpcStatusError::message()` or the `WorkloadApiError::PermissionDenied` field.
+  A status the client generated locally keeps its local cause, such as an I/O
+  error, in the source chain.
 
 ### TLS peer verification and authorization
 
