@@ -88,7 +88,8 @@ The baseline is the [Cargo SemVer reference][cargo-semver]. On top of that:
 - Public dependencies: moving to an incompatible version of a dependency whose types
   appear in our API. Today that's `rustls` 0.23, `tokio-rustls` 0.26, `tonic`, `prost`
   and `prost-types` 0.14, `tower-service` 0.3 and `futures-core` 0.3, and the 1.x
-  lines of `rustls-pki-types`, `serde_json`, `tokio`, `http`, `http-body` and `bytes`.
+  lines of `rustls-pki-types`, `serde_json`, `tokio`, `http`, `http-body`, `bytes` and
+  `zeroize`.
 
 None of this covers `#[doc(hidden)]` items, log output, tests, examples or tooling.
 Releases are checked with
