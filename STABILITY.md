@@ -90,14 +90,10 @@ The baseline is the [Cargo SemVer reference][cargo-semver]. On top of that:
   and `prost-types` 0.14, `tower-service` 0.3 and `futures-core` 0.3, and the 1.x
   lines of `rustls-pki-types`, `serde_json`, `tokio`, `http`, `http-body` and `bytes`.
 
+None of this covers `#[doc(hidden)]` items, log output, tests, examples or tooling.
 Releases are checked with
-[`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks) on the
-release feature set. It catches changed signatures, removed items and enum changes, but
-not behavior, wire formats or MSRV, which are reviewed by hand.
-
-None of this covers `#[doc(hidden)]` items; `Display`, `Debug`, log and tracing
-output; tests, examples, benchmarks, fuzz targets and tooling (`xtask`, `loom-tests`,
-the example crates); or the exact set of transitive dependencies.
+[`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks); behavior,
+wire formats and MSRV are reviewed by hand.
 
 ## Experimental features
 
@@ -154,16 +150,8 @@ Fixes are announced with a GitHub security advisory and a
 
 ## Toward 1.0
 
-There's no 1.0 date, and the crates stay on 0.x for now. An API is ready for 1.0 once
-it has gone through a scheduled breaking release unchanged, exposes no types from
-pre-1.0 dependencies, and has a documented error contract. Most of the API exposes
-`tonic`, `prost` or `rustls`, which are pre-1.0, so it can't be 1.0 before they are.
-
-Cargo treats the same type from two `spiffe` versions as two different types, so every
-breaking `spiffe` release also breaks the crates that expose `spiffe` types, even when
-those types didn't change. One way to reduce that would be to move the core identity
-types (`SpiffeId`, `TrustDomain` and `SpiffeIdError`) into a small 1.0 crate that
-`spiffe` re-exports. They depend on nothing pre-1.0 and have changed little since 2021.
-We'll consider it if users ask for it.
+The crates stay on 0.x for now. An API can be 1.0 once it has gone through a scheduled
+breaking release unchanged and exposes no types from pre-1.0 dependencies such as
+`tonic`, `prost` or `rustls`.
 
 [cargo-semver]: https://doc.rust-lang.org/cargo/reference/semver.html
