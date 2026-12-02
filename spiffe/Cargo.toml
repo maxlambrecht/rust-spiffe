@@ -99,8 +99,7 @@ x509 = ["dep:x509-parser", "dep:pkcs8", "dep:zeroize"]
 x509-verify = ["x509", "dep:rustls-webpki", "dep:rustls-pki-types"]
 
 # JWT types + token parsing (no signature verification).
-# `raw_value` keeps each claim's JSON text: NumericDates convert exactly, without
-# floating-point rounding, and one unusual claim value cannot hide the others.
+# `raw_value` keeps each claim's JSON text, so NumericDate conversion stays exact.
 jwt = ["dep:serde", "dep:serde_json", "serde_json/raw_value", "dep:time", "dep:base64ct", "dep:zeroize"]
 
 # --- Workload API client ---

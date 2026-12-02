@@ -447,57 +447,50 @@ impl Claims {
 
     /// Returns the not-before time (from the `nbf` claim), if present.
     ///
-    /// The `NumericDate` is converted exactly from its JSON text, with the range and
-    /// precision that offline verification applies to `nbf`: years -9999 through
-    /// 9999, at nanosecond precision. On a token accepted by
-    /// `JwtSvid::parse_and_validate`, this is the instant that was checked.
+    /// The `NumericDate` is converted exactly, as offline verification converts
+    /// `nbf`. On a token accepted by `JwtSvid::parse_and_validate`, this is the
+    /// instant that was checked.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtClaimError::InvalidValue`] if `nbf` is not a JSON number
-    /// (including `null`) or is outside the supported range or precision, and
-    /// any other [`JwtClaimError`] that [`Self::claim`] returns for `nbf`.
+    /// [`JwtClaimError::InvalidValue`] if the value is not a supported
+    /// `NumericDate`, or any other error [`Self::claim`] returns for `nbf`.
     pub fn nbf(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
         self.set.not_before()
     }
 
     /// Returns the issued-at time (from the `iat` claim), if present.
     ///
-    /// Converted like [`Self::nbf`]. Offline verification does not check `iat`.
+    /// Converted like [`Self::nbf`].
     ///
     /// # Errors
     ///
-    /// Returns [`JwtClaimError::InvalidValue`] if `iat` is not a JSON number
-    /// (including `null`) or is outside the supported range or precision, and
-    /// any other [`JwtClaimError`] that [`Self::claim`] returns for `iat`.
+    /// [`JwtClaimError::InvalidValue`] if the value is not a supported
+    /// `NumericDate`, or any other error [`Self::claim`] returns for `iat`.
     pub fn iat(&self) -> Result<Option<OffsetDateTime>, JwtClaimError> {
         self.set.issued_at()
     }
 
     /// Returns the issuer (from the `iss` claim), if present.
     ///
-    /// Offline verification does not check `iss`, and the verification key is
-    /// selected by the trust domain of `sub`, not by `iss`.
+    /// The verification key is selected by the trust domain of `sub`, not by `iss`.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtClaimError::InvalidValue`] if `iss` is not a JSON string
-    /// (including `null`), and any other [`JwtClaimError`] that [`Self::claim`]
-    /// returns for `iss`.
+    /// [`JwtClaimError::InvalidValue`] if the value is not a string, or any other
+    /// error [`Self::claim`] returns for `iss`.
     pub fn iss(&self) -> Result<Option<&str>, JwtClaimError> {
         self.set.string("iss")
     }
 
     /// Returns the JWT ID (from the `jti` claim), if present.
     ///
-    /// Offline verification does not check `jti`, and this crate does not detect
-    /// replay.
+    /// This crate does not detect replay.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtClaimError::InvalidValue`] if `jti` is not a JSON string
-    /// (including `null`), and any other [`JwtClaimError`] that [`Self::claim`]
-    /// returns for `jti`.
+    /// [`JwtClaimError::InvalidValue`] if the value is not a string, or any other
+    /// error [`Self::claim`] returns for `jti`.
     pub fn jti(&self) -> Result<Option<&str>, JwtClaimError> {
         self.set.string("jti")
     }
@@ -767,9 +760,8 @@ impl JwtSvid {
 
     /// Returns the parsed claims, including every claim in the token.
     ///
-    /// Trust in these claims depends on how the token was obtained or validated:
-    /// see [`Claims`]. Claims of a token from [`Self::parse_insecure`] are trusted
-    /// only when a trusted Workload API endpoint issued or validated the token.
+    /// Whether to trust them depends on how the token was obtained or validated.
+    /// See [`Claims`].
     pub const fn claims(&self) -> &Claims {
         &self.claims
     }
