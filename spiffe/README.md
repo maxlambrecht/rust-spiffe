@@ -642,6 +642,31 @@ verify RSA signatures up to the token signature limit of 8192 bits.
 
 ---
 
+### `jwt-verify-openssl`
+
+Enables **offline JWT-SVID verification** with **no `jsonwebtoken` crypto
+backend compiled in**. The embedder must install its own process-wide
+`jsonwebtoken::crypto::CryptoProvider` (for example an OpenSSL-backed one):
+
+```rust
+// At startup, before the first JWT-SVID verification:
+jsonwebtoken::crypto::CryptoProvider::install_default(&MY_OPENSSL_PROVIDER)
+    .expect("provider already installed");
+```
+
+* No `aws-lc-rs` or RustCrypto implementation is linked into the binary; the
+  signature operations run inside the provider the embedder controls (for
+  example the system OpenSSL in a FIPS deployment)
+* Mutually exclusive with `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs`
+* Header, temporal, audience, and trust-domain policies are the same as the
+  built-in backends; JWK metadata, EC curve, canonical RSA encoding, and
+  2048-bit minimum policies are enforced by this crate and apply identically
+* Until a provider is installed, verification panics on first use
+  (`jsonwebtoken` fallback); `CryptoProvider::try_get_default()` can be called
+  at startup to fail fast on a misconfigured build
+
+---
+
 ### Observability features
 
 The crate supports optional observability through two mutually compatible features:
@@ -738,7 +763,7 @@ The Broker Endpoint requires mutual TLS, so the generated client has no plaintex
 
 ### Notes on JWT verification features
 
-* Each backend feature (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`) is self-contained and automatically includes
+* Each backend feature (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`, `jwt-verify-openssl`) is self-contained and automatically includes
   the `jwt` feature
 * Exactly **one** offline verification backend must be selected (mutually exclusive)
 * Offline verification features are **not required** when using `WorkloadApiClient::validate_jwt_token`
