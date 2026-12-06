@@ -11,7 +11,8 @@ workspace = true
 
 [dependencies]
 spiffe = { version = "0.19", path = "../spiffe", features = ["x509-source"] }
-spiffe-rustls = { version = "0.11", path = "../spiffe-rustls", features = ["ring"] }
+# tonic-rustls enables rustls's `ring` backend, so use ring here too.
+spiffe-rustls = { version = "0.11", path = "../spiffe-rustls", default-features = false, features = ["ring"] }
 
 # gRPC stack
 tonic = { version = "0.14", features = ["transport"] }

@@ -120,11 +120,12 @@ mod caller_config {
         (source, updates, server)
     }
 
+    /// The enabled backend's provider; `aws-lc-rs` when both are enabled.
     fn backend() -> CryptoProvider {
-        #[cfg(feature = "ring")]
-        return rustls::crypto::ring::default_provider();
         #[cfg(feature = "aws-lc-rs")]
         return rustls::crypto::aws_lc_rs::default_provider();
+        #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+        return rustls::crypto::ring::default_provider();
     }
 
     /// The backend provider, verifying only Ed25519 handshake signatures. The
@@ -613,10 +614,10 @@ mod caller_config {
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(chain, key)
             .unwrap();
-        #[cfg(feature = "ring")]
-        let ticketer = rustls::crypto::ring::Ticketer::new();
         #[cfg(feature = "aws-lc-rs")]
         let ticketer = rustls::crypto::aws_lc_rs::Ticketer::new();
+        #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+        let ticketer = rustls::crypto::ring::Ticketer::new();
         server.ticketer = ticketer.unwrap();
         (client, server)
     }

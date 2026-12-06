@@ -19,11 +19,11 @@ use std::sync::Arc;
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # {
 /// use std::sync::Arc;
 ///
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 /// let mut config = rustls::ClientConfig::builder_with_provider(provider)
 ///     .with_safe_default_protocol_versions()
 ///     .unwrap()
@@ -48,14 +48,14 @@ pub fn disable_client_resumption(config: &mut ClientConfig) {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # fn example(
 /// #     chain: Vec<rustls::pki_types::CertificateDer<'static>>,
 /// #     key: rustls::pki_types::PrivateKeyDer<'static>,
 /// # ) -> Result<(), rustls::Error> {
 /// use std::sync::Arc;
 ///
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 /// let mut config = rustls::ServerConfig::builder_with_provider(provider)
 ///     .with_safe_default_protocol_versions()?
 ///     .with_no_client_auth()

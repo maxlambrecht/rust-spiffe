@@ -114,7 +114,7 @@ mod tests {
         credential: Option<&Credential>,
         ca: &'static [u8],
     ) -> ClientConfig {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
         let verifier = ChainVerifier {
             roots: roots(ca),
             algorithms: provider.signature_verification_algorithms,
@@ -138,7 +138,7 @@ mod tests {
         credential: &Credential,
         client_ca: Option<&'static [u8]>,
     ) -> ServerConfig {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_protocol_versions(&[version])
             .unwrap();

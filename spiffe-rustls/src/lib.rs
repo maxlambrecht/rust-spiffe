@@ -58,24 +58,29 @@
 //! 1. the provider passed to its `crypto_provider` method, for example
 //!    [`ClientConfigBuilder::crypto_provider`];
 //! 2. the process default, [`CryptoProvider::get_default`];
-//! 3. the provider of the enabled `ring` or `aws-lc-rs` feature, used for that
+//! 3. the provider of the single enabled `ring` or `aws-lc-rs` feature, used for that
 //!    configuration only.
 //!
-//! If none is available, `build()` returns [`Error::NoCryptoProvider`].
-//! `spiffe-rustls` never installs a process-default provider.
+//! If none is available, `build()` returns [`Error::NoCryptoProvider`]. That
+//! includes both backend features enabled with no explicit or process-default
+//! provider: `spiffe-rustls` does not pick one for you. `spiffe-rustls` never
+//! installs a process-default provider.
 //!
 //! [`CryptoProvider`]: rustls::crypto::CryptoProvider
 //! [`CryptoProvider::get_default`]: rustls::crypto::CryptoProvider::get_default
 //!
 //! ## Feature flags
 //!
-//! * `ring` (default): fall back to the `ring` provider.
-//! * `aws-lc-rs`: fall back to the `aws-lc-rs` provider.
+//! * `aws-lc-rs` (default): fall back to the `aws-lc-rs` provider, the same
+//!   backend `rustls` and `tokio-rustls` enable by default.
+//! * `ring`: fall back to the `ring` provider. To use it instead of `aws-lc-rs`,
+//!   set `default-features = false, features = ["ring"]`.
 //!
-//! Enabling both is a compile-time error. To use another provider, such as a FIPS
-//! provider from another crate, disable default features and pass the provider to the
-//! builder or install it as the process default; no `ring` or `aws-lc-rs` code is
-//! then linked through `spiffe-rustls`.
+//! The features are additive: enabling both compiles, but then the builders have
+//! no single fallback and need a provider passed to them or a process default. To
+//! use another provider, such as a FIPS provider from another crate, disable default
+//! features and pass the provider to the builder or install it as the process
+//! default; no `ring` or `aws-lc-rs` code is then linked through `spiffe-rustls`.
 //!
 //! * `parking-lot`: use `parking_lot` for internal locks.
 //! * `logging`, `tracing`: emit diagnostics through `log` or `tracing`.
@@ -88,9 +93,6 @@
     )
 )]
 #![expect(clippy::multiple_crate_versions, reason = "transitive")]
-
-#[cfg(all(feature = "ring", feature = "aws-lc-rs"))]
-compile_error!("Enable at most one crypto provider feature: `ring` or `aws-lc-rs`.");
 
 pub mod authorizer;
 

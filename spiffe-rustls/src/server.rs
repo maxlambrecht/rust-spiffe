@@ -165,7 +165,7 @@ impl ServerConfigBuilder {
     /// certificate chain and handshake signatures, and for loading every SVID
     /// private key, including rotated ones. Without this setting, `build()` uses
     /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
-    /// the provider of the enabled `ring` or `aws-lc-rs` feature, used for this
+    /// the provider of the single enabled `ring` or `aws-lc-rs` feature, used for this
     /// configuration only. `spiffe-rustls` never installs a process default.
     #[must_use]
     pub fn crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
@@ -364,7 +364,7 @@ impl TlsServerConfigBuilder {
     /// The provider is used for the TLS configuration and for loading every SVID
     /// private key, including rotated ones. Without this setting, `build()` uses
     /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
-    /// the provider of the enabled `ring` or `aws-lc-rs` feature, used for this
+    /// the provider of the single enabled `ring` or `aws-lc-rs` feature, used for this
     /// configuration only. `spiffe-rustls` never installs a process default.
     #[must_use]
     pub fn crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {

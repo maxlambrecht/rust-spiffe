@@ -192,7 +192,7 @@ impl ClientConfigBuilder {
     /// certificate chain and handshake signatures, and for loading every SVID
     /// private key, including rotated ones. Without this setting, `build()` uses
     /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
-    /// the provider of the enabled `ring` or `aws-lc-rs` feature, used for this
+    /// the provider of the single enabled `ring` or `aws-lc-rs` feature, used for this
     /// configuration only. `spiffe-rustls` never installs a process default.
     ///
     /// Use this to choose a provider per configuration, for example a FIPS
@@ -201,13 +201,13 @@ impl ClientConfigBuilder {
     /// # Examples
     ///
     /// ```no_run
-    /// # #[cfg(feature = "ring")]
+    /// # #[cfg(feature = "aws-lc-rs")]
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// use spiffe_rustls::{authorizer, mtls_client};
     /// use std::sync::Arc;
     ///
     /// let source = spiffe::X509Source::new().await?;
-    /// let provider = Arc::new(rustls::crypto::ring::default_provider());
+    /// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     /// let config = mtls_client(source, authorizer::any())
     ///     .crypto_provider(provider)
     ///     .build()?;

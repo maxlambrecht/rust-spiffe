@@ -108,7 +108,7 @@ use spiffe_rustls::{
 use std::sync::Arc;
 
 let source = spiffe::X509Source::new().await?;
-let provider = Arc::new(rustls::crypto::ring::default_provider());
+let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 
 let verifier = server_cert_verifier(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
     .crypto_provider(Arc::clone(&provider))
@@ -507,20 +507,23 @@ every SVID private key, including rotated ones. The builder uses, in order:
 
 1. the provider passed to `crypto_provider(...)` on the builder;
 2. the process default, `rustls::crypto::CryptoProvider::get_default()`;
-3. the provider of the enabled `ring` or `aws-lc-rs` feature, used for that configuration only.
+3. the provider of the single enabled `ring` or `aws-lc-rs` feature, used for that
+   configuration only.
 
-If none is available, `build()` returns `Error::NoCryptoProvider`. `spiffe-rustls` never
-installs a process-default provider, so the application decides whether and when one is
-installed.
+If none is available, `build()` returns `Error::NoCryptoProvider`. That includes both `ring`
+and `aws-lc-rs` enabled with no explicit or process-default provider: `spiffe-rustls` does
+not pick one for you. `spiffe-rustls` never installs a process-default provider, so the
+application decides whether and when one is installed.
 
 Before 0.12, `spiffe-rustls` installed a process default the first time a builder ran. If
 your application relied on that and enables both rustls's `ring` and `aws_lc_rs` features
 anywhere in its dependency graph, its other rustls configurations will now panic at
-`ClientConfig::builder()`, because rustls can't choose between them. Install a provider at
-startup, before building any rustls configuration:
+`ClientConfig::builder()`, and `spiffe-rustls` builders return `Error::NoCryptoProvider`,
+because neither can choose between them. Install a provider at startup, before building any
+rustls configuration:
 
 ```rust
-rustls::crypto::ring::default_provider()
+rustls::crypto::aws_lc_rs::default_provider()
     .install_default()
     .expect("no process-default crypto provider is installed yet");
 ```
@@ -552,24 +555,31 @@ Most features are additive and opt-in.
 
 ```toml
 [features]
-default = ["ring"]
+default = ["aws-lc-rs"]
 ring = ["rustls/ring"]
 aws-lc-rs = ["rustls/aws_lc_rs"]
 ```
 
-* **Default:** `ring`
-* **Optional:** `aws-lc-rs`
+* **Default:** `aws-lc-rs`, the backend `rustls` and `tokio-rustls` enable by default, so
+  adding `spiffe-rustls` next to them keeps a single backend in the build.
+* **Optional:** `ring`, with default features disabled.
 * **Neither:** disable default features and supply a provider as described in
   [Crypto provider](#crypto-provider). No `ring` or `aws-lc-rs` code is then linked
   through `spiffe-rustls`.
 
-Enabling both `ring` and `aws-lc-rs` is a compile-time error. A backend feature only sets the
-fallback; an explicit provider or a process default takes precedence.
+The features are additive: enabling both compiles, for example when two crates in the
+dependency graph choose different backends. With both enabled there is no single fallback,
+so pass a provider to the builder or install a process default; otherwise `build()` returns
+`Error::NoCryptoProvider`. A backend feature only sets the fallback; an explicit provider or
+a process default takes precedence.
 
-Example (AWS-LC):
+Building `aws-lc-rs` needs a C compiler; see the
+[aws-lc-rs requirements](https://aws.github.io/aws-lc-rs/requirements/index.html).
+
+Example (ring):
 
 ```bash
-cargo add spiffe-rustls --no-default-features --features aws-lc-rs
+cargo add spiffe-rustls --no-default-features --features ring
 ```
 
 Example (no backend; the application supplies the provider):

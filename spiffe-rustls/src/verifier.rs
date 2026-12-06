@@ -805,10 +805,10 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 ///     }
 /// }
 ///
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let source = spiffe::X509Source::new().await?;
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 /// let spiffe = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
 ///     .crypto_provider(Arc::clone(&provider))
 ///     .build()?;

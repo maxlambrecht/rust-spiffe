@@ -52,13 +52,13 @@ impl ResolverSettings {
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, client_cert_verifier, server_cert_resolver};
 /// use std::sync::Arc;
 ///
 /// let source = spiffe::X509Source::new().await?;
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let resolver = server_cert_resolver(source.clone())
 ///     .crypto_provider(Arc::clone(&provider))
@@ -110,7 +110,7 @@ impl ServerCertResolverBuilder {
     ///
     /// The provider loads every SVID private key, including rotated ones. Without
     /// this setting, `build()` uses the process default
-    /// ([`CryptoProvider::get_default`]), then the provider of the enabled `ring`
+    /// ([`CryptoProvider::get_default`]), then the provider of the single enabled `ring`
     /// or `aws-lc-rs` feature, used for this resolver only. `spiffe-rustls` never
     /// installs a process default.
     #[must_use]
@@ -173,13 +173,13 @@ impl ServerCertResolverBuilder {
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, client_cert_resolver, server_cert_verifier};
 /// use std::sync::Arc;
 ///
 /// let source = spiffe::X509Source::new().await?;
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let resolver = client_cert_resolver(source.clone())
 ///     .crypto_provider(Arc::clone(&provider))

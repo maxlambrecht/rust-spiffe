@@ -38,6 +38,7 @@ prost = "0.14"
 tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
 tonic-prost = "0.14"
 tower = { version = "0.5", features = ["util"] }
+# Tests use the default backend, aws-lc-rs.
 spiffe-rustls = { version = "0.11", path = "../spiffe-rustls" }
 tokio = { version = "1", default-features = false, features = [
     "rt-multi-thread",

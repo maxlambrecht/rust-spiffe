@@ -75,13 +75,13 @@ impl VerifierSettings {
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, server_cert_verifier};
 /// use std::sync::Arc;
 ///
 /// let source = spiffe::X509Source::new().await?;
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let verifier = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
 ///     .crypto_provider(Arc::clone(&provider))
@@ -145,7 +145,7 @@ impl ServerCertVerifierBuilder {
     /// The provider verifies the certificate chain and handshake signatures, and
     /// loads the source's SVID private key, which the verifier's material includes.
     /// Without this setting, `build()` uses the process default
-    /// ([`CryptoProvider::get_default`]), then the provider of the enabled `ring`
+    /// ([`CryptoProvider::get_default`]), then the provider of the single enabled `ring`
     /// or `aws-lc-rs` feature, used for this verifier only. `spiffe-rustls` never
     /// installs a process default.
     #[must_use]
@@ -220,13 +220,13 @@ impl ServerCertVerifierBuilder {
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(feature = "ring")]
+/// # #[cfg(feature = "aws-lc-rs")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, client_cert_verifier};
 /// use std::sync::Arc;
 ///
 /// let source = spiffe::X509Source::new().await?;
-/// let provider = Arc::new(rustls::crypto::ring::default_provider());
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let verifier = client_cert_verifier(source, authorizer::trust_domains(["example.org"])?)
 ///     .crypto_provider(Arc::clone(&provider))

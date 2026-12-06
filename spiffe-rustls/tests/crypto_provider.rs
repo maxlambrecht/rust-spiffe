@@ -170,8 +170,12 @@ mod provider {
         let (source, server) = source().await;
         assert!(CryptoProvider::get_default().is_none());
 
-        // 1. Neither an explicit provider nor a process default.
-        #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
+        // 1. Neither an explicit provider nor a process default: the one enabled
+        //    backend, or `NoCryptoProvider` with none or both backends enabled.
+        #[cfg(any(
+            all(feature = "ring", not(feature = "aws-lc-rs")),
+            all(feature = "aws-lc-rs", not(feature = "ring"))
+        ))]
         {
             let client = mtls_client(source.clone(), authorizer::any())
                 .build()
@@ -188,10 +192,7 @@ mod provider {
                 .unwrap();
             server_cert_resolver(source.clone()).build().unwrap();
             client_cert_resolver(source.clone()).build().unwrap();
-            #[cfg(feature = "ring")]
-            let backend = rustls::crypto::ring::default_provider();
-            #[cfg(feature = "aws-lc-rs")]
-            let backend = rustls::crypto::aws_lc_rs::default_provider();
+            let backend = backend::backend();
             assert_eq!(
                 client.crypto_provider().cipher_suites,
                 backend.cipher_suites
@@ -202,7 +203,10 @@ mod provider {
             );
             support::handshake(Arc::new(client), Arc::new(server)).unwrap();
         }
-        #[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
+        #[cfg(not(any(
+            all(feature = "ring", not(feature = "aws-lc-rs")),
+            all(feature = "aws-lc-rs", not(feature = "ring"))
+        )))]
         for result in [
             mtls_client(source.clone(), authorizer::any())
                 .build()
@@ -259,11 +263,12 @@ mod provider {
         use super::*;
         use rustls::SignatureScheme;
 
-        fn backend() -> CryptoProvider {
-            #[cfg(feature = "ring")]
-            return rustls::crypto::ring::default_provider();
+        /// The enabled backend's provider; `aws-lc-rs` when both are enabled.
+        pub(super) fn backend() -> CryptoProvider {
             #[cfg(feature = "aws-lc-rs")]
             return rustls::crypto::aws_lc_rs::default_provider();
+            #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+            return rustls::crypto::ring::default_provider();
         }
 
         /// The backend's Ed25519 entry of the scheme mapping.
@@ -357,6 +362,40 @@ mod provider {
                 .expect_err("client verifier must check the chain with the explicit provider");
             support::handshake(client(&full), server(&chain_reduced))
                 .expect_err("server verifier must check the chain with the explicit provider");
+
+            source.shutdown_configured().await.unwrap();
+            api.abort();
+        }
+
+        /// With both backends enabled, an explicit provider from either one builds
+        /// working configurations, and the two interoperate.
+        #[cfg(all(feature = "ring", feature = "aws-lc-rs"))]
+        #[tokio::test]
+        async fn both_backends_build_with_an_explicit_provider() {
+            let (source, api) = source().await;
+            let ring = Arc::new(rustls::crypto::ring::default_provider());
+            let aws_lc = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let client = |provider: &Arc<CryptoProvider>| {
+                let config = mtls_client(source.clone(), authorizer::any())
+                    .crypto_provider(Arc::clone(provider))
+                    .build()
+                    .unwrap();
+                assert!(Arc::ptr_eq(config.crypto_provider(), provider));
+                Arc::new(config)
+            };
+            let server = |provider: &Arc<CryptoProvider>| {
+                let config = mtls_server(source.clone(), authorizer::any())
+                    .crypto_provider(Arc::clone(provider))
+                    .build()
+                    .unwrap();
+                assert!(Arc::ptr_eq(config.crypto_provider(), provider));
+                Arc::new(config)
+            };
+
+            support::handshake(client(&ring), server(&aws_lc))
+                .expect("ring client, aws-lc-rs server");
+            support::handshake(client(&aws_lc), server(&ring))
+                .expect("aws-lc-rs client, ring server");
 
             source.shutdown_configured().await.unwrap();
             api.abort();

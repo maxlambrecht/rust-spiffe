@@ -52,9 +52,12 @@ tokio = { version = "1", default-features = false, features = [
 tokio-rustls = { version = "0.26", default-features = false }
 
 [features]
-default = ["ring"]
+# aws-lc-rs matches the rustls and tokio-rustls defaults, so adding spiffe-rustls
+# next to a default rustls enables a single backend.
+default = ["aws-lc-rs"]
 
-# Crypto backend selection (rustls feature passthrough)
+# Crypto backend selection (rustls feature passthrough). Additive: with both
+# enabled, the builders need an explicit or process-default provider.
 ring = ["rustls/ring"]
 aws-lc-rs = ["rustls/aws_lc_rs"]
 
