@@ -200,7 +200,7 @@ RUSTLS_ALL_FEATURES := \
   $(NO_FEATURES_LANE) \
   ring,aws-lc-rs \
   ring,tracing \
-  aws-lc-rs,logging,parking-lot
+  aws-lc-rs,logging
 
 SPIRE_API_ALL_FEATURES := \
   $(DEFAULT_LANE)
@@ -230,7 +230,6 @@ SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES := x509-source,jwt-source,jwt,workload-
 
 # Literal commas split GNU Make call arguments; expand these lists after argument parsing.
 SPIFFE_MSRV_FEATURES := x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,broker-api
-RUSTLS_MSRV_PARKING_LOT_FEATURES := ring,parking-lot
 RUSTLS_MSRV_BOTH_BACKENDS := ring,aws-lc-rs
 
 # Release lanes. The primary lane is the supported, docs.rs-published feature
@@ -520,8 +519,6 @@ msrv:
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features ring)
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features)
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features $(RUSTLS_MSRV_BOTH_BACKENDS))
-	# Exercise the optional lock implementation at the declared MSRV.
-	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features $(RUSTLS_MSRV_PARKING_LOT_FEATURES))
 	$(call _msrv_doc,$(SPIFFE_RUSTLS_MANIFEST),)
 
 	$(info ==> spiffe-rustls-tokio (MSRV))

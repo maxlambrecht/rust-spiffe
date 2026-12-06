@@ -25,45 +25,13 @@ use std::sync::Arc;
 use x509_parser::extensions::KeyUsage;
 use x509_parser::prelude::FromDer as _;
 
-#[cfg(feature = "parking-lot")]
-use parking_lot::{Condvar, Mutex, MutexGuard};
-
-#[cfg(not(feature = "parking-lot"))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-// Unify lock() across std/parking_lot.
-// - parking_lot never poisons => always Ok
-// - std::sync::Mutex may poison => map to Err(())
-#[cfg(feature = "parking-lot")]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "keep signature uniform with std (poisoning) implementation"
-)]
-fn lock_mutex<T>(m: &Mutex<T>) -> std::result::Result<MutexGuard<'_, T>, ()> {
-    Ok(m.lock())
-}
-
-#[cfg(not(feature = "parking-lot"))]
+// Lock and wait, mapping a poisoned lock to Err(()).
 fn lock_mutex<T>(m: &Mutex<T>) -> std::result::Result<MutexGuard<'_, T>, ()> {
     m.lock().map_err(|std::sync::PoisonError { .. }| ())
 }
 
-// Unify Condvar::wait() across std/parking_lot.
-// Both consume the guard and return a guard.
-#[cfg(feature = "parking-lot")]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "keep signature uniform with std (poisoning) implementation"
-)]
-fn condvar_wait<'a, T>(
-    cv: &Condvar,
-    mut guard: MutexGuard<'a, T>,
-) -> std::result::Result<MutexGuard<'a, T>, ()> {
-    cv.wait(&mut guard);
-    Ok(guard)
-}
-
-#[cfg(not(feature = "parking-lot"))]
 fn condvar_wait<'a, T>(
     cv: &Condvar,
     guard: MutexGuard<'a, T>,
