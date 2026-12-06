@@ -12,6 +12,10 @@
 
 - `DelegatedIdentityError::NotUnicodeEndpointSocket` no longer includes the raw `SPIRE_ADMIN_ENDPOINT_SOCKET` value, which can contain credentials, in `Display` or `Debug`. `Debug` shows `NotUnicodeEndpointSocket(<redacted>)`. The variant and its `OsString` field are unchanged.
 
+### Documentation
+
+- Documented that `fetch_x509_svid`, `stream_x509_svids`, `fetch_x509_bundles`, and `stream_x509_bundles` drop or do not scope the agent's `federates_with` field: the bundle sets they return cover every trust domain the agent tracks, not just the ones the delegated workload federates with. Do not build a workload's trust store directly from them.
+
 ## [0.11.0] - 2026-10-28
 
 ### Breaking changes

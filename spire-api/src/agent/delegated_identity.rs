@@ -335,6 +335,11 @@ impl DelegatedIdentityClient {
     /// arrives. If it exits or its PID is reused, cancel the pending fetch and
     /// discard any response that arrives in flight.
     ///
+    /// This client does not expose the agent response's `federates_with` field, the
+    /// trust domains SPIRE reports the attested workload as federating with. Use
+    /// [`Self::fetch_x509_bundles`] or [`Self::stream_x509_bundles`] only with that gap
+    /// in mind: neither is scoped to this workload's federation set (see their docs).
+    ///
     /// # Arguments
     ///
     /// * `attest_type` - A validated PID or selector request identifying the workload to attest.
@@ -376,6 +381,11 @@ impl DelegatedIdentityClient {
     /// For a PID request, track the target process for the entire subscription.
     /// If it exits or its PID is reused, close the stream immediately and
     /// discard any in-flight updates.
+    ///
+    /// This client does not expose the agent response's `federates_with` field, the
+    /// trust domains SPIRE reports the attested workload as federating with. Use
+    /// [`Self::fetch_x509_bundles`] or [`Self::stream_x509_bundles`] only with that gap
+    /// in mind: neither is scoped to this workload's federation set (see their docs).
     ///
     /// # Arguments
     ///
@@ -436,6 +446,14 @@ impl DelegatedIdentityClient {
     /// normalize to the same trust domain, rejects the entire response, even
     /// when the bundle values are identical.
     ///
+    /// **The returned set is not scoped to the delegated workload.** SPIRE fills it
+    /// with every bundle the agent tracks across all attested workloads, not just the
+    /// trust domains the delegated workload federates with (which the agent reports
+    /// separately, in a `federates_with` field this client does not expose). Do not
+    /// build a specific workload's trust store directly from this set: a peer from a
+    /// trust domain the agent tracks for some other workload would be accepted even if
+    /// this workload does not federate with it.
+    ///
     /// # Errors
     ///
     /// The function returns a variant of [`DelegatedIdentityError`] if there is an error connecting to the Agent Admin API or
@@ -465,6 +483,10 @@ impl DelegatedIdentityClient {
     /// This function establishes a stream with the Agent Admin API to continuously receive updates for the [`X509Bundle`].
     /// The returned stream can be used to asynchronously yield new `X509Bundle` updates as they become available.
     /// Each update follows the key validation rules of [`Self::fetch_x509_bundles`].
+    ///
+    /// **Each update is not scoped to the delegated workload** — see
+    /// [`Self::fetch_x509_bundles`] for why, and what that means for building a trust
+    /// store from this stream.
     ///
     /// # Returns
     ///
