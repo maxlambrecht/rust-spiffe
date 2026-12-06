@@ -862,6 +862,152 @@ async fn jwt_typed_methods_reject_mismatched_subjects_in_any_position() {
     }
 }
 
+#[cfg(feature = "jwt")]
+fn jwt_entry_with_claims(claims: &str, hint: &str) -> Jwtsvid {
+    use base64ct::{Base64UrlUnpadded, Encoding as _};
+
+    let token = token();
+    let header = token.split('.').next().unwrap();
+    let claims = Base64UrlUnpadded::encode_string(claims.as_bytes());
+    Jwtsvid {
+        spiffe_id: "spiffe://example.org/workload".into(),
+        svid: format!("{header}.{claims}.sig"),
+        hint: hint.into(),
+    }
+}
+
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn jwt_typed_methods_accept_any_requested_audience() {
+    let mut response = jwt();
+    response.svids.push(jwt_entry_with_claims(
+        r#"{"sub":"spiffe://example.org/workload","aud":["ledger","receiver"],"exp":4294967295}"#,
+        "second",
+    ));
+    let (client, _server) = client(Responses {
+        jwt: response,
+        ..Default::default()
+    })
+    .await;
+    // The first token has `aud` "receiver"; the second has "ledger" and "receiver".
+    for audience in [vec!["receiver"], vec!["payments", "receiver"]] {
+        client.fetch_jwt_svid(&audience, None).await.unwrap();
+        assert_eq!(
+            client
+                .fetch_all_jwt_svids(&audience, None)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        client
+            .fetch_jwt_svid_by_hint(&audience, None, "second")
+            .await
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn jwt_typed_methods_reject_unrequested_audience_in_any_position() {
+    let mut response = jwt();
+    response.svids.first_mut().unwrap().hint = "first".into();
+    response.svids.push(jwt_entry_with_claims(
+        r#"{"sub":"spiffe://example.org/workload","aud":["ledger","RECEIVER"],"exp":4294967295}"#,
+        "second",
+    ));
+    let id = crate::SpiffeId::new("spiffe://example.org/workload").unwrap();
+
+    for _ in 0..2 {
+        let (client, _server) = client(Responses {
+            jwt: response.clone(),
+            ..Default::default()
+        })
+        .await;
+        let audience = ["receiver"];
+        for id in [None, Some(&id)] {
+            // The raw token fetch stays opaque.
+            assert_eq!(
+                client.fetch_jwt_token(audience, id).await.unwrap(),
+                response.svids.first().unwrap().svid
+            );
+            let errors = [
+                client.fetch_jwt_svid(audience, id).await.err(),
+                client.fetch_all_jwt_svids(audience, id).await.err(),
+                client
+                    .fetch_jwt_svid_by_hint(audience, id, "first")
+                    .await
+                    .err(),
+            ];
+            assert!(
+                errors.iter().all(|error| matches!(
+                    error,
+                    Some(WorkloadApiError::InvalidResponseField {
+                        field: "JWTSVID.svid.aud"
+                    })
+                )),
+                "{errors:?}"
+            );
+        }
+        response.svids.reverse();
+    }
+
+    // No requested audience matches no token.
+    let (client, _server) = client(Responses {
+        jwt: jwt(),
+        ..Default::default()
+    })
+    .await;
+    assert!(matches!(
+        client.fetch_jwt_svid(Vec::<String>::new(), None).await,
+        Err(WorkloadApiError::InvalidResponseField {
+            field: "JWTSVID.svid.aud"
+        })
+    ));
+}
+
+#[cfg(feature = "jwt-source")]
+#[tokio::test]
+async fn jwt_source_rejects_unrequested_audience() {
+    use crate::jwt_source::{JwtSourceError, ReconnectConfig, ResourceLimits};
+    use std::sync::{Arc, Mutex};
+
+    let (client, _server) = client(Responses {
+        jwt: jwt(),
+        ..Default::default()
+    })
+    .await;
+    let client = Arc::new(Mutex::new(Some(client)));
+    let source = crate::JwtSource::new_for_test_with_client_factory(
+        Arc::new(crate::JwtBundleSet::new()),
+        ReconnectConfig::default(),
+        ResourceLimits::default(),
+        None,
+        Arc::new(move || {
+            let client = client
+                .lock()
+                .unwrap()
+                .take()
+                .expect("unexpected client recreation");
+            Box::pin(async move { Ok(client) })
+        }),
+    );
+
+    // The served token's `aud` is "receiver".
+    let result = source.fetch_jwt_svid(["ledger"]).await;
+    assert!(
+        matches!(
+            result,
+            Err(JwtSourceError::FetchJwtSvid(
+                WorkloadApiError::InvalidResponseField {
+                    field: "JWTSVID.svid.aud"
+                }
+            ))
+        ),
+        "{result:?}"
+    );
+}
+
 #[cfg(feature = "jwt-source")]
 async fn jwt_source_explicit_id_mismatch(retry: bool) {
     use crate::jwt_source::{JwtSourceError, ReconnectConfig, ResourceLimits};

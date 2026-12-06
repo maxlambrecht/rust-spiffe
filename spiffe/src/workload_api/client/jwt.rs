@@ -37,13 +37,14 @@ impl WorkloadApiClient {
     ///
     /// If `spiffe_id` is `None`, the request asks for all authorized identities.
     /// This method parses every entry and returns the first in response order.
+    /// Every token's `aud` must contain at least one of the requested audiences.
     /// If an ID is supplied, every token's subject must match it.
     /// The tokens are parsed without local signature verification.
     ///
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. A subject mismatch returns
+    /// returns an invalid or empty response. A subject or audience mismatch returns
     /// [`WorkloadApiError::InvalidResponseField`].
     pub async fn fetch_jwt_svid<I>(
         &self,
@@ -54,19 +55,17 @@ impl WorkloadApiClient {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
+        let audience = collect_audience(audience);
+
         #[cfg(test)]
         if let Some(fetch) = &self.jwt_fetch_hook {
-            let audience = audience
-                .into_iter()
-                .map(|a| a.as_ref().to_string())
-                .collect();
             return fetch(audience, spiffe_id.cloned()).await;
         }
 
-        let response = self.fetch_jwt(audience, spiffe_id).await?;
+        let response = self.fetch_jwt(&audience, spiffe_id).await?;
         let mut selected = None;
         for (index, entry) in response.svids.iter().enumerate() {
-            let svid = Self::parse_jwt_svid_entry(entry, spiffe_id)?;
+            let svid = Self::parse_jwt_svid_entry(entry, &audience, spiffe_id)?;
             if index == DEFAULT_SVID {
                 selected = Some(svid);
             }
@@ -80,14 +79,15 @@ impl WorkloadApiClient {
     /// optional **hint** (via [`JwtSvid::hint`]) that can be used to disambiguate which SVID to use.
     ///
     /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// This method returns the full parsed list in response order. If an ID is
+    /// This method returns the full parsed list in response order. Every token's
+    /// `aud` must contain at least one of the requested audiences. If an ID is
     /// supplied, every token's subject must match it.
     /// The tokens are parsed without local signature verification.
     ///
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. A subject mismatch returns
+    /// returns an invalid or empty response. A subject or audience mismatch returns
     /// [`WorkloadApiError::InvalidResponseField`].
     pub async fn fetch_all_jwt_svids<I>(
         &self,
@@ -98,12 +98,13 @@ impl WorkloadApiClient {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        let response = self.fetch_jwt(audience, spiffe_id).await?;
+        let audience = collect_audience(audience);
+        let response = self.fetch_jwt(&audience, spiffe_id).await?;
 
         response
             .svids
             .iter()
-            .map(|entry| Self::parse_jwt_svid_entry(entry, spiffe_id))
+            .map(|entry| Self::parse_jwt_svid_entry(entry, &audience, spiffe_id))
             .collect()
     }
 
@@ -116,13 +117,14 @@ impl WorkloadApiClient {
     /// Workload API to help identify a specific SVID when multiple are available.
     ///
     /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// If an ID is supplied, every token's subject must match it before hint selection.
+    /// Every token's `aud` must contain at least one of the requested audiences, and
+    /// if an ID is supplied, every token's subject must match it, before hint selection.
     ///
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails, the Workload API response is
-    /// invalid (including a subject mismatch for an explicit SPIFFE ID), or no
-    /// JWT-SVID with the requested hint is found.
+    /// invalid (including an audience mismatch, or a subject mismatch for an explicit
+    /// SPIFFE ID), or no JWT-SVID with the requested hint is found.
     pub async fn fetch_jwt_svid_by_hint<I>(
         &self,
         audience: I,
@@ -146,13 +148,14 @@ impl WorkloadApiClient {
     /// The client requires a nonempty response list and nonempty token and
     /// identity fields on every entry. It then returns the first token verbatim
     /// as an opaque string. This can include formats rejected by the typed parser.
-    /// The client does not parse the tokens, check their subjects against a
-    /// supplied SPIFFE ID, or authenticate them.
+    /// The client does not parse the tokens, check their audiences against the
+    /// requested ones or their subjects against a supplied SPIFFE ID, or
+    /// authenticate them.
     ///
     /// With no SPIFFE ID, a workload that has several identities gets the first
     /// JWT-SVID in response order. To require one identity, use
     /// [`Self::fetch_all_jwt_svids`] and check the length, or pass an ID to
-    /// [`Self::fetch_jwt_svid`], which checks every token's subject.
+    /// [`Self::fetch_jwt_svid`], which checks every token's subject and audience.
     ///
     /// To authenticate a token, use [`Self::validate_jwt_token`] with a trusted
     /// Workload API endpoint or `JwtSvid::parse_and_validate` with an offline
@@ -172,7 +175,9 @@ impl WorkloadApiClient {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        let response = self.fetch_jwt(audience, spiffe_id).await?;
+        let response = self
+            .fetch_jwt(&collect_audience(audience), spiffe_id)
+            .await?;
         response
             .svids
             .get(DEFAULT_SVID)
@@ -242,6 +247,7 @@ impl WorkloadApiClient {
 impl WorkloadApiClient {
     fn parse_jwt_svid_entry(
         entry: &Jwtsvid,
+        requested_audience: &[String],
         requested_id: Option<&SpiffeId>,
     ) -> Result<JwtSvid, WorkloadApiError> {
         let mut svid = JwtSvid::from_str(&entry.svid)?;
@@ -250,27 +256,30 @@ impl WorkloadApiClient {
                 field: "JWTSVID.svid.sub",
             });
         }
+        // Like go-spiffe, accept a token for any of the requested audiences.
+        if !svid
+            .audience()
+            .iter()
+            .any(|aud| requested_audience.contains(aud))
+        {
+            return Err(WorkloadApiError::InvalidResponseField {
+                field: "JWTSVID.svid.aud",
+            });
+        }
         if !entry.hint.is_empty() {
             svid = svid.with_hint(Arc::<str>::from(entry.hint.as_str()));
         }
         Ok(svid)
     }
 
-    async fn fetch_jwt<I>(
+    async fn fetch_jwt(
         &self,
-        audience: I,
+        audience: &[String],
         spiffe_id: Option<&SpiffeId>,
-    ) -> Result<JwtsvidResponse, WorkloadApiError>
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
+    ) -> Result<JwtsvidResponse, WorkloadApiError> {
         let request = JwtsvidRequest {
             spiffe_id: spiffe_id.map(ToString::to_string).unwrap_or_default(),
-            audience: audience
-                .into_iter()
-                .map(|a| a.as_ref().to_string())
-                .collect(),
+            audience: audience.to_vec(),
         };
 
         let mut client = self.client.clone();
@@ -381,4 +390,15 @@ impl WorkloadApiClient {
         }
         Ok(())
     }
+}
+
+fn collect_audience<I>(audience: I) -> Vec<String>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    audience
+        .into_iter()
+        .map(|a| a.as_ref().to_owned())
+        .collect()
 }

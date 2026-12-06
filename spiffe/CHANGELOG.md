@@ -43,6 +43,7 @@
 - Upgraded to `jsonwebtoken` 12, removing the `jwt-verify-rust-crypto` dependency path affected by [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
 - Offline JWT-SVID verification requires `aud` and checks for an exact, case-sensitive audience match after signature verification.
 - JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes, or signature segments over 1,366 encoded bytes, before decoding or looking up a bundle. The signature limit allows 8,192-bit RSA keys.
+- Typed JWT-SVID fetches (`fetch_jwt_svid`, `fetch_all_jwt_svids`, `fetch_jwt_svid_by_hint` and `JwtSource::fetch_jwt_svid*`) reject the response with `WorkloadApiError::InvalidResponseField { field: "JWTSVID.svid.aud" }` when a token's `aud` contains none of the requested audiences, as go-spiffe does. Before, a token for another audience was returned, and sending it could let the wrong receiver replay it. The match is exact and needs one shared value. `fetch_jwt_token` still returns the raw token unchecked.
 - JSON errors from a JWT-SVID's header or claims no longer show text from the token. Before, `Debug` and the `source()` chain of `JwtSvidError::InvalidJson` and `InvalidJoseHeader` quoted the offending field name or value unescaped, including newlines, terminal escapes and the `kid` that `AuthorityNotFound` hides, before the signature was checked.
 
 ## [0.19.0] - 2026-10-28
