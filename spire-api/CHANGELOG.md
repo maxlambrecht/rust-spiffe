@@ -8,6 +8,10 @@
 - `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and `UnixPid::get()`; the range is unchanged. Migration: drop any `i32` conversion.
 - `Selector::Generic` is a struct variant. Migration: write `Generic { kind, value }` instead of `Generic((kind, value))`; the selector sent to the agent is unchanged.
 
+### Security
+
+- `DelegatedIdentityError::NotUnicodeEndpointSocket` no longer includes the raw `SPIRE_ADMIN_ENDPOINT_SOCKET` value, which can contain credentials, in `Display` or `Debug`. `Debug` shows `NotUnicodeEndpointSocket(<redacted>)`. The variant and its `OsString` field are unchanged.
+
 ## [0.11.0] - 2026-10-28
 
 ### Breaking changes
