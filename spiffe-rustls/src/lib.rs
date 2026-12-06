@@ -82,7 +82,6 @@
 //! features and pass the provider to the builder or install it as the process
 //! default; no `ring` or `aws-lc-rs` code is then linked through `spiffe-rustls`.
 //!
-//! * `parking-lot`: use `parking_lot` for internal locks.
 //! * `logging`, `tracing`: emit diagnostics through `log` or `tracing`.
 
 #![cfg_attr(
