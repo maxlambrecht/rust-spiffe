@@ -113,6 +113,16 @@ Fetches and stream updates reject the entire response instead of silently replac
 normalized entries. Valid multi-domain and federated responses, empty maps, and
 empty authority sets remain supported.
 
+**Bundle fetches are not scoped to a delegated workload.** `fetch_x509_bundles` and
+`stream_x509_bundles` return every X.509 bundle the agent tracks across all attested
+workloads, not just the trust domains the specific delegated workload federates with.
+SPIRE reports that narrower federation set per-workload in `federates_with`, a field
+this client does not currently expose. Do not build a workload's trust store directly
+from these bundle sets: a peer from a trust domain the agent tracks for some other
+workload would be accepted even if your workload does not federate with it. The same
+applies to `fetch_x509_svid` and `stream_x509_svids`, which also drop `federates_with`
+from the response.
+
 ### Streaming updates
 
 The client also supports streaming methods for continuous updates:
