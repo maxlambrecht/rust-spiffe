@@ -26,6 +26,7 @@ use spiffe::{
     TrustDomain, X509Bundle, X509BundleError, X509BundleSet, X509Svid, X509SvidError,
 };
 
+use std::fmt;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ use futures::{Stream, StreamExt as _};
 pub const ADMIN_SOCKET_ENV: &str = "SPIRE_ADMIN_ENDPOINT_SOCKET";
 
 /// Errors produced by the Delegated Identity API client.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum DelegatedIdentityError {
     /// The environment variable for the admin endpoint socket is not set.
@@ -43,7 +44,10 @@ pub enum DelegatedIdentityError {
     MissingEndpointSocket,
 
     /// The environment variable for the admin endpoint socket is not a valid UTF-8 string.
-    #[error("admin endpoint socket path is not a valid UTF-8 string: {}", .0.display())]
+    ///
+    /// The field holds the raw value, which may contain credentials. `Display` and
+    /// `Debug` omit it; take care when reading the field directly.
+    #[error("admin endpoint socket path is not a valid UTF-8 string")]
     NotUnicodeEndpointSocket(std::ffi::OsString),
 
     /// Failed to parse the endpoint URI.
@@ -95,6 +99,38 @@ pub enum DelegatedIdentityError {
     /// The delegated attestation request is invalid.
     #[error(transparent)]
     InvalidRequest(#[from] DelegateAttestationRequestError),
+}
+
+// Written by hand so that `NotUnicodeEndpointSocket` can omit its value. Every
+// other variant is formatted as `#[derive(Debug)]` would format it.
+impl fmt::Debug for DelegatedIdentityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingEndpointSocket => f.write_str("MissingEndpointSocket"),
+            // The raw value bypasses the endpoint parser and may contain user info.
+            Self::NotUnicodeEndpointSocket(_) => f
+                .debug_tuple("NotUnicodeEndpointSocket")
+                .field(&format_args!("<redacted>"))
+                .finish(),
+            Self::Endpoint(inner) => f.debug_tuple("Endpoint").field(inner).finish(),
+            Self::Transport(inner) => f.debug_tuple("Transport").field(inner).finish(),
+            Self::EmptyResponse => f.write_str("EmptyResponse"),
+            Self::JwtSvid(inner) => f.debug_tuple("JwtSvid").field(inner).finish(),
+            Self::X509Bundle(inner) => f.debug_tuple("X509Bundle").field(inner).finish(),
+            Self::X509Svid(inner) => f.debug_tuple("X509Svid").field(inner).finish(),
+            Self::JwtBundle(inner) => f.debug_tuple("JwtBundle").field(inner).finish(),
+            Self::InvalidBundleKey { key } => f
+                .debug_struct("InvalidBundleKey")
+                .field("key", key)
+                .finish(),
+            Self::DuplicateTrustDomain { trust_domain } => f
+                .debug_struct("DuplicateTrustDomain")
+                .field("trust_domain", trust_domain)
+                .finish(),
+            Self::SpiffeId(inner) => f.debug_tuple("SpiffeId").field(inner).finish(),
+            Self::InvalidRequest(inner) => f.debug_tuple("InvalidRequest").field(inner).finish(),
+        }
+    }
 }
 
 /// Load the admin endpoint socket URI from the environment.
@@ -907,6 +943,30 @@ mod tests {
         let cause = std::error::Error::source(&err).expect("local cause");
         assert_eq!(cause.to_string(), "admin socket refused");
         assert!(cause.downcast_ref::<std::io::Error>().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn not_unicode_endpoint_socket_omits_the_raw_value() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        const RAW: &[u8] = b"tcp://user:canary\xff@10.0.0.5:8081";
+        let err =
+            DelegatedIdentityError::NotUnicodeEndpointSocket(OsString::from_vec(RAW.to_vec()));
+
+        assert_eq!(
+            err.to_string(),
+            "admin endpoint socket path is not a valid UTF-8 string"
+        );
+        assert_eq!(format!("{err:?}"), "NotUnicodeEndpointSocket(<redacted>)");
+        let rendered = rendered_chain(&err);
+        for fragment in ["user", "canary", "10.0.0.5"] {
+            assert!(
+                !rendered.contains(fragment),
+                "{fragment} leaked: {rendered}"
+            );
+        }
     }
 
     #[test]
