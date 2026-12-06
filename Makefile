@@ -150,12 +150,15 @@ secret-inventory: lock-check
 SPIFFE_DEV_FEATURES := \
   x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,tracing,broker-api
 
-# The no-features lane builds spiffe-rustls without a crypto backend, as an
-# application supplying its own rustls CryptoProvider (for example FIPS) does.
+# The default lane uses aws-lc-rs. The no-features lane builds spiffe-rustls
+# without a crypto backend, as an application supplying its own rustls
+# CryptoProvider (for example FIPS) does. The ring,aws-lc-rs lane checks that
+# the backend features are additive.
 RUSTLS_DEV_FEATURES := \
   $(DEFAULT_LANE) \
-  aws-lc-rs \
-  $(NO_FEATURES_LANE)
+  ring \
+  $(NO_FEATURES_LANE) \
+  ring,aws-lc-rs
 
 SPIRE_API_DEV_FEATURES := \
   $(DEFAULT_LANE)
@@ -193,10 +196,11 @@ SPIFFE_ALL_FEATURES := \
 
 RUSTLS_ALL_FEATURES := \
   $(DEFAULT_LANE) \
-  aws-lc-rs \
+  ring \
   $(NO_FEATURES_LANE) \
+  ring,aws-lc-rs \
   ring,tracing \
-  ring,logging,parking-lot
+  aws-lc-rs,logging,parking-lot
 
 SPIRE_API_ALL_FEATURES := \
   $(DEFAULT_LANE)
@@ -227,6 +231,7 @@ SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES := x509-source,jwt-source,jwt,workload-
 # Literal commas split GNU Make call arguments; expand these lists after argument parsing.
 SPIFFE_MSRV_FEATURES := x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,broker-api
 RUSTLS_MSRV_PARKING_LOT_FEATURES := ring,parking-lot
+RUSTLS_MSRV_BOTH_BACKENDS := ring,aws-lc-rs
 
 # Release lanes. The primary lane is the supported, docs.rs-published feature
 # set: it is tested in-tree and in the extracted package. Every CI lane is also
@@ -424,7 +429,7 @@ integration-tests:
 	@set -euo pipefail; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) --no-default-features --features $(SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES) -- --ignored; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) -- --ignored; \
-	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --no-default-features --features aws-lc-rs -- --ignored; \
+	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --no-default-features --features ring -- --ignored; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_TOKIO_MANIFEST) -- --ignored; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIRE_API_MANIFEST) -- --ignored
 
@@ -512,8 +517,9 @@ msrv:
 
 	$(info ==> spiffe-rustls (MSRV))
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),)
-	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features aws-lc-rs)
+	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features ring)
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features)
+	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features $(RUSTLS_MSRV_BOTH_BACKENDS))
 	# Exercise the optional lock implementation at the declared MSRV.
 	$(call _msrv_test,$(SPIFFE_RUSTLS_MANIFEST),--no-default-features --features $(RUSTLS_MSRV_PARKING_LOT_FEATURES))
 	$(call _msrv_doc,$(SPIFFE_RUSTLS_MANIFEST),)

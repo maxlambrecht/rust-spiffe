@@ -132,11 +132,12 @@ pub enum Error {
     ///
     /// A builder uses, in order, the provider passed to its `crypto_provider`
     /// method, the process default (`rustls::crypto::CryptoProvider::get_default`),
-    /// then the provider of the enabled `ring` or `aws-lc-rs` feature. This error
-    /// means none of them is available.
+    /// then the provider of the single enabled `ring` or `aws-lc-rs` feature. This error
+    /// means none of them is available: neither backend feature is enabled, or both
+    /// are and nothing chose between them.
     #[error(
         "no rustls crypto provider: pass one to the builder, install a process default, \
-         or enable the `ring` or `aws-lc-rs` feature"
+         or enable exactly one of the `ring` and `aws-lc-rs` features"
     )]
     NoCryptoProvider,
 

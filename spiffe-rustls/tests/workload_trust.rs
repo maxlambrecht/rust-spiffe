@@ -40,10 +40,10 @@ mod probes {
     const EXPIRED: &[u8] = include_bytes!("fixtures/withdrawal/expired-svid-chain.der");
     const EXPIRED_KEY: &[u8] = include_bytes!("fixtures/withdrawal/expired-key.der");
     fn ensure_provider() {
-        #[cfg(feature = "ring")]
-        let _previous = rustls::crypto::ring::default_provider().install_default();
         #[cfg(feature = "aws-lc-rs")]
         let _previous = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+        let _previous = rustls::crypto::ring::default_provider().install_default();
     }
     struct Metrics(mpsc::UnboundedSender<&'static str>);
     impl spiffe::x509_source::MetricsRecorder for Metrics {

@@ -122,7 +122,7 @@ pub(crate) async fn exercise(version: &'static SupportedProtocolVersion, policy:
     // its own integration test binary so the provider can be pinned safely.
     static INSTALL_PROVIDER: Once = Once::new();
     INSTALL_PROVIDER.call_once(|| {
-        let mut provider = rustls::crypto::ring::default_provider();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
         provider
             .cipher_suites
             .retain(|suite| suite.version() == version);
