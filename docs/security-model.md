@@ -169,9 +169,15 @@ anchor is outside the protection this library can provide.
   library's logs show a status by its code, plus any local cause such as an I/O
   error. Callers read the message explicitly with `GrpcStatusError::message()` or
   the `WorkloadApiError::PermissionDenied` field.
-- A JWT-SVID's `kid` header is untrusted until the signature verifies, so
-  `JwtSvidError::AuthorityNotFound` keeps it out of `Display` and `Debug`; callers
-  read it explicitly from the variant's field.
+- A JWT-SVID's header and claims are untrusted until the signature verifies.
+  `JwtSvidError::AuthorityNotFound` keeps the `kid` out of `Display` and `Debug`;
+  callers read it explicitly from the variant's field. `InvalidJson` and
+  `InvalidJoseHeader` carry a `JwtSvidJsonError` that holds only the error kind,
+  line and column: no field name or value from the token reaches `Display`,
+  `Debug` or the source chain. JSON errors in JWT bundles and authority JWKs
+  (`JwtBundleError::Deserialize`, `JwtSvidError::InvalidAuthorityJwk`) come from
+  the agent or the operator, not the token, and keep the JSON parser's message
+  in `JsonError` for diagnosis.
 
 ### TLS peer verification and authorization
 

@@ -11,6 +11,7 @@
 - Removed `X509BundleSet::bundle_for` and `JwtBundleSet::bundle_for`, deprecated since 0.9.0. Migration: use `get` or `get_ref`.
 - `x509_source::ReconnectConfig`, `jwt_source::ReconnectConfig` and the root aliases `X509ReconnectConfig` and `JwtReconnectConfig` are no longer public; no public API used them. Migration: set backoff with the builders' `reconnect_backoff(min, max)`.
 - `X509SourceError::ResourceLimitExceeded` and `JwtSourceError::ResourceLimitExceeded` are non-exhaustive. Migration: match `{ kind, limit, actual, .. }`.
+- `JwtSvidError::InvalidJson` and `JwtSvidError::InvalidJoseHeader` carry the new `JwtSvidJsonError` instead of `JsonError`. It keeps only `kind()` (`JwtSvidJsonErrorKind`: `Syntax`, `Data` or `Eof`), `line()` and `column()`, formats as, for example, `invalid JSON syntax at line 1 column 8`, and has no `source()`. The JSON parser's message, which quoted the token's field names and values, is no longer available. Migration: match the new type, and decode the token to inspect the reported position. Bundle and authority JWK errors still carry `JsonError`.
 
 ### Changed
 
@@ -42,6 +43,7 @@
 - Upgraded to `jsonwebtoken` 12, removing the `jwt-verify-rust-crypto` dependency path affected by [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
 - Offline JWT-SVID verification requires `aud` and checks for an exact, case-sensitive audience match after signature verification.
 - JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes, or signature segments over 1,366 encoded bytes, before decoding or looking up a bundle. The signature limit allows 8,192-bit RSA keys.
+- JSON errors from a JWT-SVID's header or claims no longer show text from the token. Before, `Debug` and the `source()` chain of `JwtSvidError::InvalidJson` and `InvalidJoseHeader` quoted the offending field name or value unescaped, including newlines, terminal escapes and the `kid` that `AuthorityNotFound` hides, before the signature was checked.
 
 ## [0.19.0] - 2026-10-28
 

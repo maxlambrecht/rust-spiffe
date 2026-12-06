@@ -799,3 +799,56 @@ fn jwt_unknown_authority_error_omits_key_id() {
     );
     assert_eq!(format!("{error:?}"), "AuthorityNotFound(<redacted>)");
 }
+
+// Header and claim JSON errors are built before the signature is checked, so
+// their output must not echo the token's field names or values.
+#[test]
+fn jwt_json_errors_omit_token_text() {
+    fn assert_redacted(error: &JwtSvidError, canary: &str) {
+        let error: &(dyn std::error::Error + 'static) = error;
+        for e in std::iter::successors(Some(error), |e| e.source()) {
+            for (rendered, single_line) in [
+                (e.to_string(), true),
+                (format!("{e:?}"), true),
+                (format!("{e:#?}"), false),
+            ] {
+                assert!(!rendered.contains(canary), "{rendered}");
+                assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
+                assert!(!single_line || !rendered.contains('\n'), "{rendered:?}");
+            }
+        }
+    }
+
+    let fixture = Fixture::es256();
+    let claims = payload(N + 600, None);
+    for (header, canary) in [
+        (
+            r#"{"alg":"ES256","kid":"k1","x\nWARN forged log line \u001b[31m":1}"#,
+            "forged log line",
+        ),
+        (r#"{"alg":"ES256","kid":1234567890}"#, "1234567890"),
+    ] {
+        let error = fixture
+            .validate(&fixture.sign(JwtAlg::ES256, header, &claims), 0)
+            .unwrap_err();
+        assert!(
+            matches!(error, JwtSvidError::InvalidJoseHeader(_)),
+            "{error:?}"
+        );
+        assert_redacted(&error, canary);
+    }
+
+    for claims in [
+        r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":"claim-value-canary"}"#,
+        r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":"claim-value-canary\n\u001b[31m"}"#,
+    ] {
+        let token = fixture.sign(JwtAlg::ES256, HEADER, claims);
+        for error in [
+            JwtSvid::parse_insecure(&token).unwrap_err(),
+            fixture.validate(&token, 0).unwrap_err(),
+        ] {
+            assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
+            assert_redacted(&error, "claim-value-canary");
+        }
+    }
+}

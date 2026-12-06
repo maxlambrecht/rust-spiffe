@@ -1,7 +1,7 @@
 //! Offline JWT-SVID header, audience, and temporal policy.
 
 use super::claims::{numeric_date, MAX_TIMESTAMP_NANOS};
-use super::{Header, JsonError, JwtSvidError, JwtVerificationError};
+use super::{Header, JwtSvidError, JwtSvidJsonError, JwtVerificationError};
 use jsonwebtoken::errors::ErrorKind;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
@@ -24,7 +24,7 @@ fn present_string<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D:
 
 pub(super) fn parse_header(json: &[u8]) -> Result<Header, JwtSvidError> {
     let header: VerificationHeader = serde_json::from_slice(json)
-        .map_err(|source| JwtSvidError::InvalidJoseHeader(JsonError::new(source)))?;
+        .map_err(|source| JwtSvidError::InvalidJoseHeader(JwtSvidJsonError::new(&source)))?;
     Ok(Header {
         alg: header.alg,
         kid: header.kid,

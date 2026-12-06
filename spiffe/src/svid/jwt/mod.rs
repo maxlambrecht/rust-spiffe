@@ -38,6 +38,7 @@ use time::OffsetDateTime;
 use zeroize::Zeroize;
 
 use crate::spiffe_id::{SpiffeId, SpiffeIdError, TrustDomain};
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 use crate::JsonError;
 
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
@@ -113,6 +114,81 @@ impl JwtVerificationError {
         }
     }
 }
+
+/// The kind of JSON error in a JWT-SVID's header or claims.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum JwtSvidJsonErrorKind {
+    /// The input is not syntactically valid JSON.
+    Syntax,
+    /// The input is valid JSON, but a field is missing, unknown, duplicated or
+    /// has the wrong type or value.
+    Data,
+    /// The input ends before a complete JSON value.
+    Eof,
+}
+
+/// An error decoding the JSON header or claims of a JWT-SVID.
+///
+/// The JSON comes from the token, which is untrusted until its signature
+/// verifies. This error keeps only the kind of failure and where it occurred in
+/// the decoded header or claims: `Display` and `Debug` contain no text from the
+/// token, and [`std::error::Error::source`] returns `None`. To see the cause,
+/// decode the token and look at [`Self::line`] and [`Self::column`].
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct JwtSvidJsonError {
+    kind: JwtSvidJsonErrorKind,
+    line: usize,
+    column: usize,
+}
+
+impl JwtSvidJsonError {
+    // Takes the error by reference so its message, which quotes the token,
+    // cannot be kept.
+    fn new(error: &serde_json::Error) -> Self {
+        use serde_json::error::Category;
+
+        let kind = match error.classify() {
+            Category::Data => JwtSvidJsonErrorKind::Data,
+            Category::Eof => JwtSvidJsonErrorKind::Eof,
+            // Decoding from memory cannot fail with `Io`.
+            Category::Syntax | Category::Io => JwtSvidJsonErrorKind::Syntax,
+        };
+        Self {
+            kind,
+            line: error.line(),
+            column: error.column(),
+        }
+    }
+
+    /// Returns the kind of JSON error.
+    pub const fn kind(&self) -> JwtSvidJsonErrorKind {
+        self.kind
+    }
+
+    /// Returns the 1-based line of the decoded JSON where the error occurred.
+    pub const fn line(&self) -> usize {
+        self.line
+    }
+
+    /// Returns the 1-based column of the decoded JSON where the error occurred.
+    pub const fn column(&self) -> usize {
+        self.column
+    }
+}
+
+impl fmt::Display for JwtSvidJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self.kind {
+            JwtSvidJsonErrorKind::Syntax => "invalid JSON syntax",
+            JwtSvidJsonErrorKind::Data => "unexpected JSON field, type or value",
+            JwtSvidJsonErrorKind::Eof => "unexpected end of JSON input",
+        };
+        write!(f, "{what} at line {} column {}", self.line, self.column)
+    }
+}
+
+impl std::error::Error for JwtSvidJsonError {}
 
 /// Algorithms supported for JWT-SVIDs according to the SPIFFE JWT-SVID profile.
 ///
@@ -251,13 +327,17 @@ pub enum JwtSvidError {
     InvalidBase64,
 
     /// Invalid JSON in JWT header or claims.
+    ///
+    /// The error holds no text from the token. See [`JwtSvidJsonError`].
     #[error("malformed jwt token: invalid json")]
-    InvalidJson(#[source] JsonError),
+    InvalidJson(#[source] JwtSvidJsonError),
 
     /// The offline JOSE header contains unsupported fields or invalid field types.
+    ///
+    /// The error holds no text from the token. See [`JwtSvidJsonError`].
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error("invalid JWT-SVID JOSE header")]
-    InvalidJoseHeader(#[source] JsonError),
+    InvalidJoseHeader(#[source] JwtSvidJsonError),
 
     /// A present `nbf` is not a supported `NumericDate`.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
@@ -883,7 +963,7 @@ impl FromStr for JwtSvid {
     fn from_str(token: &str) -> Result<Self, Self::Err> {
         Self::parse_with_header(token, |json| {
             serde_json::from_slice(json)
-                .map_err(|source| JwtSvidError::InvalidJson(JsonError::new(source)))
+                .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))
         })
         .map(|(svid, _)| svid)
     }
@@ -912,7 +992,7 @@ impl JwtSvid {
 
         let header = parse_header(&header_json)?;
         let required: RequiredClaims = serde_json::from_slice(&claims_json)
-            .map_err(|source| JwtSvidError::InvalidJson(JsonError::new(source)))?;
+            .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))?;
 
         // Validate typ if present.
         if let Some(t) = header.typ.as_deref() {
@@ -1599,10 +1679,35 @@ mod tests {
             panic!("invalid claims JSON should return a JSON error");
         };
 
-        let displayed = error.to_string();
-        assert_ne!(displayed, "");
-        if let Some(cause) = std::error::Error::source(&error) {
-            assert_ne!(cause.to_string(), displayed);
+        assert_eq!(error.kind(), JwtSvidJsonErrorKind::Syntax);
+        assert_eq!((error.line(), error.column()), (1, 8));
+        assert_eq!(error.to_string(), "invalid JSON syntax at line 1 column 8");
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn parse_insecure_json_error_kinds() {
+        for (claims, kind, column) in [
+            (
+                r#"{"sub":"spiffe://example.org/service","aud":"aud1","exp":"x"}"#,
+                JwtSvidJsonErrorKind::Data,
+                60,
+            ),
+            (
+                r#"{"sub":"spiffe://example.org/service","aud":"aud1""#,
+                JwtSvidJsonErrorKind::Eof,
+                50,
+            ),
+        ] {
+            let token = mk_token(r#"{"alg":"ES256","kid":"k1"}"#, claims);
+            let err = JwtSvid::parse_insecure(&token).unwrap_err();
+            let JwtSvidError::InvalidJson(error) = err else {
+                panic!("expected a JSON error, got {err:?}");
+            };
+            assert_eq!(
+                (error.kind(), error.line(), error.column()),
+                (kind, 1, column)
+            );
         }
     }
 
