@@ -510,9 +510,9 @@ every SVID private key, including rotated ones. The builder uses, in order:
 3. the provider of the single enabled `ring` or `aws-lc-rs` feature, used for that
    configuration only.
 
-If none is available, `build()` returns `Error::NoCryptoProvider`. That includes both `ring`
-and `aws-lc-rs` enabled with no explicit or process-default provider: `spiffe-rustls` does
-not pick one for you. `spiffe-rustls` never installs a process-default provider, so the
+If none is available, `build()` returns `Error::NoCryptoProvider`. With both of its `ring`
+and `aws-lc-rs` features enabled and no explicit or process-default provider, it returns
+`Error::AmbiguousCryptoProvider`: `spiffe-rustls` does not pick one for you. `spiffe-rustls` never installs a process-default provider, so the
 application decides whether and when one is installed.
 
 Before 0.12, `spiffe-rustls` installed a process default the first time a builder ran. If
@@ -570,7 +570,7 @@ aws-lc-rs = ["rustls/aws_lc_rs"]
 The features are additive: enabling both compiles, for example when two crates in the
 dependency graph choose different backends. With both enabled there is no single fallback,
 so pass a provider to the builder or install a process default; otherwise `build()` returns
-`Error::NoCryptoProvider`. A backend feature only sets the fallback; an explicit provider or
+`Error::AmbiguousCryptoProvider`. A backend feature only sets the fallback; an explicit provider or
 a process default takes precedence.
 
 Building `aws-lc-rs` needs a C compiler; see the

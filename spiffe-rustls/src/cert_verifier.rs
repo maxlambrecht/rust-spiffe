@@ -162,7 +162,8 @@ impl ServerCertVerifierBuilder {
     /// # Errors
     ///
     /// Returns an error if no crypto provider is available
-    /// ([`crate::Error::NoCryptoProvider`]), if no Tokio runtime is current, or if
+    /// ([`crate::Error::NoCryptoProvider`], or [`crate::Error::AmbiguousCryptoProvider`] with both
+    /// backend features enabled), if no Tokio runtime is current, or if
     /// the source has no usable X.509 SVID and bundles. The SVID is required although
     /// the verifier presents none, because the material is converted together.
     ///

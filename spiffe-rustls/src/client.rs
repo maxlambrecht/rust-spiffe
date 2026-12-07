@@ -333,7 +333,8 @@ impl ClientConfigBuilder {
     ///
     /// Returns an error if:
     ///
-    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`]), or
+    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`], or
+    ///   [`crate::Error::AmbiguousCryptoProvider`] with both backend features enabled), or
     ///   rustls rejects the chosen one ([`crate::Error::CryptoProvider`]); see
     ///   [`Self::crypto_provider`]
     /// * no current X.509 SVID is available from the `X509Source`, also for a

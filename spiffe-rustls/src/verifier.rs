@@ -437,6 +437,7 @@ fn rustls_error(error: Error) -> rustls::Error {
         | Error::NoTokioRuntime
         | Error::NoUsableRootStores
         | Error::NoCryptoProvider
+        | Error::AmbiguousCryptoProvider
         | Error::CryptoProvider(_) => false,
     };
     let other = rustls::OtherError(Arc::new(error));

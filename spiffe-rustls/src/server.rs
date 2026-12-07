@@ -278,7 +278,8 @@ impl ServerConfigBuilder {
     /// Returns an error if:
     ///
     /// * the SPIFFE `X509Source` does not currently have an SVID,
-    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`]), or
+    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`], or
+    ///   [`crate::Error::AmbiguousCryptoProvider`] with both backend features enabled), or
     ///   rustls rejects the chosen one ([`crate::Error::CryptoProvider`]); see
     ///   [`Self::crypto_provider`],
     /// * or the material watcher cannot be initialized.
@@ -414,7 +415,8 @@ impl TlsServerConfigBuilder {
     ///
     /// Returns an error if the source or its current material cannot initialize
     /// the TLS material watcher, if no Tokio runtime is available, or if no
-    /// crypto provider is available ([`crate::Error::NoCryptoProvider`]) or rustls
+    /// crypto provider is available ([`crate::Error::NoCryptoProvider`], or
+    /// [`crate::Error::AmbiguousCryptoProvider`] with both backend features enabled) or rustls
     /// rejects the chosen one ([`crate::Error::CryptoProvider`]); see
     /// [`Self::crypto_provider`].
     ///

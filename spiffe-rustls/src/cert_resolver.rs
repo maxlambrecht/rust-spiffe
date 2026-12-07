@@ -127,7 +127,8 @@ impl ServerCertResolverBuilder {
     /// # Errors
     ///
     /// Returns an error if no crypto provider is available
-    /// ([`crate::Error::NoCryptoProvider`]), if no Tokio runtime is current, or if
+    /// ([`crate::Error::NoCryptoProvider`], or [`crate::Error::AmbiguousCryptoProvider`] with both
+    /// backend features enabled), if no Tokio runtime is current, or if
     /// the source has no usable X.509 SVID and bundles, including an SVID key the
     /// provider cannot load ([`crate::Error::CertifiedKey`]).
     ///
