@@ -133,8 +133,9 @@ pub use cert_verifier::{ClientCertVerifierBuilder, ServerCertVerifierBuilder};
 pub use client::{resolve_client::SpiffeClientCertResolver, ClientConfigBuilder};
 pub use error::{
     AuthorizationError, AuthorizerConfigError, CertParseError, CertifiedKeyError,
-    CryptoProviderError, Error, InvalidLeafError, InvalidLeafErrorKind, InvalidSpiffeIdError,
-    Result, TrustDomainEntryError, TrustDomainPolicyError, VerifierBuilderError,
+    CryptoProviderError, Error, InternalError, InvalidLeafError, InvalidLeafErrorKind,
+    InvalidSpiffeIdError, Result, TrustDomainEntryError, TrustDomainPolicyError,
+    VerifierBuilderError,
 };
 pub use policy::TrustDomainPolicy;
 pub use resolve::{TerminalSourcePolicy, TlsStatus, TlsStatusSnapshot};

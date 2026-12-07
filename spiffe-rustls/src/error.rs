@@ -113,9 +113,14 @@ pub enum Error {
     #[error("TLS material blocked: {0}")]
     MaterialUnavailable(#[source] Arc<Self>),
 
-    /// Internal error.
+    /// An internal failure of this crate, not caused by the peer or the
+    /// configuration.
+    ///
+    /// Today the only cause is a verifier cache lock poisoned by a panic in
+    /// another thread. The payload is opaque; its `Display` text is for logs and
+    /// may change.
     #[error("internal: {0}")]
-    Internal(String),
+    Internal(InternalError),
 
     /// Tokio runtime is required but not available in the current context.
     #[error("tokio runtime is required but not available in the current context")]
@@ -296,6 +301,32 @@ impl StdError for CryptoProviderError {
         Some(&self.source)
     }
 }
+
+/// An internal failure of `spiffe-rustls`.
+///
+/// Carried by [`Error::Internal`]. The `Display` text says what failed, for
+/// example which lock a panic in another thread poisoned, and may change. There
+/// is no [`source()`](StdError::source).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct InternalError {
+    lock: &'static str,
+}
+
+impl InternalError {
+    /// A lock poisoned by a panic in a thread that held it. `lock` names the lock.
+    pub(crate) const fn lock_poisoned(lock: &'static str) -> Self {
+        Self { lock }
+    }
+}
+
+impl fmt::Display for InternalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} mutex poisoned", self.lock)
+    }
+}
+
+impl StdError for InternalError {}
 
 /// Why the SPIFFE ID of a peer certificate could not be read.
 ///
@@ -582,6 +613,7 @@ mod tests {
         assert_payload::<CertifiedKeyError>();
         assert_payload::<CertParseError>();
         assert_payload::<InvalidLeafError>();
+        assert_payload::<InternalError>();
         assert_payload::<InvalidSpiffeIdError>();
         assert_payload::<TrustDomainEntryError>();
         assert_payload::<VerifierBuilderError>();
@@ -593,7 +625,22 @@ mod tests {
         assert_unwind_safe::<AuthorizationError>();
         assert_unwind_safe::<CertParseError>();
         assert_unwind_safe::<InvalidLeafError>();
+        assert_unwind_safe::<InternalError>();
         assert_unwind_safe::<InvalidSpiffeIdError>();
         assert_unwind_safe::<TrustDomainEntryError>();
+    }
+
+    #[test]
+    fn internal_error_is_opaque_and_names_the_poisoned_lock() {
+        let error = Error::Internal(InternalError::lock_poisoned("server verifier cache"));
+        assert_eq!(
+            error.to_string(),
+            "internal: server verifier cache mutex poisoned"
+        );
+        let Error::Internal(payload) = &error else {
+            panic!("expected Error::Internal, got {error:?}");
+        };
+        assert!(payload.source().is_none());
+        assert!(error.source().is_none());
     }
 }
