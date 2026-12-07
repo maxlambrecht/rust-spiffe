@@ -40,7 +40,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Choose the crypto provider. tonic-rustls enables rustls's `ring`, and a
     // workspace build can also enable `aws-lc-rs`; with both compiled in,
-    // spiffe-rustls has no single fallback and would return NoCryptoProvider.
+    // spiffe-rustls has no single fallback and would return
+    // AmbiguousCryptoProvider.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
 
     // Example 1: Authorization by exact SPIFFE IDs
