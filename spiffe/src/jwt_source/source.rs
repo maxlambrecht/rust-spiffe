@@ -168,7 +168,8 @@ impl JwtSourceUpdates {
 /// Unlike X.509 SVIDs which are streamed continuously, JWT SVIDs are fetched on-demand
 /// with specific audiences. Use [`JwtSource::fetch_jwt_svid`] to fetch JWT SVIDs as needed.
 ///
-/// Use [`JwtSource::shutdown`] or [`JwtSource::shutdown_configured`] to stop the supervisor.
+/// Use [`JwtSource::shutdown`] to stop the supervisor within the builder's
+/// shutdown deadline, or [`JwtSource::shutdown_with_timeout`] for an explicit one.
 ///
 #[derive(Clone, Debug)]
 pub struct JwtSource {
@@ -739,21 +740,51 @@ impl JwtSource {
         }
     }
 
-    /// Requests cancellation and waits for the source supervisor to terminate.
+    /// Requests cancellation and waits for the source supervisor to terminate,
+    /// using the builder's graceful deadline.
+    ///
+    /// The deadline is set by
+    /// [`JwtSourceBuilder::shutdown_timeout`](crate::JwtSourceBuilder::shutdown_timeout)
+    /// and defaults to 30 seconds. When it expires, this requests supervisor
+    /// abort and continues waiting for actual completion, with the same
+    /// guarantees as [`JwtSource::shutdown_with_timeout`]. With
+    /// `shutdown_timeout(None)`, this waits indefinitely and never aborts.
     ///
     /// The first poll closes admission and requests cancellation. Dropping this
     /// shutdown future preserves that request and the source's join ownership.
     /// Concurrent and repeated callers all observe actual supervisor completion.
     ///
-    /// This can wait indefinitely if cleanup cannot finish. For a graceful
-    /// deadline followed by abort and join, use [`JwtSource::shutdown_with_timeout`]
-    /// or [`JwtSource::shutdown_configured`].
-    ///
     /// Completion covers the source supervisor, including destruction of its
     /// directly owned futures. It does not join dependency-owned transport workers
     /// or caller-owned JWT fetches.
-    pub async fn shutdown(&self) {
-        self.join_supervisor(None).await;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JwtSourceError::ShutdownTimeout`] after joining if the configured
+    /// grace period expired. Supervisor panic counts as termination under the
+    /// existing error contract.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use spiffe::JwtSource;
+    /// use std::time::Duration;
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let source = JwtSource::builder()
+    ///     .shutdown_timeout(Some(Duration::from_secs(5)))
+    ///     .build()
+    ///     .await?;
+    /// // Graceful for up to 5 seconds, then abort and join.
+    /// source.shutdown().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn shutdown(&self) -> Result<(), JwtSourceError> {
+        if self.join_supervisor(self.inner.shutdown_timeout).await {
+            Err(JwtSourceError::ShutdownTimeout)
+        } else {
+            Ok(())
+        }
     }
 
     async fn join_supervisor(&self, timeout: Option<Duration>) -> bool {
@@ -815,21 +846,15 @@ impl JwtSource {
 
     /// Shuts down the supervisor using the builder's graceful deadline.
     ///
-    /// The default is 30 seconds. With `None`, this waits indefinitely, like
-    /// [`JwtSource::shutdown`]. With `Some`, it has the same abort-then-join and
-    /// cancellation guarantees as [`JwtSource::shutdown_with_timeout`].
+    /// Deprecated alias for [`JwtSource::shutdown`], which now honors the
+    /// configured deadline.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtSourceError::ShutdownTimeout`] after joining if this caller's
-    /// configured grace period expired.
+    /// Same as [`JwtSource::shutdown`].
+    #[deprecated(since = "0.20.0", note = "use shutdown()")]
     pub async fn shutdown_configured(&self) -> Result<(), JwtSourceError> {
-        if let Some(timeout) = self.inner.shutdown_timeout {
-            self.shutdown_with_timeout(timeout).await
-        } else {
-            self.shutdown().await;
-            Ok(())
-        }
+        self.shutdown().await
     }
 }
 
@@ -1713,7 +1738,7 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
 
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
             .await
@@ -1731,7 +1756,7 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
 
         let result = tokio::time::timeout(Duration::from_secs(1), updates.wait_for(|&seq| seq > 0))
             .await
@@ -1750,7 +1775,7 @@ mod tests {
         let mut updates = source.updated();
         let current = updates.last();
 
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
 
         let result = updates.wait_for(|seq| *seq == current).await;
         assert!(matches!(result, Err(JwtSourceError::Closed)));
@@ -1930,7 +1955,7 @@ mod tests {
         let _guard = supervisor_running_guard_for_test(&source);
 
         assert!(source.is_healthy());
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(!source.is_healthy());
     }
 
@@ -2658,7 +2683,7 @@ mod startup_tests {
                     matches!(b.calls.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
                     "a later SPIFFE_ENDPOINT_SOCKET value must not be used"
                 );
-                watchdog(source.shutdown()).await;
+                watchdog(source.shutdown()).await.unwrap();
             },
         );
     }

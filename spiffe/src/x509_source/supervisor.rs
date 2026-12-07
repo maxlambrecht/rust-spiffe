@@ -878,7 +878,7 @@ mod tests {
             assert!(Arc::ptr_eq(&state.context().unwrap(), &initial_ctx));
             assert!(Arc::ptr_eq(&state.svid().unwrap(), &initial_svid));
         }
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -985,7 +985,7 @@ mod tests {
         let authorities: Vec<&[u8]> = bundle.authorities().iter().map(AsRef::as_ref).collect();
         assert_eq!(authorities, [authority.as_slice()]);
         assert!(source.is_healthy());
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -1051,7 +1051,7 @@ mod tests {
             source.is_healthy(),
             "the selected SVID's trust domain is intact"
         );
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
     }
 
     /// The client's error for an `X509SVID` with an empty `bundle`. It names no trust domain,

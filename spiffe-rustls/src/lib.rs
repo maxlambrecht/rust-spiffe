@@ -218,14 +218,14 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 ///
 /// // ... use `client_config` ...
 ///
-/// source.shutdown_configured().await?;
+/// source.shutdown().await?;
 /// # Ok(())
 /// # }
 /// ```
 ///
 /// The builder takes ownership of an [`spiffe::X509Source`] handle. Clones share one
 /// supervisor, so a retained clone is the handle for stopping background updates with
-/// [`spiffe::X509Source::shutdown_configured`]. Established TLS sessions are not
+/// [`spiffe::X509Source::shutdown`]. Established TLS sessions are not
 /// affected. New handshakes then fail under the default
 /// [`TerminalSourcePolicy::FailClosed`]; configure
 /// [`TerminalSourcePolicy::RetainFinal`] to keep using the final material.
@@ -270,14 +270,14 @@ pub fn mtls_client<A: Authorizer>(
 ///
 /// // ... serve with `server_config` ...
 ///
-/// source.shutdown_configured().await?;
+/// source.shutdown().await?;
 /// # Ok(())
 /// # }
 /// ```
 ///
 /// The builder takes ownership of an [`spiffe::X509Source`] handle. Clones share one
 /// supervisor, so a retained clone is the handle for stopping background updates with
-/// [`spiffe::X509Source::shutdown_configured`]. Established TLS sessions are not
+/// [`spiffe::X509Source::shutdown`]. Established TLS sessions are not
 /// affected. New handshakes then fail under the default
 /// [`TerminalSourcePolicy::FailClosed`]; configure
 /// [`TerminalSourcePolicy::RetainFinal`] to keep using the final material.

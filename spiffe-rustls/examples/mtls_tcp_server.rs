@@ -94,6 +94,9 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    source.shutdown().await;
+    // Bounded by the builder's shutdown_timeout (30 s by default).
+    if let Err(e) = source.shutdown().await {
+        eprintln!("X.509 source shutdown: {e}");
+    }
     Ok(())
 }

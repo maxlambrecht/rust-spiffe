@@ -218,7 +218,7 @@ fn env_endpoint_valid_but_absent_socket_retries_until_timeout_or_available() {
                 let _server = support::serve_unix(&socket);
                 let source = watchdog(build).await.unwrap();
                 source.bundle_set().unwrap();
-                watchdog(source.shutdown()).await;
+                watchdog(source.shutdown()).await.unwrap();
             });
         },
     );
@@ -252,7 +252,7 @@ fn env_endpoint_unset_is_not_read_when_endpoint_or_factory_is_configured() {
                     };
                     let source = watchdog(builder.build()).await.unwrap();
                     source.bundle_set().unwrap();
-                    watchdog(source.shutdown()).await;
+                    watchdog(source.shutdown()).await.unwrap();
                 });
             },
         );
@@ -363,7 +363,7 @@ fn env_endpoint_is_resolved_once_for_the_source_lifetime() {
                 "a later SPIFFE_ENDPOINT_SOCKET value must not be used"
             );
             source.bundle_set().unwrap();
-            watchdog(source.shutdown()).await;
+            watchdog(source.shutdown()).await.unwrap();
         },
     );
 }

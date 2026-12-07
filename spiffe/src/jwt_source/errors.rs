@@ -98,8 +98,9 @@ pub enum JwtSourceError {
 
     /// Shutdown timeout exceeded.
     ///
-    /// This error occurs when `shutdown_with_timeout()` is called and the background
-    /// tasks do not complete within the specified timeout.
+    /// Returned by `shutdown()` and `shutdown_with_timeout()` when the background
+    /// task does not complete within the grace period. The task has been aborted
+    /// and joined by the time this is returned.
     #[error("shutdown timeout exceeded")]
     ShutdownTimeout,
 }

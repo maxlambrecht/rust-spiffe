@@ -764,7 +764,7 @@ mod tests {
         assert_eq!(state.revision(), 2);
         assert_eq!(source.bundle_for_trust_domain(&trust_domain).unwrap(), held);
         assert!(source.is_healthy());
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -798,6 +798,6 @@ mod tests {
             source.is_healthy(),
             "a rejection alone does not affect health"
         );
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
     }
 }

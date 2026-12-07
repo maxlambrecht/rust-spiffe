@@ -72,7 +72,7 @@ async fn source(credential: &Credential, id: &str) -> (X509Source, JoinHandle<()
 }
 
 async fn shutdown(source: X509Source, server: JoinHandle<()>) {
-    within("shutdown X.509 source", source.shutdown_configured())
+    within("shutdown X.509 source", source.shutdown())
         .await
         .unwrap();
     server.abort();

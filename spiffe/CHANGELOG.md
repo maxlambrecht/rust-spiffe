@@ -20,11 +20,14 @@
 - Removed `WorkloadApiClient::fetch_jwt_token`. It returned the bearer token as a plain `String`, which is not zeroized and which `Debug` prints, without parsing it or checking its audience and subject, next to `JwtSvid::token()`, which does all that. Migration: replace `client.fetch_jwt_token(audience, None).await?` with `client.fetch_jwt_svid(audience).await?.token()`, and `client.fetch_jwt_token(audience, Some(&id)).await?` with `client.fetch_jwt_svid_for(audience, &id).await?.token()`; keep the `JwtSvid` while you use the token. A response that `fetch_jwt_token` returned and the typed fetch rejects (a token the parser rejects, an unrequested `aud` value, or a different subject) now fails.
 - JWT-SVID fetches (`WorkloadApiClient` and `JwtSource`) return `WorkloadApiError::EmptyAudience` for an audience list with an empty value, such as `["receiver", ""]`, and `WorkloadApiError::TooManyAudiences` for more than 32 values, without sending the request. Before, the first was sent and SPIRE dropped the empty value; the second always failed after the request. Migration: filter out empty values before the call, and request at most `svid::jwt::MAX_JWT_AUDIENCE_COUNT` audiences.
 
+- `X509Source::shutdown()` and `JwtSource::shutdown()` honor the builder's `shutdown_timeout` (30 seconds by default) and return `Result<(), X509SourceError>` and `Result<(), JwtSourceError>`, as `shutdown_configured()` did. Before, `shutdown()` returned `()`, ignored the configured deadline and could wait indefinitely, so a service that set a short `shutdown_timeout` and called `shutdown()` on SIGTERM could overrun its grace period. When the deadline expires, the supervisor is aborted and joined, and `shutdown()` returns `ShutdownTimeout`. Migration: handle the `Result`, for example with `?` or by logging the error; `let () = source.shutdown().await;` no longer compiles, and a bare `source.shutdown().await;` warns about an unused `Result`. To keep the old unbounded wait, build the source with `.shutdown_timeout(None)`; `shutdown()` then never aborts and always returns `Ok(())`. `shutdown_with_timeout(duration)` is unchanged.
+
 ### Deprecated
 
 Deprecated items still work and are removed at the earliest in the next scheduled breaking release, at least six months from now.
 
 - `JwtSource::fetch_jwt_svid_with_id(audience, Option<&SpiffeId>)`. Migration: replace `fetch_jwt_svid_with_id(audience, None)` with `fetch_jwt_svid(audience)`, and `fetch_jwt_svid_with_id(audience, Some(&id))` with `fetch_jwt_svid_for(audience, &id)`.
+- `X509Source::shutdown_configured()` and `JwtSource::shutdown_configured()`. They forward to `shutdown()`, which now does the same. Migration: call `shutdown()`.
 
 ### Changed
 

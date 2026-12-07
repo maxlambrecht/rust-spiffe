@@ -500,7 +500,7 @@ mod probes {
             rustls::Error::NoCertificatesPresented
         );
 
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(!status.current().is_available());
         handshake(client, server).expect_err("closed source must stop serving its SVID");
         server_task.abort();
@@ -537,7 +537,7 @@ mod probes {
         handshake(Arc::clone(&one_way), one_way_peer_server()).unwrap();
 
         // shutdown() marks the source closed before it returns.
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         for status in [&client_status, &server_status, &one_way_status] {
             let current = status.current();
             assert!(!current.is_refreshing());
@@ -569,7 +569,7 @@ mod probes {
         both_accept(&client, &server, A, KA);
 
         // shutdown() marks the source closed before it returns.
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         for status in [&client_status, &server_status] {
             let current = status.current();
             assert!(!current.is_refreshing());
@@ -647,7 +647,7 @@ mod probes {
         handshake(Arc::clone(&client), Arc::clone(&server)).unwrap();
 
         // With no usable SVID there is no material, so the policy fails closed.
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         handshake(client, server).expect_err("closed source must fail closed");
         server_task.abort();
     }
@@ -748,7 +748,7 @@ mod probes {
                 spiffe_rustls::PeerRole::Server,
             );
         }
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server_task.abort();
     }
 
@@ -776,7 +776,7 @@ mod probes {
                 spiffe_rustls::PeerRole::Client,
             );
         }
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server_task.abort();
     }
 
@@ -827,7 +827,7 @@ mod probes {
             one_way,
             handshake(Arc::new(mutual_denied_by_domain), server).unwrap_err()
         );
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server_task.abort();
     }
 
@@ -866,7 +866,7 @@ mod probes {
                 assert_eq!(updates.changed().await.unwrap(), 2);
                 configs.applied(2).await;
                 configs.accept(A, KA);
-                source.shutdown().await;
+                source.shutdown().await.unwrap();
                 server.abort();
             }
         }
@@ -910,7 +910,7 @@ mod probes {
                 "denial must publish even if diagnostic callbacks panic"
             );
             configs.reject(A, KA);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }
@@ -957,7 +957,7 @@ mod probes {
             assert_eq!(updates.changed().await.unwrap(), 2);
             configs.applied(2).await;
             configs.accept(A, KA);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }
@@ -1003,7 +1003,7 @@ mod probes {
             assert_eq!(updates.changed().await.unwrap(), 2);
             configs.applied(2).await;
             configs.accept(A, KA);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }
@@ -1031,7 +1031,7 @@ mod probes {
         configs.applied(1).await;
         configs.reject(A, KA);
         configs.accept(B, KB);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1052,7 +1052,7 @@ mod probes {
             metric(&mut metrics, "error").await;
             assert_eq!(source.state().revision(), 0);
             configs.accept(A, KA);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
         let (source, tx, _metrics, server) = source(response(A, KA, CA, "", false), false).await;
@@ -1063,7 +1063,7 @@ mod probes {
         configs.applied(1).await;
         configs.reject(A, KA);
         configs.accept(B, KB);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1133,7 +1133,7 @@ mod probes {
             assert!(current.is_available());
         }
         configs.accept(B, KB);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1165,7 +1165,7 @@ mod probes {
         configs.reject(A, KA);
         configs.accept(B, KB);
         assert_eq!(source.bundle_set().unwrap().len(), 1);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1211,7 +1211,7 @@ mod probes {
         configs.applied(2).await;
         configs.accept(A, KA);
         assert!(source.is_healthy());
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1303,7 +1303,7 @@ mod probes {
         assert_eq!(updates.changed().await.unwrap(), 2);
         configs.applied(2).await;
         configs.accept(A, KA);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1344,7 +1344,7 @@ mod probes {
                 configs.reject(A, KA);
             }
             assert_eq!(source.is_healthy(), local_accepted);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }
@@ -1360,7 +1360,7 @@ mod probes {
         assert_eq!(source.state().revision(), 0);
         assert!(!source.state().is_closed());
         configs.accept(A, KA);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1399,7 +1399,7 @@ mod probes {
             configs.applied(2).await;
             configs.reject(FOREIGN, KB);
             configs.accept(B, KB);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }
@@ -1428,7 +1428,7 @@ mod probes {
         );
         configs.applied(1).await;
         configs.reject(A, KA);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1475,7 +1475,7 @@ mod probes {
             configs.applied(2).await;
             configs.reject(A, KA);
             configs.accept(B, KB);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }
@@ -1506,7 +1506,7 @@ mod probes {
                 handshake(Arc::clone(&configs.client), peer_server(A, KA)).unwrap();
             let (mut peer_client, mut inbound) =
                 handshake(peer_client(A, KA), Arc::clone(&configs.server)).unwrap();
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             configs.terminated().await;
             assert!(source.state().is_closed());
             if policy == spiffe_rustls::TerminalSourcePolicy::RetainFinal {
@@ -1572,7 +1572,7 @@ mod probes {
                 Ok(response(A, KB, CB, "", false))
             });
             updates.changed().await.unwrap();
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             configs.terminated().await;
             configs.reject(A, KA);
             server.abort();
@@ -1669,7 +1669,7 @@ mod probes {
                 } else {
                     configs.accept(A, KA);
                 }
-                source.shutdown_configured().await.unwrap();
+                source.shutdown().await.unwrap();
                 server.abort();
             }
         }
@@ -1704,7 +1704,7 @@ mod probes {
                 .is_pending()
         );
         drop(first);
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         let final_state = source.state();
         assert!(final_state.is_closed());
         assert_eq!(final_state.revision(), 1);
@@ -1712,7 +1712,7 @@ mod probes {
             final_state.bundle_set(),
             Err(spiffe::jwt_source::JwtSourceError::Withdrawn(_))
         ));
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1799,7 +1799,7 @@ mod probes {
         assert_eq!(source.bundle_set().unwrap().len(), 1);
         assert!(!source.is_healthy());
         assert!(source.state().withdrawal().is_none());
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -1834,7 +1834,7 @@ mod probes {
                 let _previous = tx.send_replace(Ok(initial));
                 assert_eq!(updates.changed().await.unwrap(), 2);
                 assert_eq!(source.bundle_set().unwrap().len(), 1);
-                source.shutdown().await;
+                source.shutdown().await.unwrap();
                 server.abort();
             }
         }
@@ -1862,7 +1862,7 @@ mod probes {
             assert!(configs.client_status.current().is_available());
             configs.reject(FOREIGN, KB);
             configs.accept(A, KA);
-            source.shutdown().await;
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }

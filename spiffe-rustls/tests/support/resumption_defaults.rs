@@ -86,7 +86,7 @@ async fn check_client(version: &'static SupportedProtocolVersion) {
     // The rustls peer retains TLS 1.2 sessions and issues TLS 1.3 tickets backed by its cache.
     let server = peer_server_version(FOREIGN, KB, version);
     assert_reauthorization(Arc::new(client), server, version, &policy);
-    source.shutdown().await;
+    source.shutdown().await.unwrap();
     workload_api.abort();
 }
 
@@ -100,7 +100,7 @@ async fn check_server(version: &'static SupportedProtocolVersion) {
     // The rustls peer caches TLS 1.2 sessions and TLS 1.3 tickets across connections.
     let client = peer_client_version(FOREIGN, KB, version);
     assert_reauthorization(client, Arc::new(server), version, &policy);
-    source.shutdown().await;
+    source.shutdown().await.unwrap();
     workload_api.abort();
 }
 

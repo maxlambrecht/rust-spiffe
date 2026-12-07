@@ -45,7 +45,7 @@ let client_cfg = mtls_client(
 
 // ... use `client_cfg` ...
 
-source.shutdown_configured().await?;
+source.shutdown().await?;
 ```
 
 Source clones share one supervisor, so the retained clone is the shutdown handle.
