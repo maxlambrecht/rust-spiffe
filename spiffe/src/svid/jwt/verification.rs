@@ -23,7 +23,7 @@ fn present_string<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D:
 }
 
 pub(super) fn parse_header(json: &[u8]) -> Result<Header, JwtSvidError> {
-    let header: VerificationHeader = serde_json::from_slice(json)
+    let header: VerificationHeader = super::from_json_object(json)
         .map_err(|source| JwtSvidError::InvalidJoseHeader(JwtSvidJsonError::new(&source)))?;
     Ok(Header {
         alg: header.alg,

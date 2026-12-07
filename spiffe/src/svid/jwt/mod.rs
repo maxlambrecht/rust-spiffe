@@ -580,6 +580,39 @@ pub struct Claims {
     set: ClaimSet,
 }
 
+/// Decodes `json` as `T`, accepting only a JSON object.
+///
+/// RFC 7519 §7.2 requires the JOSE header and the claim set to be objects. A
+/// derived struct would otherwise also accept an array and fill its fields by
+/// position.
+fn from_json_object<'de, T: Deserialize<'de>>(json: &'de [u8]) -> serde_json::Result<T> {
+    struct ObjectOnly<T>(T);
+
+    struct ObjectVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for ObjectVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer
+                .deserialize_map(ObjectVisitor(PhantomData))
+                .map(ObjectOnly)
+        }
+    }
+
+    serde_json::from_slice::<ObjectOnly<T>>(json).map(|ObjectOnly(value)| value)
+}
+
 // Required JWT-SVID claims. These decide whether a token is accepted, for both
 // parse-only and offline verification. The serde name keeps error messages unchanged.
 #[derive(Deserialize)]
@@ -962,7 +995,7 @@ impl FromStr for JwtSvid {
     /// Creates a new [`JwtSvid`] from `token` without signature verification.
     fn from_str(token: &str) -> Result<Self, Self::Err> {
         Self::parse_with_header(token, |json| {
-            serde_json::from_slice(json)
+            from_json_object(json)
                 .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))
         })
         .map(|(svid, _)| svid)
@@ -991,7 +1024,7 @@ impl JwtSvid {
         let claims_json = decode_b64url_to_vec(claims_b64)?;
 
         let header = parse_header(&header_json)?;
-        let required: RequiredClaims = serde_json::from_slice(&claims_json)
+        let required: RequiredClaims = from_json_object(&claims_json)
             .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))?;
 
         // Validate typ if present.
@@ -1567,8 +1600,14 @@ mod tests {
             )
         };
 
-        for token in [array, invalid_utf8] {
-            let svid = JwtSvid::parse_insecure(&token).unwrap();
+        // An array claim set is rejected (RFC 7519 §7.2).
+        assert!(matches!(
+            JwtSvid::parse_insecure(&array),
+            Err(JwtSvidError::InvalidJson(_))
+        ));
+
+        {
+            let svid = JwtSvid::parse_insecure(&invalid_utf8).unwrap();
             let claims = svid.claims();
             assert_eq!(claims.sub(), "spiffe://example.org/service");
             assert_eq!(claims.aud(), &["aud1".to_owned()]);
@@ -1683,6 +1722,26 @@ mod tests {
         assert_eq!((error.line(), error.column()), (1, 8));
         assert_eq!(error.to_string(), "invalid JSON syntax at line 1 column 8");
         assert!(std::error::Error::source(&error).is_none());
+    }
+
+    // RFC 7519 §7.2: the header and the claim set must be JSON objects. A derived
+    // struct would otherwise be filled from an array by position.
+    #[test]
+    fn parse_insecure_rejects_json_arrays() {
+        let header = r#"{"alg":"ES256","kid":"k1"}"#;
+        let claims = r#"{"sub":"spiffe://example.org/w","aud":"a","exp":4102444800}"#;
+        for token in [
+            mk_token(r#"["k1","JWT","ES256"]"#, claims),
+            mk_token(header, r#"["spiffe://example.org/w","a",4102444800]"#),
+        ] {
+            for result in [JwtSvid::parse_insecure(&token), JwtSvid::from_str(&token)] {
+                let err = result.unwrap_err();
+                let JwtSvidError::InvalidJson(error) = err else {
+                    panic!("expected a JSON error, got {err:?}");
+                };
+                assert_eq!(error.kind(), JwtSvidJsonErrorKind::Data);
+            }
+        }
     }
 
     #[test]

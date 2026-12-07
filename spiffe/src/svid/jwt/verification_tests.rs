@@ -710,17 +710,19 @@ fn jwt_claim_retention_preserves_acceptance() {
         assert_eq!(fixture.validate(&token, 0).is_ok(), *verifies, "{extra}");
     }
 
-    // A claims array is not a JWT claim set, but the required-claims parser
-    // accepts the sequence form. Parse-only accepts it and verification rejects it.
+    // A claims array is not a JWT claim set (RFC 7519 §7.2). Both paths reject it.
     let token = fixture.sign(
         JwtAlg::ES256,
         HEADER,
         r#"["spiffe://example.org/service","audience",2000000600]"#,
     );
-    JwtSvid::parse_insecure(&token).unwrap();
+    assert!(matches!(
+        JwtSvid::parse_insecure(&token),
+        Err(JwtSvidError::InvalidJson(_))
+    ));
     assert!(matches!(
         fixture.validate(&token, 0),
-        Err(JwtSvidError::InvalidNotBefore)
+        Err(JwtSvidError::InvalidJson(_))
     ));
 
     // Invalid UTF-8 inside a claim other than `sub`, `aud` and `exp`.
@@ -851,4 +853,21 @@ fn jwt_json_errors_omit_token_text() {
             assert_redacted(&error, "claim-value-canary");
         }
     }
+}
+
+// RFC 7519 §7.2: the JOSE header and the claim set must be JSON objects.
+#[test]
+fn jwt_offline_verification_rejects_json_arrays() {
+    let fixture = Fixture::es256();
+    let token = fixture.sign(JwtAlg::ES256, r#"["ES256","k1"]"#, &payload(N + 600, None));
+    let error = fixture.validate(&token, 0).unwrap_err();
+    assert!(
+        matches!(error, JwtSvidError::InvalidJoseHeader(_)),
+        "{error:?}"
+    );
+
+    let claims = format!(r#"["spiffe://example.org/service","audience",{}]"#, N + 600);
+    let token = fixture.sign(JwtAlg::ES256, HEADER, &claims);
+    let error = fixture.validate(&token, 0).unwrap_err();
+    assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
 }
