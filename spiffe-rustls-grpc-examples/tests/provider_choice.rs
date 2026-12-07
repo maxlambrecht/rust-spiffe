@@ -4,7 +4,7 @@
 //! The dev-dependency on `spiffe-rustls` enables `aws-lc-rs` next to the `ring`
 //! feature of the normal dependency, as a repository-root `cargo build` does
 //! through feature unification. With both backends compiled in, a builder with
-//! no chosen provider returns `Error::NoCryptoProvider`.
+//! no chosen provider returns `Error::AmbiguousCryptoProvider`.
 #![allow(unused_crate_dependencies, reason = "shared with the example binaries")]
 
 #[cfg(test)]
