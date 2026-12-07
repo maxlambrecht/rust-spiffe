@@ -13,13 +13,12 @@ use crate::pb::spire::api::agent::delegatedidentity::v1::delegated_identity_clie
 use crate::pb::spire::api::agent::delegatedidentity::v1::{
     FetchJwtsviDsRequest, SubscribeToJwtBundlesRequest, SubscribeToJwtBundlesResponse,
     SubscribeToX509BundlesRequest, SubscribeToX509BundlesResponse, SubscribeToX509sviDsRequest,
-    SubscribeToX509sviDsResponse,
+    SubscribeToX509sviDsResponse, X509svidWithKey,
 };
 use crate::pb::spire::api::types::Jwtsvid as ProtoJwtSvid;
 
 use crate::selectors::Selector;
 
-use spiffe::constants::DEFAULT_SVID;
 use spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT;
 use spiffe::transport::{Endpoint, TransportError};
 use spiffe::{
@@ -54,11 +53,27 @@ pub enum DelegatedIdentityError {
     #[error("invalid endpoint: {0}")]
     Endpoint(#[from] spiffe::transport::EndpointError),
 
+    /// The admin endpoint is not a `unix:` socket, for example a `tcp:` endpoint.
+    ///
+    /// SPIRE serves the Agent Admin API only on a Unix domain socket, and the
+    /// Delegated Identity API returns other workloads' private keys. The endpoint
+    /// constructors and [`admin_endpoint_from_env`] reject a `tcp:` endpoint before
+    /// any connection attempt, so those keys are never requested in cleartext. To
+    /// use another transport deliberately, build the channel yourself and pass it
+    /// to [`DelegatedIdentityClient::new`].
+    #[error("SPIRE admin endpoint must be a unix: socket")]
+    NonUnixEndpoint,
+
     /// Transport error while connecting to the API.
     #[error(transparent)]
     Transport(#[from] TransportError),
 
     /// The API returned an empty response.
+    ///
+    /// A fetch reports this when the response stream ends before its first message.
+    /// The deprecated `fetch_x509_svid` also reports it for a response with no
+    /// X.509-SVID. An X.509-SVID response with no SVID is otherwise not an error:
+    /// see [`DelegatedX509Svids::is_empty`].
     #[error("empty response")]
     EmptyResponse,
 
@@ -94,6 +109,9 @@ pub enum DelegatedIdentityError {
 
     /// The response omitted a required field, or it is empty.
     ///
+    /// An `X509SVIDWithKey` entry with no `x509_svid` message is reported with the
+    /// field `X509SVIDWithKey.x509_svid`.
+    ///
     /// A `FetchJWTSVIDs` response with no JWT-SVID is reported with the field
     /// `FetchJWTSVIDsResponse.svids`, as `spiffe` reports an empty Workload API
     /// JWT-SVID response.
@@ -107,7 +125,9 @@ pub enum DelegatedIdentityError {
     ///
     /// Only the field path is reported; response values may contain credentials.
     /// A JWT-SVID whose `aud` holds a value the caller did not request is reported
-    /// with the field `JWTSVID.token.aud`.
+    /// with the field `JWTSVID.token.aud`. A `federates_with` value that is not a
+    /// trust domain, or that names a trust domain already listed, is reported with
+    /// the field `SubscribeToX509SVIDsResponse.federates_with`.
     #[error("Delegated Identity API response has invalid field: {field}")]
     InvalidResponseField {
         /// The malformed protocol field.
@@ -135,6 +155,7 @@ impl fmt::Debug for DelegatedIdentityError {
                 .field(&format_args!("<redacted>"))
                 .finish(),
             Self::Endpoint(inner) => f.debug_tuple("Endpoint").field(inner).finish(),
+            Self::NonUnixEndpoint => f.write_str("NonUnixEndpoint"),
             Self::Transport(inner) => f.debug_tuple("Transport").field(inner).finish(),
             Self::EmptyResponse => f.write_str("EmptyResponse"),
             Self::JwtSvid(inner) => f.debug_tuple("JwtSvid").field(inner).finish(),
@@ -165,16 +186,30 @@ impl fmt::Debug for DelegatedIdentityError {
 
 /// Load the admin endpoint socket URI from the environment.
 ///
+/// The value must be a `unix:` endpoint: SPIRE serves the Agent Admin API only on
+/// a Unix domain socket.
+///
 /// ## Errors
 ///
-/// Returns [`DelegatedIdentityError`] if the environment variable is not set or the value is invalid.
+/// Returns [`DelegatedIdentityError`] if the environment variable is not set or the value is invalid,
+/// and [`DelegatedIdentityError::NonUnixEndpoint`] if it is a `tcp:` endpoint.
 pub fn admin_endpoint_from_env() -> Result<Endpoint, DelegatedIdentityError> {
     let raw =
         std::env::var_os(ADMIN_SOCKET_ENV).ok_or(DelegatedIdentityError::MissingEndpointSocket)?;
     if let Some(raw) = raw.to_str() {
-        Ok(Endpoint::parse(raw)?)
+        require_unix(Endpoint::parse(raw)?)
     } else {
         Err(DelegatedIdentityError::NotUnicodeEndpointSocket(raw))
+    }
+}
+
+/// Returns `endpoint` if it is a Unix domain socket.
+fn require_unix(endpoint: Endpoint) -> Result<Endpoint, DelegatedIdentityError> {
+    // `Endpoint` is non-exhaustive: any transport added later is rejected too.
+    if matches!(endpoint, Endpoint::Unix(_)) {
+        Ok(endpoint)
+    } else {
+        Err(DelegatedIdentityError::NonUnixEndpoint)
     }
 }
 
@@ -315,7 +350,7 @@ impl DelegatedIdentityClient {
     ///
     /// # Arguments
     ///
-    /// * `endpoint` - The path to the UNIX domain socket, which can optionally start with "unix:".
+    /// * `endpoint` - A `unix:` URI naming the SPIRE Agent admin socket.
     ///
     /// # Returns
     ///
@@ -323,7 +358,9 @@ impl DelegatedIdentityClient {
     ///
     /// # Errors
     ///
-    /// This function will return an error if the provided socket path is invalid or if there are issues connecting.
+    /// Returns [`DelegatedIdentityError::NonUnixEndpoint`] for a `tcp:` URI, before
+    /// any connection attempt. Returns another [`DelegatedIdentityError`] if the URI
+    /// is invalid or the connection fails.
     pub async fn connect_to(endpoint: impl AsRef<str>) -> Result<Self, DelegatedIdentityError> {
         let endpoint = Endpoint::parse(endpoint.as_ref())?;
         Self::connect(endpoint).await
@@ -332,12 +369,14 @@ impl DelegatedIdentityClient {
     /// Creates a new `DelegatedIdentityClient` using the default socket endpoint address.
     ///
     /// Requires that [`ADMIN_SOCKET_ENV`] (`SPIRE_ADMIN_ENDPOINT_SOCKET`) be set
-    /// to the SPIRE Agent Admin API endpoint socket.
+    /// to the SPIRE Agent Admin API endpoint socket, as a `unix:` URI.
     ///
     /// # Errors
     ///
-    /// The function returns a variant of [`DelegatedIdentityError`] if environment variable is not set or if
-    /// the provided socket path is not valid.
+    /// Returns [`DelegatedIdentityError::NonUnixEndpoint`] if the variable holds a
+    /// `tcp:` URI, before any connection attempt. Returns another variant of
+    /// [`DelegatedIdentityError`] if the variable is not set, the URI is not valid,
+    /// or the connection fails.
     pub async fn connect_env() -> Result<Self, DelegatedIdentityError> {
         let endpoint = admin_endpoint_from_env()?;
         Self::connect(endpoint).await
@@ -345,10 +384,16 @@ impl DelegatedIdentityClient {
 
     /// Create a client by connecting to a parsed SPIFFE [`Endpoint`].
     ///
+    /// Only [`Endpoint::Unix`] is accepted: SPIRE serves the Agent Admin API only on
+    /// a Unix domain socket, and this API returns other workloads' private keys.
+    ///
     /// ## Errors
     ///
-    /// Returns [`DelegatedIdentityError`] if the connection fails or the endpoint is unsupported.
+    /// Returns [`DelegatedIdentityError::NonUnixEndpoint`] for [`Endpoint::Tcp`] or
+    /// any other non-Unix endpoint, before any connection attempt, and
+    /// [`DelegatedIdentityError::Transport`] if the connection fails.
     pub async fn connect(endpoint: Endpoint) -> Result<Self, DelegatedIdentityError> {
+        let endpoint = require_unix(endpoint)?;
         let channel = spiffe::transport::connector::connect(&endpoint).await?;
         Ok(Self {
             client: DelegatedIdentityApiClient::new(channel),
@@ -360,6 +405,9 @@ impl DelegatedIdentityClient {
     /// This constructor does not perform any network I/O. It only wraps the
     /// provided [`tonic::transport::Channel`] and prepares the client for use.
     ///
+    /// It does not check the transport. The other constructors accept only a Unix
+    /// domain socket; a channel passed here may use any transport, and the caller
+    /// is responsible for not sending private keys over an unprotected network.
     pub fn new(conn: tonic::transport::Channel) -> Self {
         Self {
             client: DelegatedIdentityApiClient::new(conn),
@@ -367,38 +415,103 @@ impl DelegatedIdentityClient {
     }
 }
 
-impl DelegatedIdentityClient {
-    /// Fetches a single X509 SPIFFE Verifiable Identity Document (SVID).
+/// The X.509-SVIDs the SPIRE agent issued to a delegated workload, from one
+/// `SubscribeToX509SVIDs` response.
+///
+/// Each value is a complete snapshot. On a stream, it replaces the previous one:
+/// an SVID absent from the latest snapshot must no longer be served.
+///
+/// SPIRE sends one SVID per registration entry matching the workload, in
+/// ascending registration-entry-ID order. [`Self::svids`] keeps the order the
+/// agent sent. It is not a preference: the first SVID can change when entries are
+/// added or removed. `svids().first()` is what the deprecated single-SVID fetch
+/// returned.
+///
+/// Neither the SPIFFE ID nor the [hint](X509Svid::hint) is unique: SPIRE allows
+/// two entries with the same SPIFFE ID and different parents or selectors, and
+/// hints are often empty. Choose an SVID by the SPIFFE ID or hint you expect and
+/// decide how to handle several matches, rather than relying on position.
+///
+/// An empty snapshot ([`Self::is_empty`]) means the workload has no identity: none
+/// of its entries match, or SPIRE withdrew them. SPIRE sends it on an open stream
+/// when the workload's last entry is deleted, and as the first response when no
+/// entry matches. It is not an error, so a consumer that replaces its state with
+/// each stream item stops serving the withdrawn SVIDs.
+///
+/// `Debug` prints certificates but not private keys: an [`X509Svid`]'s private
+/// key prints only its length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DelegatedX509Svids {
+    svids: Vec<X509Svid>,
+    federates_with: Vec<TrustDomain>,
+}
+
+impl DelegatedX509Svids {
+    /// Returns the X.509-SVIDs, in the order the agent sent them.
+    pub fn svids(&self) -> &[X509Svid] {
+        &self.svids
+    }
+
+    /// Returns the X.509-SVIDs, in the order the agent sent them, without cloning
+    /// their private keys.
+    pub fn into_svids(self) -> Vec<X509Svid> {
+        self.svids
+    }
+
+    /// Returns the trust domains the workload federates with, in agent order.
     ///
-    /// This method calls the SPIRE Agent Admin API and returns the first X509 SVID in the response.
+    /// The bundle calls ([`DelegatedIdentityClient::fetch_x509_bundles`] and
+    /// [`DelegatedIdentityClient::stream_x509_bundles`]) return every bundle the
+    /// agent tracks. To build this workload's trust store, use only the bundles of
+    /// its own trust domain and of these trust domains.
+    pub fn federates_with(&self) -> &[TrustDomain] {
+        &self.federates_with
+    }
+
+    /// Returns `true` if the workload has no X.509-SVID.
+    ///
+    /// On a stream, this means the workload's identities were withdrawn: stop
+    /// serving any X.509-SVID from an earlier snapshot.
+    pub const fn is_empty(&self) -> bool {
+        self.svids.is_empty()
+    }
+}
+
+impl DelegatedIdentityClient {
+    /// Fetches the X.509-SVIDs SPIRE issues to the workload.
+    ///
+    /// This method calls the SPIRE Agent Admin API and returns its first response.
+    /// It holds every X.509-SVID in the response, in agent order, and the trust
+    /// domains the workload federates with. See [`DelegatedX509Svids`]. A non-empty
+    /// usage hint from the API is kept on each SVID ([`X509Svid::hint`]); an empty
+    /// hint is mapped to [`None`].
+    ///
+    /// A workload with no identity is not an error: the result is empty
+    /// ([`DelegatedX509Svids::is_empty`]). SPIRE answers with an empty response,
+    /// not `PermissionDenied`, when no registration entry matches.
     ///
     /// For a PID request, track the target process until the first response
     /// arrives. If it exits or its PID is reused, cancel the pending fetch and
     /// discard any response that arrives in flight.
     ///
-    /// This client does not expose the agent response's `federates_with` field, the
-    /// trust domains SPIRE reports the attested workload as federating with. Use
-    /// [`Self::fetch_x509_bundles`] or [`Self::stream_x509_bundles`] only with that gap
-    /// in mind: neither is scoped to this workload's federation set (see their docs).
-    ///
     /// # Arguments
     ///
     /// * `attest_type` - A validated PID or selector request identifying the workload to attest.
     ///
-    /// # Returns
-    ///
-    /// On success, it returns a valid [`X509Svid`] which represents the parsed SVID.
-    /// A non-empty usage hint from the API is preserved on the returned SVID
-    /// (via [`X509Svid::hint`]); an empty hint is mapped to [`None`].
-    /// If the fetch operation or the parsing fails, it returns a [`DelegatedIdentityError`].
-    ///
     /// # Errors
     ///
-    /// Returns [`DelegatedIdentityError`] if the gRPC call fails or if the SVID could not be parsed from the gRPC response.
-    pub async fn fetch_x509_svid(
+    /// Returns [`DelegatedIdentityError::EmptyResponse`] if the stream ends before
+    /// its first response. The whole response is rejected if any X.509-SVID cannot
+    /// be parsed ([`DelegatedIdentityError::X509Svid`], or
+    /// [`DelegatedIdentityError::MissingRequiredField`] for a missing
+    /// `X509SVIDWithKey.x509_svid`), or if a `federates_with` value is not a trust
+    /// domain or repeats one ([`DelegatedIdentityError::InvalidResponseField`]).
+    /// Errors also occur if the gRPC call fails.
+    pub async fn fetch_x509_svids(
         &self,
         attest_type: DelegateAttestationRequest,
-    ) -> Result<X509Svid, DelegatedIdentityError> {
+    ) -> Result<DelegatedX509Svids, DelegatedIdentityError> {
         let request = make_x509svid_request(attest_type);
 
         self.client
@@ -411,22 +524,50 @@ impl DelegatedIdentityClient {
             .await
             .map_err(status_error)?
             .ok_or(DelegatedIdentityError::EmptyResponse)
-            .and_then(|resp| Self::parse_x509_svid_from_grpc_response(&resp))
+            .and_then(|resp| Self::parse_x509_svids_from_grpc_response(&resp))
     }
 
-    /// Watches the stream of [`X509Svid`] updates.
+    /// Fetches the first X.509-SVID SPIRE issues to the workload.
     ///
-    /// This function establishes a stream with the Agent Admin API to continuously receive updates for the [`X509Svid`].
-    /// The returned stream can be used to asynchronously yield new `X509Svid` updates as they become available.
+    /// Forwards to [`Self::fetch_x509_svids`] and returns its first SVID. The other
+    /// SVIDs and `federates_with` are dropped, and the first SVID can change when
+    /// the workload's registration entries change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DelegatedIdentityError::EmptyResponse`] if the workload has no
+    /// X.509-SVID, and the errors of [`Self::fetch_x509_svids`].
+    #[deprecated(
+        since = "0.12.0",
+        note = "use `fetch_x509_svids`, which returns every X.509-SVID and `federates_with`"
+    )]
+    pub async fn fetch_x509_svid(
+        &self,
+        attest_type: DelegateAttestationRequest,
+    ) -> Result<X509Svid, DelegatedIdentityError> {
+        self.fetch_x509_svids(attest_type)
+            .await?
+            .into_svids()
+            .into_iter()
+            .next()
+            .ok_or(DelegatedIdentityError::EmptyResponse)
+    }
+
+    /// Watches the X.509-SVIDs SPIRE issues to the workload.
+    ///
+    /// This function establishes a stream with the Agent Admin API. Each item is a
+    /// complete [`DelegatedX509Svids`] snapshot that replaces the previous one: every
+    /// X.509-SVID in agent order, and the trust domains the workload federates with.
+    ///
+    /// **An empty snapshot is a withdrawal.** When the workload's last registration
+    /// entry is deleted, SPIRE sends a response with no X.509-SVID and keeps the
+    /// stream open. It is yielded as `Ok` with [`DelegatedX509Svids::is_empty`] set,
+    /// not as an error: stop serving every X.509-SVID received earlier. Replacing
+    /// your state with each `Ok` item does this.
     ///
     /// For a PID request, track the target process for the entire subscription.
     /// If it exits or its PID is reused, close the stream immediately and
     /// discard any in-flight updates.
-    ///
-    /// This client does not expose the agent response's `federates_with` field, the
-    /// trust domains SPIRE reports the attested workload as federating with. Use
-    /// [`Self::fetch_x509_bundles`] or [`Self::stream_x509_bundles`] only with that gap
-    /// in mind: neither is scoped to this workload's federation set (see their docs).
     ///
     /// # Arguments
     ///
@@ -434,8 +575,11 @@ impl DelegatedIdentityClient {
     ///
     /// # Returns
     ///
-    /// Returns a stream of `Result<X509Svid, DelegatedIdentityError>`. Each item represents an updated [`X509Svid`] or an error if
-    /// there was a problem processing an update from the stream.
+    /// Returns a stream of `Result<DelegatedX509Svids, DelegatedIdentityError>`. An
+    /// item is an error if its response could not be parsed, with the same rules as
+    /// [`Self::fetch_x509_svids`], or if the stream failed. After an error item, the
+    /// latest snapshot may be stale: the rejected update may have withdrawn or
+    /// replaced SVIDs. Stop serving it, or resubscribe, rather than keep it.
     ///
     /// # Errors
     ///
@@ -443,25 +587,14 @@ impl DelegatedIdentityClient {
     ///
     /// * There's an issue connecting to the Agent Admin API.
     /// * An error occurs while setting up the stream.
-    ///
-    /// Individual stream items might also be errors if there's an issue processing the response for a specific update.
     pub async fn stream_x509_svids(
         &self,
         attest_type: DelegateAttestationRequest,
     ) -> Result<
-        impl Stream<Item = Result<X509Svid, DelegatedIdentityError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<DelegatedX509Svids, DelegatedIdentityError>> + Send + 'static + use<>,
         DelegatedIdentityError,
     > {
-        let request = match attest_type {
-            DelegateAttestationRequest::Selectors(selectors) => SubscribeToX509sviDsRequest {
-                selectors: selectors.into_vec().into_iter().map(Into::into).collect(),
-                pid: 0,
-            },
-            DelegateAttestationRequest::Pid(pid) => SubscribeToX509sviDsRequest {
-                selectors: Vec::new(),
-                pid: pid.0,
-            },
-        };
+        let request = make_x509svid_request(attest_type);
 
         let response = self
             .client
@@ -472,7 +605,7 @@ impl DelegatedIdentityClient {
 
         let stream = response.into_inner().map(|message| {
             let resp = message.map_err(status_error)?;
-            Self::parse_x509_svid_from_grpc_response(&resp)
+            Self::parse_x509_svids_from_grpc_response(&resp)
         });
 
         Ok(stream)
@@ -489,11 +622,12 @@ impl DelegatedIdentityClient {
     ///
     /// **The returned set is not scoped to the delegated workload.** SPIRE fills it
     /// with every bundle the agent tracks across all attested workloads, not just the
-    /// trust domains the delegated workload federates with (which the agent reports
-    /// separately, in a `federates_with` field this client does not expose). Do not
-    /// build a specific workload's trust store directly from this set: a peer from a
-    /// trust domain the agent tracks for some other workload would be accepted even if
-    /// this workload does not federate with it.
+    /// trust domains the delegated workload federates with, which the agent reports
+    /// separately in [`DelegatedX509Svids::federates_with`]. Do not build a specific
+    /// workload's trust store directly from this set: a peer from a trust domain the
+    /// agent tracks for some other workload would be accepted even if this workload
+    /// does not federate with it. Keep only the bundles of the workload's own trust
+    /// domain and of its `federates_with` trust domains.
     ///
     /// # Errors
     ///
@@ -700,18 +834,41 @@ impl DelegatedIdentityClient {
 }
 
 impl DelegatedIdentityClient {
-    fn parse_x509_svid_from_grpc_response(
+    fn parse_x509_svids_from_grpc_response(
         response: &SubscribeToX509sviDsResponse,
-    ) -> Result<X509Svid, DelegatedIdentityError> {
-        let svid = response
+    ) -> Result<DelegatedX509Svids, DelegatedIdentityError> {
+        let svids = response
             .x509_svids
-            .get(DEFAULT_SVID)
-            .ok_or(DelegatedIdentityError::EmptyResponse)?;
+            .iter()
+            .map(Self::parse_x509_svid_entry)
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let x509_svid = svid
-            .x509_svid
-            .as_ref()
-            .ok_or(DelegatedIdentityError::EmptyResponse)?;
+        let invalid = || DelegatedIdentityError::InvalidResponseField {
+            field: "SubscribeToX509SVIDsResponse.federates_with",
+        };
+        let mut federates_with: Vec<TrustDomain> =
+            Vec::with_capacity(response.federates_with.len());
+        for value in &response.federates_with {
+            let trust_domain = parse_trust_domain_name_or_id(value).ok_or_else(invalid)?;
+            if federates_with.contains(&trust_domain) {
+                return Err(invalid());
+            }
+            federates_with.push(trust_domain);
+        }
+
+        Ok(DelegatedX509Svids {
+            svids,
+            federates_with,
+        })
+    }
+
+    fn parse_x509_svid_entry(svid: &X509svidWithKey) -> Result<X509Svid, DelegatedIdentityError> {
+        let x509_svid =
+            svid.x509_svid
+                .as_ref()
+                .ok_or(DelegatedIdentityError::MissingRequiredField {
+                    field: "X509SVIDWithKey.x509_svid",
+                })?;
 
         let total_length: usize = x509_svid
             .cert_chain
@@ -790,19 +947,8 @@ impl DelegatedIdentityClient {
         let mut bundle_set = X509BundleSet::new();
 
         for (td, bundle) in response.ca_certificates {
-            // Bare names contain no ':'. Anything else must be a SPIFFE ID with an
-            // empty path. TrustDomain::new would accept a SPIFFE URI and discard its path.
-            let trust_domain = if td.contains(':') {
-                let id = SpiffeId::new(&td).map_err(|_invalid_id| {
-                    DelegatedIdentityError::InvalidBundleKey { key: td.clone() }
-                })?;
-                if !id.path().is_empty() {
-                    return Err(DelegatedIdentityError::InvalidBundleKey { key: td });
-                }
-                id.trust_domain().clone()
-            } else {
-                TrustDomain::new(&td)
-                    .map_err(|_invalid_name| DelegatedIdentityError::InvalidBundleKey { key: td })?
+            let Some(trust_domain) = parse_trust_domain_name_or_id(&td) else {
+                return Err(DelegatedIdentityError::InvalidBundleKey { key: td });
             };
             if bundle_set.get_ref(&trust_domain).is_some() {
                 return Err(DelegatedIdentityError::DuplicateTrustDomain { trust_domain });
@@ -813,6 +959,20 @@ impl DelegatedIdentityClient {
         }
 
         Ok(bundle_set)
+    }
+}
+
+/// Parses a trust domain that the protocol describes as a name and SPIRE sends as
+/// a SPIFFE ID: an X.509 bundle key or a `federates_with` value.
+///
+/// Bare names contain no ':'. Anything else must be a SPIFFE ID with an empty path.
+/// `TrustDomain::new` would accept a SPIFFE URI and discard its path.
+fn parse_trust_domain_name_or_id(value: &str) -> Option<TrustDomain> {
+    if value.contains(':') {
+        let id = SpiffeId::new(value).ok()?;
+        id.path().is_empty().then(|| id.trust_domain().clone())
+    } else {
+        TrustDomain::new(value).ok()
     }
 }
 
@@ -871,7 +1031,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pb::spire::api::agent::delegatedidentity::v1::X509svidWithKey;
     use crate::pb::spire::api::types::X509svid as ProtoX509Svid;
     use spiffe::transport::GrpcStatusCode;
 
@@ -899,7 +1058,8 @@ mod tests {
     fn delegated_x509_svid_preserves_non_empty_hint() {
         let response = delegated_x509_response("internal");
 
-        let svid = DelegatedIdentityClient::parse_x509_svid_from_grpc_response(&response)
+        let svid = DelegatedIdentityClient::parse_x509_svids_from_grpc_response(&response)
+            .map(|svids| svids.into_svids().remove(0))
             .expect("delegated X.509 SVID should parse");
 
         assert_eq!(svid.hint(), Some("internal"));
@@ -909,7 +1069,8 @@ mod tests {
     fn delegated_x509_svid_maps_empty_hint_to_none() {
         let response = delegated_x509_response("");
 
-        let svid = DelegatedIdentityClient::parse_x509_svid_from_grpc_response(&response)
+        let svid = DelegatedIdentityClient::parse_x509_svids_from_grpc_response(&response)
+            .map(|svids| svids.into_svids().remove(0))
             .expect("delegated X.509 SVID should parse");
 
         assert_eq!(svid.hint(), None);
@@ -1154,28 +1315,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn admin_endpoint_from_env_matches_parse_for_percent_encoded_unix_path() {
-        // Marks the child process that makes the environment assertions.
-        const CHILD_ENV: &str = "RUST_SPIFFE_TEST_ADMIN_ENDPOINT_ENV_CHILD";
-        let value = "unix:///tmp/agent%20sock";
+    /// Marks the child process that makes the environment assertions.
+    const CHILD_ENV: &str = "RUST_SPIFFE_TEST_ADMIN_ENDPOINT_ENV_CHILD";
 
-        if std::env::var_os(CHILD_ENV).is_some() {
-            let endpoint = admin_endpoint_from_env().expect("encoded admin endpoint");
-            assert_eq!(endpoint, Endpoint::parse(value).expect("parse"));
-            assert_eq!(
-                endpoint,
-                Endpoint::Unix(std::path::PathBuf::from("/tmp/agent sock"))
-            );
-            return;
-        }
-
-        // Changing this process's environment is unsound while other test threads
-        // run, so rerun only this test in a child that starts with the variable set.
+    /// Reruns only the test `name` in a child process that starts with
+    /// [`ADMIN_SOCKET_ENV`] set to `value`, and asserts that it passed.
+    ///
+    /// Changing this process's environment is unsound while other test threads run.
+    fn run_in_child_with_admin_env(name: &str, value: &str) {
         let (_, module) = module_path!().split_once("::").expect("crate prefix");
-        let test = format!(
-            "{module}::admin_endpoint_from_env_matches_parse_for_percent_encoded_unix_path"
-        );
+        let test = format!("{module}::{name}");
         let output = std::process::Command::new(std::env::current_exe().expect("test binary path"))
             .args([test.as_str(), "--exact"])
             .env(CHILD_ENV, "1")
@@ -1190,5 +1339,100 @@ mod tests {
             output.status,
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn admin_endpoint_from_env_matches_parse_for_percent_encoded_unix_path() {
+        let value = "unix:///tmp/agent%20sock";
+
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let endpoint = admin_endpoint_from_env().expect("encoded admin endpoint");
+            assert_eq!(endpoint, Endpoint::parse(value).expect("parse"));
+            assert_eq!(
+                endpoint,
+                Endpoint::Unix(std::path::PathBuf::from("/tmp/agent sock"))
+            );
+            return;
+        }
+
+        run_in_child_with_admin_env(
+            "admin_endpoint_from_env_matches_parse_for_percent_encoded_unix_path",
+            value,
+        );
+    }
+
+    // The admin API is served only on a Unix socket, so a TCP value in the
+    // environment is rejected before `connect_env` opens a connection. Nothing
+    // listens on port 1, so a connection attempt would be a transport error.
+    #[test]
+    fn admin_endpoint_from_env_and_connect_env_reject_tcp() {
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let result = admin_endpoint_from_env();
+            assert!(
+                matches!(result, Err(DelegatedIdentityError::NonUnixEndpoint)),
+                "{result:?}"
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            let result = runtime.block_on(DelegatedIdentityClient::connect_env());
+            assert!(
+                matches!(result, Err(DelegatedIdentityError::NonUnixEndpoint)),
+                "{result:?}"
+            );
+            return;
+        }
+
+        run_in_child_with_admin_env(
+            "admin_endpoint_from_env_and_connect_env_reject_tcp",
+            "tcp://127.0.0.1:1",
+        );
+    }
+
+    fn delegated_x509_entry(
+        cert: &'static [u8],
+        key: &'static [u8],
+        hint: &str,
+    ) -> X509svidWithKey {
+        X509svidWithKey {
+            x509_svid: Some(ProtoX509Svid {
+                cert_chain: vec![prost::bytes::Bytes::from_static(cert)],
+                hint: hint.to_owned(),
+                ..Default::default()
+            }),
+            x509_svid_key: prost::bytes::Bytes::from_static(key),
+        }
+    }
+
+    #[test]
+    fn delegated_x509_svids_keep_agent_order_and_federates_with() {
+        let response = SubscribeToX509sviDsResponse {
+            x509_svids: vec![
+                delegated_x509_entry(
+                    include_bytes!("../../tests/testdata/svid/x509/2-svid-chain.der"),
+                    include_bytes!("../../tests/testdata/svid/x509/2-key.der"),
+                    "second-fixture",
+                ),
+                delegated_x509_entry(
+                    include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der"),
+                    include_bytes!("../../tests/testdata/svid/x509/1-key.der"),
+                    "first-fixture",
+                ),
+            ],
+            federates_with: vec!["spiffe://b.example".to_owned(), "a.example".to_owned()],
+        };
+
+        let svids = DelegatedIdentityClient::parse_x509_svids_from_grpc_response(&response)
+            .expect("delegated X.509 SVIDs should parse");
+
+        let hints: Vec<_> = svids.svids().iter().map(X509Svid::hint).collect();
+        assert_eq!(hints, [Some("second-fixture"), Some("first-fixture")]);
+        let federates_with: Vec<_> = svids
+            .federates_with()
+            .iter()
+            .map(TrustDomain::as_str)
+            .collect();
+        assert_eq!(federates_with, ["b.example", "a.example"]);
     }
 }
