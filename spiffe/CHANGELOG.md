@@ -12,6 +12,7 @@
 - `x509_source::ReconnectConfig`, `jwt_source::ReconnectConfig` and the root aliases `X509ReconnectConfig` and `JwtReconnectConfig` are no longer public; no public API used them. Migration: set backoff with the builders' `reconnect_backoff(min, max)`.
 - `X509SourceError::ResourceLimitExceeded` and `JwtSourceError::ResourceLimitExceeded` are non-exhaustive. Migration: match `{ kind, limit, actual, .. }`.
 - `JwtSvidError::InvalidJson` and `JwtSvidError::InvalidJoseHeader` carry the new `JwtSvidJsonError` instead of `JsonError`. It keeps only `kind()` (`JwtSvidJsonErrorKind`: `Syntax`, `Data` or `Eof`), `line()` and `column()`, formats as, for example, `invalid JSON syntax at line 1 column 8`, and has no `source()`. The JSON parser's message, which quoted the token's field names and values, is no longer available. Migration: match the new type, and decode the token to inspect the reported position. Bundle and authority JWK errors still carry `JsonError`.
+- `JwtSvid` no longer implements `FromStr`. `token.parse::<JwtSvid>()` parsed the token without verifying its signature, like `parse_insecure`, but read like validation, so a server could accept a forged bearer token. Migration: replace `token.parse::<JwtSvid>()` (or `JwtSvid::from_str(token)`) with `JwtSvid::parse_insecure(token)` for a token from a trusted source, such as the Workload API, or with `JwtSvid::parse_and_validate(token, bundles, audience)` to verify an untrusted one.
 
 ### Changed
 
@@ -43,6 +44,7 @@
 
 ### Security
 
+- `JwtSvid::parse_and_validate` returns the new `JwtSvidError::AmbiguousCryptoProvider` instead of panicking when another crate in the build enables a second crypto backend of `jsonwebtoken`, for example `aws_lc_rs` next to `jwt-verify-rust-crypto`'s `rust_crypto`, and none is selected. Cargo combined the two, `jsonwebtoken` could not pick a provider, and every verification panicked, including one of an unauthenticated token; with `panic = "abort"` each such request ended the process. spiffe's check that only one `jwt-verify-*` feature is enabled cannot see another crate's features. `cargo tree -e features -i jsonwebtoken` shows which crate enabled the second backend.
 - Upgraded to `jsonwebtoken` 12, removing the `jwt-verify-rust-crypto` dependency path affected by [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
 - Offline JWT-SVID verification requires `aud` and checks for an exact, case-sensitive audience match after signature verification.
 - JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes, or signature segments over 1,366 encoded bytes, before decoding or looking up a bundle. The signature limit allows 8,192-bit RSA keys.

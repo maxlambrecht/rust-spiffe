@@ -27,7 +27,6 @@ use spiffe::{
 };
 
 use std::fmt;
-use std::str::FromStr as _;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt as _};
@@ -671,7 +670,7 @@ impl DelegatedIdentityClient {
         svids
             .into_iter()
             .map(|r| {
-                let mut svid = JwtSvid::from_str(&r.token)?;
+                let mut svid = JwtSvid::parse_insecure(&r.token)?;
                 if !r.hint.is_empty() {
                     svid = svid.with_hint(Arc::<str>::from(r.hint));
                 }

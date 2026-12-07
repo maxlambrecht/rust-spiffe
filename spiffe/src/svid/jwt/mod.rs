@@ -28,7 +28,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::str::FromStr;
+use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -262,6 +262,14 @@ impl JwtAlg {
 ///
 /// See the [module documentation](self) for parsing and verification options.
 ///
+/// `JwtSvid` does not implement [`FromStr`](std::str::FromStr), so `str::parse` cannot produce
+/// one. Name the trust decision instead: [`JwtSvid::parse_insecure`] for a
+/// token from a trusted source, or `JwtSvid::parse_and_validate` to verify it.
+///
+/// ```compile_fail,E0277
+/// let svid: spiffe::JwtSvid = "a.b.c".parse().unwrap();
+/// ```
+///
 /// ## Invariants
 ///
 /// - `spiffe_id` and `claims.sub` always represent the same SPIFFE ID
@@ -372,6 +380,21 @@ pub enum JwtSvidError {
     #[error("jwt offline verification not enabled (enable feature: jwt-verify-rust-crypto or jwt-verify-aws-lc-rs)")]
     JwtVerifyNotEnabled,
 
+    /// Offline verification cannot run because its JWT library has more than
+    /// one crypto backend enabled and none selected.
+    ///
+    /// spiffe's `jwt-verify-*` feature enables one backend of the library it
+    /// uses internally. Another crate in the build enabled a different backend
+    /// of the same library, and Cargo feature unification combined them. Every
+    /// verification call returns this error, whatever the token. To find that
+    /// crate, run `cargo tree -e features -i jsonwebtoken`.
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[error(
+        "jwt offline verification backend is ambiguous: another crate in the build enabled \
+         a second crypto backend of the JWT library"
+    )]
+    AmbiguousCryptoProvider,
+
     /// The authority JWK JSON could not be parsed.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error("cannot parse authority JWK JSON: {0}")]
@@ -468,6 +491,8 @@ impl fmt::Debug for JwtSvidError {
                 f.debug_tuple("BundleSourceError").field(inner).finish()
             }
             Self::JwtVerifyNotEnabled => f.write_str("JwtVerifyNotEnabled"),
+            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+            Self::AmbiguousCryptoProvider => f.write_str("AmbiguousCryptoProvider"),
             #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
             Self::InvalidAuthorityJwk(inner) => {
                 f.debug_tuple("InvalidAuthorityJwk").field(inner).finish()
@@ -756,7 +781,11 @@ impl JwtSvid {
     /// Optional claims are still retained for [`Self::claims`], and a malformed
     /// optional claim is reported by its accessor, not here.
     pub fn parse_insecure(token: &str) -> Result<Self, JwtSvidError> {
-        Self::from_str(token)
+        Self::parse_with_header(token, |json| {
+            from_json_object(json)
+                .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))
+        })
+        .map(|(svid, _)| svid)
     }
 
     /// Parses and validates `token` offline:
@@ -827,7 +856,9 @@ impl JwtSvid {
     /// - a present `nbf` is malformed or outside the supported precision/range,
     /// - the JOSE header contains unsupported fields or invalid field types,
     /// - the verification clock cannot be represented safely,
-    /// - the bundle source returns an error while fetching bundles.
+    /// - the bundle source returns an error while fetching bundles,
+    /// - the build enables a second crypto backend of the JWT library through
+    ///   another crate ([`JwtSvidError::AmbiguousCryptoProvider`]).
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     pub fn parse_and_validate<B, T>(
         token: &str,
@@ -860,6 +891,18 @@ impl JwtSvid {
         T: AsRef<str> + fmt::Debug,
     {
         use jsonwebtoken::jwk::Jwk;
+
+        // jsonwebtoken panics on every call when its crate features leave it
+        // without a provider. spiffe enables exactly one backend, so this means
+        // another crate enabled the other one. Check first, so the result does
+        // not depend on the token.
+        // With exactly one backend compiled in and no default installed, this
+        // call installs that backend as jsonwebtoken's process default, as
+        // `decode` did before. It now does so even when verification then
+        // fails early, for example on a malformed token.
+        if jsonwebtoken::crypto::CryptoProvider::try_get_default().is_none() {
+            return Err(JwtSvidError::AmbiguousCryptoProvider);
+        }
 
         let now = verification::clock_timestamp(clock())?;
         // Parse untrusted token to extract trust domain, kid, and alg.
@@ -988,19 +1031,6 @@ impl JwtSvid {
 #[cfg(test)]
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 mod verification_tests;
-
-impl FromStr for JwtSvid {
-    type Err = JwtSvidError;
-
-    /// Creates a new [`JwtSvid`] from `token` without signature verification.
-    fn from_str(token: &str) -> Result<Self, Self::Err> {
-        Self::parse_with_header(token, |json| {
-            from_json_object(json)
-                .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))
-        })
-        .map(|(svid, _)| svid)
-    }
-}
 
 impl JwtSvid {
     // Retain the bounded decoded claims for the verification-only nbf parser.
@@ -1203,13 +1233,11 @@ mod tests {
         token.truncate(token.len() - "sig".len());
         token.push_str(&"A".repeat(1_366));
 
-        token.parse::<JwtSvid>().unwrap();
         JwtSvid::parse_insecure(&token).unwrap();
         JwtSvid::from_workload_api_token(&token).unwrap();
 
         token.push('A');
         for result in [
-            token.parse::<JwtSvid>(),
             JwtSvid::parse_insecure(&token),
             JwtSvid::from_workload_api_token(&token),
         ] {
@@ -1334,7 +1362,6 @@ mod tests {
         );
         JwtSvid::parse_insecure(&token).unwrap();
         JwtSvid::from_workload_api_token(&token).unwrap();
-        token.parse::<JwtSvid>().unwrap();
     }
 
     const REQUIRED: &str = r#""sub":"spiffe://example.org/service","aud":"aud1","exp":4294967295"#;
@@ -1741,7 +1768,10 @@ mod tests {
             mk_token(r#"["k1","JWT","ES256"]"#, claims),
             mk_token(header, r#"["spiffe://example.org/w","a",4102444800]"#),
         ] {
-            for result in [JwtSvid::parse_insecure(&token), JwtSvid::from_str(&token)] {
+            for result in [
+                JwtSvid::parse_insecure(&token),
+                JwtSvid::from_workload_api_token(&token),
+            ] {
                 let err = result.unwrap_err();
                 let JwtSvidError::InvalidJson(error) = err else {
                     panic!("expected a JSON error, got {err:?}");
