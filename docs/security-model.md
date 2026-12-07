@@ -126,6 +126,9 @@ anchor is outside the protection this library can provide.
   forms. A pre-epoch or out-of-range verification clock fails closed. jsonwebtoken
   verifies the signature and audience; its own time checks are off so there is
   only one clock.
+- Offline verification does not panic when another crate in the build enables a
+  second jsonwebtoken crypto backend and none is selected. Before any input is
+  read, it returns `JwtSvidError::AmbiguousCryptoProvider`, for every token.
 - Offline validation authenticates the SPIFFE subject in `sub`. It leaves
   `iat` and `iss` unchecked, including issuer format and ownership of the
   verification key. Applications relying on `iss` must establish that binding.

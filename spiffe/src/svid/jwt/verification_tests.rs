@@ -534,7 +534,6 @@ fn jwt_temporal_public_path_and_parse_only_compatibility() {
         let token = fixture.token(0xFFFF_FFFF, Some(nbf));
         JwtSvid::parse_insecure(&token).unwrap();
         JwtSvid::from_workload_api_token(&token).unwrap();
-        token.parse::<JwtSvid>().unwrap();
         let result = JwtSvid::parse_and_validate(&token, &fixture.bundles, &["audience"]);
         if matches!(nbf, "4000000000" | "4000000000.25") {
             assert_kind(result, JwtVerificationErrorKind::NotYetValid);
@@ -549,7 +548,6 @@ fn jwt_temporal_public_path_and_parse_only_compatibility() {
     );
     JwtSvid::parse_insecure(&token).unwrap();
     JwtSvid::from_workload_api_token(&token).unwrap();
-    token.parse::<JwtSvid>().unwrap();
     assert_kind(
         JwtSvid::parse_and_validate(&fixture.token(1, None), &fixture.bundles, &["audience"]),
         JwtVerificationErrorKind::Expired,

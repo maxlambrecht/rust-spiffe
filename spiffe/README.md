@@ -334,7 +334,7 @@ while let Some(update) = stream.next().await {
 
 | Input or operation | Parse-only APIs | Agent validation | Offline verification |
 | --- | --- | --- | --- |
-| Entry point | `JwtSvid::parse_insecure`, `FromStr`, `JwtSvid::from_workload_api_token`, typed fetch | `WorkloadApiClient::validate_jwt_token` | `JwtSvid::parse_and_validate` |
+| Entry point | `JwtSvid::parse_insecure`, `JwtSvid::from_workload_api_token`, typed fetch | `WorkloadApiClient::validate_jwt_token` | `JwtSvid::parse_and_validate` |
 | Authentication | Structural parsing only | Trusted Workload API endpoint validates, then the client parses the submitted token | Local signature, expected audience, and validity checks against trusted JWT bundles |
 | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` | Parsed | Parsed after agent acceptance | Supported by both backend features |
 | `ES512` | Parsed | Parsed after agent acceptance | Rejected by both backend features |
@@ -628,7 +628,7 @@ A pre-epoch or out-of-range verification clock fails closed.
 `iat` and `iss` remain unchecked, and additional private payload claims remain
 permitted. `Claims` exposes `nbf`, `iat`, `iss`, `jti` and any other claim for
 your own policy. These header and temporal policies apply only to offline verification;
-`parse_insecure`, `FromStr`, and Workload API token parsing retain their behavior.
+`parse_insecure` and Workload API token parsing retain their behavior.
 See [`JwtSvid::parse_and_validate`] for complete details.
 
 ```rust
@@ -761,6 +761,12 @@ The Broker Endpoint requires mutual TLS, so the generated client has no plaintex
 * Each backend feature (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`) is self-contained and automatically includes
   the `jwt` feature
 * Exactly **one** offline verification backend must be selected (mutually exclusive)
+* These features choose the backend. The JWT library behind them (`jsonwebtoken`), its
+  version and its process-default crypto provider are internal, not part of `spiffe`'s API
+* If another crate in the build enables a different backend of that library, Cargo
+  combines them. With both backends enabled and none selected,
+  `JwtSvid::parse_and_validate` returns `JwtSvidError::AmbiguousCryptoProvider` for
+  every token. Find that crate with `cargo tree -e features -i jsonwebtoken`
 * Offline verification features are **not required** when using `WorkloadApiClient::validate_jwt_token`
 * X.509-based functionality is unaffected by JWT verification features
 

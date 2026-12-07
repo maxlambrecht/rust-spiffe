@@ -61,7 +61,7 @@ NO_FEATURES_LANE := @none
   lanes \
   codegen-check secret-inventory \
   spiffe spire-api spiffe-rustls spiffe-rustls-tokio \
-  spiffe-all-lanes rustls-all-lanes rustls-tokio-all-lanes \
+  spiffe-all-lanes spiffe-jwt-provider-conflict rustls-all-lanes rustls-tokio-all-lanes \
   spiffe-ci-test spire-api-ci-test spiffe-rustls-ci-test spiffe-rustls-tokio-ci-test
 
 help:
@@ -227,6 +227,14 @@ RUSTLS_CI_FEATURES      := $(RUSTLS_ALL_FEATURES)
 SPIRE_API_CI_FEATURES   := $(SPIRE_API_ALL_FEATURES)
 RUSTLS_TOKIO_CI_FEATURES := $(RUSTLS_TOKIO_ALL_FEATURES)
 
+# Another crate in the build can enable jsonwebtoken's other backend, which
+# spiffe's own feature guard cannot see. These lanes enable both (in each
+# direction) and run only the jwt_crypto_provider test binary: the unit tests sign
+# tokens through jsonwebtoken's process default, which has none here.
+SPIFFE_JWT_PROVIDER_CONFLICT_LANES := \
+  jwt-verify-rust-crypto,jsonwebtoken/aws_lc_rs \
+  jwt-verify-aws-lc-rs,jsonwebtoken/rust_crypto
+
 # SPIRE-backed Workload API integration lane for the spiffe crate.
 SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES := x509-source,jwt-source,jwt,workload-api
 
@@ -373,12 +381,28 @@ ci: fmt-check lint secret-inventory codegen-check spiffe spire-api spiffe-rustls
 # -----------------------------------------------------------------------------
 # Per-crate targets (full lane sweeps)
 # -----------------------------------------------------------------------------
-spiffe: spiffe-all-lanes
+spiffe: spiffe-all-lanes spiffe-jwt-provider-conflict
 spiffe-all-lanes:
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: clippy (all lanes),clippy,$(SPIFFE_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: build  (all lanes),build,$(SPIFFE_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: test   (all lanes),test,$(SPIFFE_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: doctests (all lanes),doc,$(SPIFFE_ALL_FEATURES))
+
+spiffe-jwt-provider-conflict:
+	@set -euo pipefail; \
+	echo "==> spiffe: JWT verification with both jsonwebtoken backends"; \
+	for feat in $(SPIFFE_JWT_PROVIDER_CONFLICT_LANES); do \
+	  echo "---- lane: --no-default-features --features $$feat"; \
+	  status=0; \
+	  output="$$(SPIFFE_TEST_JWT_PROVIDER_CONFLICT=1 $(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) \
+	    --no-default-features --features $$feat --test jwt_crypto_provider 2>&1)" || status=$$?; \
+	  printf '%s\n' "$$output"; \
+	  if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+	  if ! grep -Eq '^test result: ok\. 1 passed; 0 failed;' <<<"$$output"; then \
+	    echo "error: expected exactly one jwt_crypto_provider test to run and pass" >&2; \
+	    exit 1; \
+	  fi; \
+	done
 
 spire-api:
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: clippy,clippy,$(SPIRE_API_ALL_FEATURES))
@@ -404,7 +428,7 @@ rustls-tokio-all-lanes:
 # Per-crate CI targets (test + doctests only; clippy runs in the lint job)
 # -----------------------------------------------------------------------------
 # These use reduced, representative feature lanes and skip clippy/build
-spiffe-ci-test:
+spiffe-ci-test: spiffe-jwt-provider-conflict
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: test (CI lanes),test,$(SPIFFE_CI_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: doctests (CI lanes),doc,$(SPIFFE_CI_FEATURES))
 

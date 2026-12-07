@@ -262,7 +262,7 @@ impl WorkloadApiClient {
         requested_audience: &[String],
         requested_id: Option<&SpiffeId>,
     ) -> Result<JwtSvid, WorkloadApiError> {
-        let mut svid = JwtSvid::from_str(&entry.svid)?;
+        let mut svid = JwtSvid::parse_insecure(&entry.svid)?;
         if requested_id.is_some_and(|id| svid.spiffe_id() != id) {
             return Err(WorkloadApiError::InvalidResponseField {
                 field: "JWTSVID.svid.sub",
