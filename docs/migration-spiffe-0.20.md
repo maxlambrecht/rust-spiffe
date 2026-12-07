@@ -272,6 +272,18 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   `X509VerificationErrorKind::PathTooLong` when that is the most specific failure, and
   another path may still verify. An authority whose path length can't be read is
   skipped.
+* `X509Svid::parse_from_der` and `parse_from_der_with_hint` check that the private key
+  matches the leaf certificate's public key. A key that doesn't match, including one of
+  another type or curve, fails with `X509SvidError::PrivateKeyMismatch`. A key whose
+  match can't be checked fails with `X509SvidError::UnsupportedPrivateKey`: a key that is
+  neither RSA nor EC, such as Ed25519, and an EC key encoded without its public point.
+  A Workload API or delegated identity response holding such an SVID is rejected as a
+  whole. `X509Source` keeps its last accepted material and reports `last_rejection()` as
+  `InvalidSvid`, so `spiffe-rustls` configurations keep presenting the last accepted
+  SVID instead of failing with `Error::CertifiedKey`. SPIRE is unaffected: it issues RSA
+  and EC keys and encodes EC keys with their public point. Elsewhere, pair each
+  certificate with its own key, and use RSA or EC keys encoded with their public point,
+  as Go, OpenSSL, ring and RustCrypto write them by default.
 
 * Unix endpoint paths are percent-decoded once; malformed escapes, encoded slashes, NUL,
   control characters, leading or trailing spaces and empty user info are rejected. Don't
@@ -295,6 +307,10 @@ ones:
 * `DelegatedIdentityError::Transport` no longer includes the agent's status message: it
   formats as `gRPC status {code}`. Read the message with `GrpcStatusError::message()`
   and treat it as untrusted.
+* Delegated X.509-SVIDs go through the key check in section 5: a response holding an
+  SVID whose private key doesn't match its leaf certificate, or whose match can't be
+  checked, fails as a whole with `DelegatedIdentityError::X509Svid` holding
+  `X509SvidError::PrivateKeyMismatch` or `UnsupportedPrivateKey`.
 * `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and
   `UnixPid::get()`.
 * `Selector::Generic` is a struct variant: write `Generic { kind, value }` instead of

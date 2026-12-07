@@ -1406,6 +1406,37 @@ mod tests {
     }
 
     #[test]
+    fn delegated_x509_svids_reject_an_entry_whose_key_does_not_match_its_leaf() {
+        // A valid first entry doesn't save the response: every entry is parsed.
+        let response = SubscribeToX509sviDsResponse {
+            x509_svids: vec![
+                delegated_x509_entry(
+                    include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der"),
+                    include_bytes!("../../tests/testdata/svid/x509/1-key.der"),
+                    "",
+                ),
+                delegated_x509_entry(
+                    include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der"),
+                    include_bytes!("../../tests/testdata/svid/x509/2-key.der"),
+                    "",
+                ),
+            ],
+            ..Default::default()
+        };
+
+        let err = DelegatedIdentityClient::parse_x509_svids_from_grpc_response(&response)
+            .expect_err("a mismatched key must be rejected");
+
+        assert!(
+            matches!(
+                err,
+                DelegatedIdentityError::X509Svid(X509SvidError::PrivateKeyMismatch)
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn delegated_x509_svids_keep_agent_order_and_federates_with() {
         let response = SubscribeToX509sviDsResponse {
             x509_svids: vec![

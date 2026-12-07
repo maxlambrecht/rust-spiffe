@@ -1,5 +1,6 @@
 //! X.509-SVID types.
 
+mod key_match;
 mod validations;
 #[cfg(feature = "x509-verify")]
 mod verify;
@@ -17,6 +18,7 @@ use crate::cert::error::{CertificateError, PrivateKeyError};
 use crate::cert::parsing::to_certificate_vec;
 use crate::cert::{Certificate, PrivateKey};
 use crate::spiffe_id::SpiffeId;
+use crate::svid::x509::key_match::ensure_private_key_matches;
 use crate::svid::x509::validations::{validate_leaf_certificate, validate_signing_certificates};
 use std::convert::TryFrom as _;
 use std::sync::Arc;
@@ -96,6 +98,23 @@ pub enum X509SvidError {
     #[error(transparent)]
     PrivateKey(#[from] PrivateKeyError),
 
+    /// The private key does not match the public key of the leaf certificate.
+    ///
+    /// This includes a private key of another type or elliptic curve than the
+    /// leaf certificate's public key.
+    #[error("private key does not match the leaf certificate's public key")]
+    PrivateKeyMismatch,
+
+    /// It cannot be checked that the private key matches the leaf certificate,
+    /// so the SVID is rejected.
+    ///
+    /// The check supports RSA keys, and EC keys that include their public key
+    /// (as RFC 5915 encoders such as Go, OpenSSL and ring write them). Other
+    /// key types, such as Ed25519, and EC keys without their public key are
+    /// rejected with this error.
+    #[error("cannot check that the private key matches the leaf certificate's public key")]
+    UnsupportedPrivateKey,
+
     /// The bundle source has no X.509 bundle for the leaf's trust domain.
     #[cfg(feature = "x509-verify")]
     #[error("cannot find X.509 bundle for trust domain: {0}")]
@@ -159,9 +178,10 @@ impl X509Svid {
     ) -> Result<Self, X509SvidError> {
         let cert_chain = CertificateChain::try_from_vec(to_certificate_vec(cert_chain_der)?)?;
 
-        let (spiffe_id, expiry_unix) = validate_leaf_certificate(cert_chain.leaf())?;
+        let (spiffe_id, expiry_unix, leaf_spki) = validate_leaf_certificate(cert_chain.leaf())?;
         validate_signing_certificates(cert_chain.intermediates())?;
         let private_key = PrivateKey::try_from(private_key_der)?;
+        ensure_private_key_matches(leaf_spki, private_key.as_bytes())?;
 
         Ok(Self {
             spiffe_id,

@@ -420,7 +420,7 @@ impl WorkloadApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TrustDomain;
+    use crate::{TrustDomain, X509SvidError};
     use std::collections::HashMap;
 
     fn x509_svid(bundle: &[u8]) -> X509svid {
@@ -518,6 +518,34 @@ mod tests {
                 Err(X509ContextUpdateError::EmptySvidBundle(None))
             ));
         }
+    }
+
+    #[test]
+    fn every_x509_parser_rejects_an_svid_whose_key_does_not_match_its_leaf() {
+        let bundle = include_bytes!("../../../tests/testdata/bundle/x509/cert1.der");
+        let mut mismatched = x509_svid(bundle);
+        mismatched.x509_svid_key =
+            include_bytes!("../../../tests/testdata/svid/x509/svid-with-dns-key.der")
+                .to_vec()
+                .into();
+        // A mismatched later entry discards the complete response, not only that entry.
+        let response = X509svidResponse {
+            svids: vec![x509_svid(bundle), mismatched],
+            ..X509svidResponse::default()
+        };
+        let is_mismatch = |error: &WorkloadApiError| {
+            matches!(
+                error,
+                WorkloadApiError::X509Svid(X509SvidError::PrivateKeyMismatch)
+            )
+        };
+
+        let error = WorkloadApiClient::parse_x509_svid_from_grpc_response(&response).unwrap_err();
+        assert!(is_mismatch(&error), "{error:?}");
+        let error = WorkloadApiClient::parse_x509_svids_from_grpc_response(&response).unwrap_err();
+        assert!(is_mismatch(&error), "{error:?}");
+        let error = WorkloadApiClient::parse_x509_context_from_grpc_response(response).unwrap_err();
+        assert!(is_mismatch(&error), "{error:?}");
     }
 
     #[test]
