@@ -178,7 +178,7 @@ pub enum TrustDomainPolicyError {
 }
 
 /// Errors that occur when constructing an authorizer with invalid configuration.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthorizerConfigError {
     /// A SPIFFE ID in the configuration is invalid.
@@ -577,6 +577,7 @@ mod tests {
     #[test]
     fn error_payloads_keep_their_auto_traits() {
         assert_payload::<AuthorizationError>();
+        assert_payload::<AuthorizerConfigError>();
         assert_payload::<TrustDomainPolicyError>();
         assert_payload::<CertifiedKeyError>();
         assert_payload::<CertParseError>();
