@@ -325,6 +325,11 @@ anchor is outside the protection this library can provide.
   retroactively reauthorized or revoked. Session resumption remains disabled by
   default. Customizers that re-enable resumption or replace security callbacks
   can bypass new certificate verification and own those resulting guarantees.
+  With rustls, a resumed session does not age out while the peer keeps
+  reconnecting: each resumed TLS 1.3 handshake issues new tickets, a TLS 1.2 server
+  with a ticketer issues a new ticket on each resumption (`Ticketer::new()` tickets
+  last 12 hours), and TLS 1.2 sessions in the default `ServerSessionMemoryCache`
+  have no lifetime.
 
 ## Assumptions and non-goals
 

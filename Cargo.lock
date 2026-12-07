@@ -2069,13 +2069,18 @@ dependencies = [
 name = "spiffe-rustls-grpc-examples"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "env_logger",
  "futures",
+ "hyper-util",
  "prost",
  "rustls",
  "spiffe",
  "spiffe-rustls",
+ "spiffe-rustls-tokio",
  "tokio",
+ "tokio-rustls",
+ "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

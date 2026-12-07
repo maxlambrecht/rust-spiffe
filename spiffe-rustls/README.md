@@ -7,6 +7,8 @@
 
 SPIFFE-based TLS and mutual TLS integration for rustls.
 
+> **Upgrading from 0.11?** Read the [0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md).
+
 Builds `rustls::ClientConfig` and `rustls::ServerConfig` from [`spiffe`](https://crates.io/crates/spiffe)'s `X509Source`.
 Handles certificate rotation, trust domain selection, and TLS-level peer authorization based on SPIFFE IDs.
 All cryptography and TLS protocol handling are delegated to `rustls`.
@@ -56,6 +58,8 @@ to keep using the final material instead.
 
 The resulting `ClientConfig` can be used directly with `rustls`, or integrated into
 [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio), `tokio-rustls`, `tonic-rustls`, or similar libraries.
+The [integration recipes](../docs/spiffe-rustls-integrations.md) show axum, hyper, reqwest
+and tonic.
 
 For non-federated deployments, also configure `TrustDomainPolicy::own_trust_domain()`.
 See “Trust Domain Policy” below for details.
@@ -128,7 +132,10 @@ disable_client_resumption(&mut config);
 Your configuration must:
 
 * disable session resumption, because rustls does not call the verifier on a
-  resumed handshake. Pass client configurations through `disable_client_resumption`
+  resumed handshake. Each resumed handshake renews the session (TLS 1.3 issues new
+  tickets, and so does TLS 1.2 with a ticketer), and TLS 1.2 sessions in rustls's
+  default session cache have no lifetime, so a peer that keeps reconnecting would
+  never be verified again. Pass client configurations through `disable_client_resumption`
   and server configurations through `disable_server_resumption`, after any other
   change to their session settings. The server helper also removes the ticketer,
   which would otherwise issue TLS 1.2 tickets;
@@ -219,8 +226,9 @@ connectivity. A status subscription keeps a reference to the source until you dr
 it, but doesn't keep the TLS watcher alive after its configuration is dropped.
 
 Existing connections are not revoked when material changes. Session resumption is
-disabled; a `config_customizer` that turns it back on, or replaces security
-callbacks, takes responsibility for what that changes.
+disabled, because a resumed handshake runs no verifier and the session never ages
+out while the peer keeps reconnecting. A `config_customizer` that turns it back on,
+or replaces security callbacks, takes responsibility for what that changes.
 
 ---
 
@@ -663,6 +671,29 @@ cargo add spiffe-rustls --no-default-features
 Provider choice affects only cryptographic primitives.
 **SPIFFE semantics and API behavior are identical across providers.**
 
+### Logging and tracing
+
+Both features are off by default. Each also enables the same feature of `spiffe`, so the
+`X509Source` underneath reports through the same facade.
+
+```toml
+[dependencies]
+spiffe-rustls = { version = "0.12", features = ["tracing"] }  # or "logging"
+```
+
+* `tracing` emits events through [`tracing`](https://crates.io/crates/tracing).
+* `logging` emits records through the [`log`](https://crates.io/crates/log) facade.
+* With both enabled, events go through `tracing` only. With neither, nothing is emitted.
+
+`spiffe-rustls` reports problems with its material: at `error`, a source revision it
+couldn't convert and a trust-domain policy that excludes every bundle; at `warn`, a
+bundle with no authority that can anchor a path; at `info`, the material watcher
+stopping after the source closed; and at `debug`, skipped bundle authorities and
+verifier construction failures. A rejected peer is not logged: the handshake fails
+with the error described in [Handshake errors](#handshake-errors), which the
+application can log. Install a `log` logger or a `tracing` subscriber in the application
+to see the events.
+
 ---
 
 ## Examples
@@ -673,13 +704,10 @@ All examples require:
 
 * a running **SPIRE agent**
 * a valid Workload API socket (`SPIFFE_ENDPOINT_SOCKET`)
-* local DNS resolution for `example.org`
 
-For local testing, add to `/etc/hosts`:
-
-```text
-127.0.0.1 example.org
-```
+They connect to `127.0.0.1`. No DNS name or `/etc/hosts` entry is needed: the server is
+authenticated by its SPIFFE ID, and the TLS server name the clients pass is not matched
+against its certificate.
 
 ---
 
@@ -703,6 +731,21 @@ cargo run -p spiffe-rustls-tokio --example mtls_tcp_client
 ```
 
 See the [`spiffe-rustls-tokio` README](../spiffe-rustls-tokio/README.md) for details.
+
+---
+
+### axum, hyper, reqwest and tonic
+
+The [integration recipes](../docs/spiffe-rustls-integrations.md) show how to use the
+configurations with an axum or hyper server, a reqwest client, and a tonic server and
+client, without a third-party TLS crate. The server and tonic recipes are runnable
+examples in `spiffe-rustls-grpc-examples`:
+
+```bash
+cargo run -p spiffe-rustls-grpc-examples --bin axum_server_mtls
+cargo run -p spiffe-rustls-grpc-examples --bin grpc_server_mtls_incoming
+cargo run -p spiffe-rustls-grpc-examples --bin grpc_client_mtls_connector
+```
 
 ---
 

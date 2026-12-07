@@ -1,0 +1,303 @@
+# Migration guide: `spiffe` 0.19 → 0.20
+
+This guide covers the changes in `spiffe` 0.20 that need code changes or change what
+an application sees at runtime: the X.509 and JWT sources, JWT-SVIDs, certificates and
+errors. The
+[CHANGELOG](../spiffe/CHANGELOG.md) lists every change. If you use `spiffe-rustls` or
+`spiffe-rustls-tokio`, read the [`spiffe-rustls` 0.12 migration guide](migration-spiffe-rustls-0.12.md)
+too.
+
+---
+
+## 1. Sources
+
+### `shutdown()` returns a `Result` and honors the configured timeout
+
+`X509Source::shutdown()` and `JwtSource::shutdown()` honor the builder's
+`shutdown_timeout` (30 seconds by default) and return `Result<(), X509SourceError>` and
+`Result<(), JwtSourceError>`. In 0.19, `shutdown()` returned `()`, ignored the configured
+deadline and could wait indefinitely, so a service that called it on SIGTERM could
+overrun its grace period. When the deadline expires, the source's background task is
+aborted and `shutdown()` returns `ShutdownTimeout`.
+
+```rust
+// 0.19
+source.shutdown().await;
+
+// 0.20
+source.shutdown().await?;
+// or, where the caller can't return the error:
+if let Err(e) = source.shutdown().await {
+    eprintln!("source shutdown: {e}");
+}
+```
+
+`let () = source.shutdown().await;` no longer compiles, and a bare
+`source.shutdown().await;` warns about an unused `Result`.
+
+To keep 0.19's unbounded wait, build the source with `.shutdown_timeout(None)`;
+`shutdown()` then never aborts and always returns `Ok(())`. `shutdown_with_timeout(d)`
+is unchanged. `shutdown_configured()`, which did what `shutdown()` now does, is
+deprecated and forwards to `shutdown()`.
+
+### `InitialSyncTimeout` carries the last error
+
+`X509SourceError::InitialSyncTimeout` and `JwtSourceError::InitialSyncTimeout` are
+non-exhaustive struct variants with `last_error: Option<Box<Self>>`, the latest
+recoverable failure before the timeout, such as the agent refusing the connection.
+`Display` and `source()` include it.
+
+```rust
+// 0.19
+Err(X509SourceError::InitialSyncTimeout) => ...
+
+// 0.20
+Err(X509SourceError::InitialSyncTimeout { last_error, .. }) => {
+    eprintln!("no SVID before the timeout; last error: {last_error:?}");
+}
+```
+
+See [Workload API startup](workload-api-startup.md) for how the timeout and retries work.
+
+### `SPIFFE_ENDPOINT_SOCKET` is read once, at `build()`
+
+Without `.endpoint(...)` or `.client_factory(...)`, source `build()` reads
+`SPIFFE_ENDPOINT_SOCKET` once, before connecting, and uses that endpoint for the life
+of the source. An unset or invalid value fails `build()` immediately, with
+`Source(MissingEndpointSocket)`, `Source(NotUnicodeEndpointSocket(_))` or
+`Source(Endpoint(_))`, instead of retrying until the initial sync times out. An agent
+that isn't reachable yet is still retried.
+
+### Other source changes
+
+* `x509_source::ReconnectConfig`, `jwt_source::ReconnectConfig` and the root aliases
+  `X509ReconnectConfig` and `JwtReconnectConfig` are no longer public. Set the backoff
+  with the builders' `reconnect_backoff(min, max)`.
+* `ResourceLimitExceeded` is non-exhaustive on both source errors: match
+  `{ kind, limit, actual, .. }`.
+* `X509Source` publishes a new context, with a new revision, when the Workload API's
+  default SVID changes, even if a custom SVID picker still selects the same credential.
+  Code that waits for updates may see a revision whose selected SVID didn't change.
+* New: `X509SourceState::last_rejection()` and `consecutive_rejections()`, and the same
+  on `JwtSourceState`, report Workload API responses the source rejected. A rejection
+  keeps the current material, except an empty bundle (see below). Alert on them, or on
+  the `update_rejected` metric; `is_healthy()` doesn't look at them.
+
+### An empty X.509 bundle drops that trust domain's bundle
+
+`X509Source` no longer keeps trusting a trust domain's previous bundle after an
+`X509SVIDResponse` in which an SVID of that trust domain has an empty `bundle`, as the
+Workload API specification requires. The response is still rejected (`last_rejection()`
+reports `MissingRequiredField` for `X509SVID.bundle`), but the source replaces the held
+bundle of the trust domain named by that SVID's `spiffe_id`, local or federated, with
+an empty one. If that ID can't be read, every held SVID's trust domain is emptied.
+Until a valid complete response arrives:
+
+* `bundle_for_trust_domain` returns a bundle with no authorities for that trust domain,
+  and `svid::x509::verify_chain` fails for its peers with `X509SvidError::InvalidChain`;
+* `spiffe-rustls` configurations reject its peers with `NoBundle`, and keep presenting
+  their SVID;
+* `is_healthy()` returns `false` if it is the selected SVID's trust domain: it now also
+  requires that trust domain to have a bundle with at least one authority;
+* the revision advances with an update notification.
+
+The rest of the rejected response is not applied: the held SVIDs and every other bundle
+keep their last accepted values, and a withdrawal stays in place. The rejection is
+recorded as `MetricsErrorKind::UpdateRejected` instead of `StreamError`, and the stream
+stays open instead of reconnecting. SPIRE builds the field from the local bundle's
+authorities, which are not empty in normal operation, so this affects only
+non-conforming servers. Malformed and over-limit responses, and an empty `svids` list,
+still keep the last accepted material.
+
+### An empty JWT bundle map drops the JWT bundles
+
+`JwtSource` no longer keeps trusting its previous JWT bundles after a
+`FetchJWTBundles` response with an empty `bundles` map, as the Workload API
+specification requires. The response is still rejected (`last_rejection()` reports
+`MissingRequiredField`), but the source then holds an empty bundle set until a valid
+complete response arrives: `bundle_for_trust_domain` returns `None`,
+`JwtSvid::parse_and_validate` fails, `is_healthy()` returns `false`, and the revision
+advances with an update notification. SPIRE always sends the local trust domain's
+bundle, so this affects only non-conforming servers. Malformed and over-limit responses
+still keep the last accepted bundles.
+
+## 2. JWT-SVIDs
+
+### `FromStr` is removed
+
+`token.parse::<JwtSvid>()` parsed a token without verifying its signature, but read like
+validation. Choose explicitly:
+
+```rust
+// 0.19
+let svid: JwtSvid = token.parse()?;
+
+// 0.20, for a token from a trusted source, such as the Workload API
+let svid = JwtSvid::parse_insecure(token)?;
+
+// 0.20, for a token a peer sent you: verifies the signature and the audience
+let svid = JwtSvid::parse_and_validate(token, &bundles, &["my-audience"])?;
+```
+
+### Times are `SystemTime`
+
+`JwtSvid::expiry()` and `Claims::exp()` return `std::time::SystemTime` instead of
+`time::OffsetDateTime` and `i64`, and `time` is no longer a public dependency. Parsing
+rejects an `exp` that `SystemTime` can't represent with `JwtSvidError::InvalidExpiration`.
+
+```rust
+use std::time::UNIX_EPOCH;
+
+// 0.19
+let unix_seconds: i64 = svid.claims().exp();
+
+// 0.20
+let unix_seconds = svid.claims().exp().duration_since(UNIX_EPOCH)?.as_secs();
+```
+
+`Claims` also gains `nbf()`, `iat()`, `iss()`, `jti()` and `claim(name)`. Trust them only
+after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload API.
+
+### `Claims` has no serde implementations
+
+`Claims` no longer implements `Serialize` or `Deserialize`. Get the claims of a parsed
+`JwtSvid` with `claims()`, and read individual claims with the accessors above.
+
+### One JWT-SVID fetch API
+
+`WorkloadApiClient`'s JWT-SVID fetches take the same arguments as `JwtSource`'s, with no
+`Option`, so the same call compiles against both:
+
+| 0.19 | 0.20 |
+| --- | --- |
+| `client.fetch_jwt_svid(aud, None)` | `client.fetch_jwt_svid(aud)` |
+| `client.fetch_jwt_svid(aud, Some(&id))` | `client.fetch_jwt_svid_for(aud, &id)` |
+| `client.fetch_all_jwt_svids(aud, None)` | `client.fetch_all_jwt_svids(aud)` |
+| `client.fetch_all_jwt_svids(aud, Some(&id))` | `client.fetch_all_jwt_svids_for(aud, &id)` |
+| `client.fetch_jwt_svid_by_hint(aud, None, hint)` | `client.fetch_jwt_svid_by_hint(aud, hint)` |
+| `client.fetch_jwt_token(aud, None)` | `client.fetch_jwt_svid(aud).await?.token()` |
+| `client.fetch_jwt_token(aud, Some(&id))` | `client.fetch_jwt_svid_for(aud, &id).await?.token()` |
+| `source.fetch_jwt_svid_with_id(aud, None)` (deprecated) | `source.fetch_jwt_svid(aud)` |
+| `source.fetch_jwt_svid_with_id(aud, Some(&id))` (deprecated) | `source.fetch_jwt_svid_for(aud, &id)` |
+
+* `fetch_jwt_svid_by_hint` lost its SPIFFE ID argument, because the hint selects the
+  SVID. If you passed `Some(&id)`, compare `svid.spiffe_id()` with it, or call
+  `fetch_all_jwt_svids_for(aud, &id)` and select by `hint()`.
+* `fetch_jwt_token` is removed. It returned the bearer token as a plain `String`, which
+  isn't zeroized and which `Debug` prints, without checking its audience or subject.
+  Keep the `JwtSvid` while you use its `token()`. A response that `fetch_jwt_token`
+  returned and the typed fetch rejects, such as a token for an unrequested audience,
+  now fails.
+* `JwtSource::fetch_jwt_svid_with_id` still works, and is removed at the earliest in the
+  next scheduled breaking release.
+
+### Audiences are checked
+
+* **Offline verification** (`parse_and_validate`) requires an `aud` claim and an exact,
+  case-sensitive match of the expected audience, after the signature is verified.
+* **Workload API fetches** that return a `JwtSvid` reject the response with
+  `WorkloadApiError::InvalidResponseField { field: "JWTSVID.svid.aud" }` when a token's
+  `aud` holds a value you didn't request. A token for a subset of the requested
+  audiences is accepted. This is stricter than go-spiffe, which accepts a token that
+  shares any one audience with the request. SPIRE returns the requested list, so SPIRE
+  deployments are unaffected.
+* **Requests** are checked before they are sent: an empty audience list, or an empty
+  value in it such as `["receiver", ""]`, fails with the new
+  `WorkloadApiError::EmptyAudience`, and more than
+  `svid::jwt::MAX_JWT_AUDIENCE_COUNT` (32) values fail with the new
+  `WorkloadApiError::TooManyAudiences { count, .. }`. `JwtSource` wraps both in
+  `FetchJwtSvid`. Filter out empty values before the call.
+* Typed fetches also reject a token whose subject differs from the requested SPIFFE ID.
+
+### Other JWT changes
+
+* JWT-SVID parsing rejects tokens over 176,130 bytes and signature segments over 1,366
+  encoded bytes, before decoding, and rejects a JOSE header or claim set that is a JSON
+  array.
+* `parse_and_validate` returns `JwtSvidError::AmbiguousCryptoProvider` instead of
+  panicking when another crate enables a second `jsonwebtoken` backend. Run
+  `cargo tree -e features -i jsonwebtoken` to find it.
+* `jsonwebtoken` is upgraded to 12.
+
+## 3. Errors no longer echo untrusted text
+
+Errors and library logs no longer include text an attacker or the environment controls:
+
+| Error | 0.20 |
+| --- | --- |
+| `GrpcStatusError`, and the errors that wrap it (`TransportError::Status`, `WorkloadApiError::Transport`, `X509SourceError`, `JwtSourceError`) | Format as `gRPC status {code}`; `Debug` shows `message: <redacted>`. `source()` is no longer the `tonic::Status` |
+| `WorkloadApiError::PermissionDenied` | Formats as `permission denied` |
+| `WorkloadApiError::NotUnicodeEndpointSocket` | Doesn't show the `SPIFFE_ENDPOINT_SOCKET` value |
+| `JwtSvidError::InvalidJson`, `InvalidJoseHeader` | Carry the new `JwtSvidJsonError`, with only `kind()`, `line()` and `column()` |
+| `JwtSvidError::AuthorityNotFound` | `Display` and `Debug` don't show the key ID |
+
+Classify gRPC failures with `GrpcStatusError::code()`, as before. To read the agent's
+text, call `GrpcStatusError::message()` or read the `PermissionDenied` field, and
+sanitize it before logging it. A JSON error no longer has a parser message; decode the
+token yourself to inspect the reported position.
+
+## 4. Removed items
+
+| Removed | Use instead |
+| --- | --- |
+| `X509BundleSet::bundle_for`, `JwtBundleSet::bundle_for` (deprecated since 0.9) | `get` or `get_ref` |
+| `impl FromStr for JwtSvid` | `JwtSvid::parse_insecure` or `JwtSvid::parse_and_validate` |
+| `WorkloadApiClient::fetch_jwt_token` | `fetch_jwt_svid(aud)` or `fetch_jwt_svid_for(aud, &id)`, then `token()` |
+| `ReconnectConfig` types | the builders' `reconnect_backoff(min, max)` |
+| `Serialize`/`Deserialize` for `Claims` | `JwtSvid::claims()` and its accessors |
+
+Deprecated, and removed at the earliest in the next scheduled breaking release:
+
+| Deprecated | Use instead |
+| --- | --- |
+| `X509Source::shutdown_configured`, `JwtSource::shutdown_configured` | `shutdown()` |
+| `JwtSource::fetch_jwt_svid_with_id` | `fetch_jwt_svid` or `fetch_jwt_svid_for` |
+
+## 5. Stricter certificates and parsing
+
+These reject input that 0.19 accepted. A conforming SPIRE deployment sends none of it.
+
+* Certificates with unsigned bytes outside their `tbsCertificate` are rejected with
+  `CertificateError::ParseX509Certificate`: bytes after `signatureValue`, an outer
+  `signatureAlgorithm` that differs from the one inside `tbsCertificate`, or a
+  non-minimal length on the outer SEQUENCE or one of its members. This applies to
+  `Certificate::try_from`, `cert::spiffe_id_from_der`, `X509Svid::parse_from_der`,
+  `X509Bundle::parse_from_der`, `from_x509_authorities` and `add_authority`, and so to
+  SVIDs and bundles in Workload API responses. Go accepts bytes after `signatureValue`,
+  so a certificate go-spiffe loads can be rejected here; fix the issuer that pads its
+  certificates.
+* `svid::x509::verify_chain` applies a bundle authority's `pathLenConstraint`: an
+  authority with `pathLenConstraint` `n` anchors only paths with at most `n`
+  intermediates, counting every intermediate. A longer path fails with
+  `X509VerificationErrorKind::PathTooLong` when that is the most specific failure, and
+  another path may still verify. An authority whose path length can't be read is
+  skipped.
+
+* Unix endpoint paths are percent-decoded once; malformed escapes, encoded slashes, NUL,
+  control characters, leading or trailing spaces and empty user info are rejected. Don't
+  decode the path yourself, and write a literal `%` in a socket name as `%25`.
+* Malformed URI SAN entries, and trailing data inside Basic Constraints, Key Usage and
+  Subject Alternative Name extensions, are rejected.
+* Workload API bundle maps are rejected when a key is a SPIFFE ID with a path, or two
+  keys name the same trust domain. X.509 contexts also reject a federated bundle for the
+  local trust domain. The source keeps its last accepted material.
+
+## 6. `spire-api` 0.12
+
+`spire-api` 0.12 builds on `spiffe` 0.20 and has breaking changes of its own. The main
+ones:
+
+* `DelegatedIdentityClient::fetch_jwt_svids` applies the audience rules above: it
+  rejects more than 32 audiences before the request, rejects a returned token whose
+  `aud` holds a value you didn't request, and fails with `MissingRequiredField` on a
+  response with no JWT-SVID. It takes the audience as any iterator of strings; drop a
+  turbofish such as `fetch_jwt_svids::<String>(...)`.
+* `DelegatedIdentityError::Transport` no longer includes the agent's status message: it
+  formats as `gRPC status {code}`. Read the message with `GrpcStatusError::message()`
+  and treat it as untrusted.
+* `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and
+  `UnixPid::get()`.
+* `Selector::Generic` is a struct variant: write `Generic { kind, value }` instead of
+  `Generic((kind, value))`.
+
+The [`spire-api` CHANGELOG](../spire-api/CHANGELOG.md) has the complete list.

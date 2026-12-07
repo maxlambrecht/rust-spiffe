@@ -26,12 +26,21 @@ prost = "0.14"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 env_logger = "0.11.8"
 
+# Recipes without a TLS crate for tonic or axum: the TLS handshake runs in
+# spiffe-rustls-tokio, and these crates connect it to the HTTP stack. tonic
+# already depends on each of them.
+spiffe-rustls-tokio = { version = "0.7", path = "../spiffe-rustls-tokio" }
+tokio-rustls = { version = "0.26", default-features = false }
+tokio-stream = { version = "0.1", default-features = false }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service", "http1", "http2"] }
+axum = { version = "0.8", default-features = false }
+tower = { version = "0.5", features = ["util"] }
+
 [dev-dependencies]
 # Turns on aws-lc-rs next to ring, as a repository-root build does through
 # feature unification, so the test sees both backends compiled in.
 spiffe-rustls = { version = "0.11", path = "../spiffe-rustls", default-features = false, features = ["aws-lc-rs"] }
 futures = { version = "0.3", default-features = false }
-tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

@@ -264,14 +264,20 @@ impl ServerConfigBuilder {
     ///
     /// TLS session resumption (stateful session caching and TLS 1.3 session
     /// tickets) is **disabled by default**. rustls does not re-invoke the
-    /// client certificate verifier on a resumed handshake, so resumption would
-    /// let a session outlive its SVID's (deliberately short) expiry, and
-    /// bypass a bundle or authorizer change (e.g. defederation, a tightened
-    /// allow list) until the cached session/ticket ages out. SPIRE's own TLS
-    /// server endpoint disables session tickets for the same reason. If you
-    /// understand this trade-off and want resumption for its performance
-    /// benefit, re-enable it via [`Self::config_customizer`] by setting
-    /// `cfg.session_storage` and `cfg.send_tls13_tickets`.
+    /// client certificate verifier on a resumed handshake, and the resumed
+    /// connection keeps the client certificate of the original one. With
+    /// resumption, a client would keep its identity past its SVID's
+    /// (deliberately short) expiry and past any bundle or authorizer change
+    /// (e.g. defederation, a tightened allow list) for as long as it keeps
+    /// resuming. The session does not age out: every resumed TLS 1.3
+    /// handshake issues new tickets, a TLS 1.2 server with a ticketer issues
+    /// a new ticket on each resumption (`Ticketer::new()` tickets last 12
+    /// hours), and TLS 1.2 sessions in rustls's default
+    /// `ServerSessionMemoryCache` have no lifetime. A client that reconnects
+    /// before its latest ticket expires is never verified again. SPIRE's own TLS server endpoint disables
+    /// session tickets for the same reason. Re-enabling resumption through
+    /// [`Self::config_customizer`], by setting `cfg.session_storage`,
+    /// `cfg.send_tls13_tickets` or `cfg.ticketer`, accepts that exposure.
     ///
     /// # Errors
     ///
