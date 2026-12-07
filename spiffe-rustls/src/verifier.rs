@@ -1195,6 +1195,9 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         let Ok(snap) = self.provider.current_material() else {
             return Vec::new();
         };
+        if snap.roots_by_td.is_empty() {
+            return schemes_without_roots(&self.crypto);
+        }
 
         advertised_verify_schemes(
             "server verifier",
@@ -1519,6 +1522,9 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         let Ok(snap) = self.provider.current_material() else {
             return Vec::new();
         };
+        if snap.roots_by_td.is_empty() {
+            return schemes_without_roots(&self.crypto);
+        }
 
         advertised_verify_schemes(
             "client verifier",
@@ -1529,6 +1535,16 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
             |td| self.supported_schemes_cached(td),
         )
     }
+}
+
+/// Signature schemes to advertise when no trust domain has roots.
+///
+/// That happens only after `X509Source` drops its local bundle (an SVID with an empty
+/// `bundle`). Every per-trust-domain verifier would advertise the provider's schemes, so
+/// advertise those: the handshake then reaches certificate verification, which rejects the
+/// peer with `NoBundle`, the same as when another trust domain still has roots.
+fn schemes_without_roots(crypto: &CryptoProvider) -> Vec<SignatureScheme> {
+    crypto.signature_verification_algorithms.supported_schemes()
 }
 
 /// Computes the signature schemes to advertise during TLS handshake.

@@ -185,6 +185,25 @@ and rejected malformed/over-limit updates retain previously accepted permission.
 Shutdown is terminal and distinct from withdrawal. Already acquired `Arc`
 credentials remain owned by their callers.
 
+Malformed and over-limit updates are rejected and keep the last accepted material.
+A response whose SVID has an empty `bundle`, which the client reports as
+`MissingRequiredField`, is also rejected, but `X509Source` replaces the held bundle of
+the trust domain named by that SVID's `spiffe_id` with an empty one, whether a held
+SVID is in that trust domain or it is only federated: the Workload API says to discard
+a response with an empty mandatory field and forbids keeping previous values after an
+empty one. If that SPIFFE ID can't be read, the bundles of all held SVIDs' trust
+domains are emptied instead. This is the one rejection that removes trust. The rest of
+the response is not applied: the source keeps its SVIDs, and every other bundle keeps
+its last accepted value even if the response's `federated_bundles` omits it. go-spiffe
+instead installs the whole response as a successful update with no error or
+diagnostic, so its bundle set becomes the response's. Peers of the emptied trust domain
+then fail validation (`spiffe-rustls` rejects them with `NoBundle` and keeps presenting
+the SVID), with a new revision and notification, until a valid complete response
+arrives; `is_healthy()` returns `false` when that is the selected SVID's trust domain.
+SPIRE fills the field from the local bundle's X.509 authorities, which are never empty
+in normal operation. As with `JwtSource`, `source.state().last_rejection()` and
+`consecutive_rejections()` report rejected responses until the next accepted one.
+
 For most X.509-based workloads, `X509Source` provides a higher-level API.
 
 ---

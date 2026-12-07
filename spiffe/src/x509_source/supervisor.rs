@@ -4,6 +4,7 @@ use super::limits::validate_context;
 use super::metrics::MetricsRecorder;
 use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
+use crate::workload_api::client::X509ContextUpdateError;
 use crate::workload_api::error::WorkloadApiError;
 use crate::workload_api::supervisor_common::{
     self, ErrorKey, ErrorTracker, StreamPhase, MAX_CONSECUTIVE_SAME_ERROR,
@@ -91,10 +92,10 @@ pub(super) async fn try_connect_stream(
     supervisor_id: Option<u64>,
     source: Option<&Inner>,
 ) -> Result<
-    impl futures::Stream<Item = Result<X509Context, WorkloadApiError>> + Send + 'static + use<>,
+    impl futures::Stream<Item = Result<X509Context, X509ContextUpdateError>> + Send + 'static + use<>,
     WorkloadApiError,
 > {
-    match client.stream_x509_contexts().await {
+    match client.stream_x509_context_updates().await {
         Ok(s) => {
             let id_suffix = supervisor_id.map_or_else(String::new, |id| format!(", id={id}"));
 
@@ -311,6 +312,8 @@ async fn try_sync_once(
             Ok((Arc::new(ctx), selected_svid))
         }
         Some(Err(e)) => {
+            // Initial sync retries any rejected response, so it needs only the client error.
+            let e = WorkloadApiError::from(e);
             // Record StreamError (or NoIdentityIssued) for stream read errors.
             if e.is_invalid_argument() || e.is_unimplemented() {
                 warn!(
@@ -492,12 +495,12 @@ impl Inner {
     }
 
     /// Processes stream updates until the stream ends, errors, or cancellation is requested.
-    async fn process_stream_updates(
+    ///
+    /// Tests may feed client errors directly; an `X509SVID.bundle` field error then names no
+    /// trust domain.
+    async fn process_stream_updates<E: Into<X509ContextUpdateError>>(
         &self,
-        stream: &mut (impl futures::Stream<Item = Result<X509Context, WorkloadApiError>>
-                  + Unpin
-                  + Send
-                  + 'static),
+        stream: &mut (impl futures::Stream<Item = Result<X509Context, E>> + Unpin + Send + 'static),
         cancellation_token: &CancellationToken,
         supervisor_id: u64,
     ) -> StreamResult {
@@ -514,7 +517,7 @@ impl Inner {
                 v = stream.next() => v,
             };
 
-            match item {
+            match item.map(|item| item.map_err(Into::into)) {
                 Some(Ok(ctx)) => {
                     match self.apply_update(Arc::new(ctx)) {
                         Ok(ApplyUpdateResult::Applied) => {
@@ -556,7 +559,29 @@ impl Inner {
                         }
                     }
                 }
-                Some(Err(e)) => {
+                Some(Err(X509ContextUpdateError::EmptySvidBundle(trust_domains))) => {
+                    // An empty SVID bundle is rejected but drops the bundles it was for; the
+                    // stream stays open, as for `JwtSource`'s empty bundle map. A drop is
+                    // always logged: it needs held authorities first, so it can't repeat
+                    // without an accepted update.
+                    let dropped = self.reject_empty_svid_bundle(trust_domains.as_deref());
+                    let should_warn =
+                        update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
+                    match (dropped, should_warn) {
+                        (true, _) => {
+                            warn!(
+                                "Rejected X509 context update: missing X509SVID.bundle; \
+                                 dropped the held bundle of its trust domain"
+                            );
+                        }
+                        (false, true) => {
+                            warn!("Rejected X509 context update: missing X509SVID.bundle");
+                        }
+                        (false, false) => {}
+                    }
+                    self.record_error(MetricsErrorKind::UpdateRejected);
+                }
+                Some(Err(X509ContextUpdateError::Other(e))) => {
                     if let Some(reason) = response_rejection(&e) {
                         self.publish_rejection(reason);
                     }
@@ -857,6 +882,273 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_local_bundle_response_drops_local_trust_until_accepted() {
+        use crate::x509_source::X509UpdateRejection;
+        use crate::BundleSource as _;
+        use tokio::sync::Semaphore;
+
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let federated_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
+        let local = TrustDomain::new("example.org").unwrap();
+        let federated = TrustDomain::new("federated.example.org").unwrap();
+        let with_federation = |bundle: &[u8]| {
+            let mut response = x509_svid_response(bundle);
+            response
+                .federated_bundles
+                .insert(federated.to_string(), federated_authority.to_vec().into());
+            response
+        };
+        let (endpoint, _calls) = spawn_fetch_x509_svid_server(vec![
+            with_federation(authority),
+            with_federation(&[]),
+            with_federation(&[]),
+            with_federation(authority),
+        ])
+        .await;
+        let permits = Arc::new(Semaphore::new(1));
+        let factory: ClientFactory = {
+            let permits = Arc::clone(&permits);
+            Arc::new(move || {
+                let permits = Arc::clone(&permits);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    permits.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            X509Source::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+        let initial = source.state();
+        let held_svid = initial.svid().unwrap();
+        let held_federated = source.bundle_for_trust_domain(&federated).unwrap();
+        assert!(held_federated.is_some());
+        let updates = source.updated();
+        let rejection = X509UpdateRejection::MissingRequiredField {
+            field: "X509SVID.bundle",
+        };
+
+        // Workload API §4.4: the empty value must not leave the previous local bundle in use.
+        // The mock agent sends one response per call, then ends the stream.
+        for count in [1, 2] {
+            permits.add_permits(1);
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::UpdateRejected)
+            );
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::StreamEnded)
+            );
+            let state = source.state();
+            assert_eq!(state.last_rejection(), Some(rejection));
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(
+                state.revision(),
+                1,
+                "only the first empty bundle drops material"
+            );
+            assert_eq!(updates.last(), 1);
+            assert!(state.withdrawal().is_none());
+            let bundle = source
+                .bundle_for_trust_domain(&local)
+                .unwrap()
+                .expect("an empty bundle stays for the local trust domain");
+            assert_eq!(bundle.authorities(), []);
+            // The rejected response is not adopted: identity and federation are kept.
+            assert!(Arc::ptr_eq(&state.svid().unwrap(), &held_svid));
+            assert_eq!(
+                source.bundle_for_trust_domain(&federated).unwrap(),
+                held_federated
+            );
+            assert!(!source.is_healthy());
+        }
+
+        permits.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::StreamEnded)
+        );
+        let state = source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!(state.consecutive_rejections(), 0);
+        assert_eq!(state.revision(), 2);
+        let bundle = source.bundle_for_trust_domain(&local).unwrap().unwrap();
+        let authorities: Vec<&[u8]> = bundle.authorities().iter().map(AsRef::as_ref).collect();
+        assert_eq!(authorities, [authority.as_slice()]);
+        assert!(source.is_healthy());
+        source.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_on_a_federated_trust_domain_svid_drops_that_trust_domain() {
+        use crate::BundleSource as _;
+        use tokio::sync::Semaphore;
+
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let federated_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
+        let local = TrustDomain::new("example.org").unwrap();
+        let federated = TrustDomain::new("federated.example.org").unwrap();
+        let mut initial = x509_svid_response(authority);
+        initial
+            .federated_bundles
+            .insert(federated.to_string(), federated_authority.to_vec().into());
+        // A second SVID in the federated trust domain arrives with an empty bundle, and the
+        // response carries no `federated_bundles`.
+        let mut rejected = x509_svid_response(authority);
+        let mut federated_svid = rejected.svids.first().unwrap().clone();
+        federated_svid.spiffe_id = "spiffe://federated.example.org/peer".into();
+        federated_svid.bundle = Vec::new().into();
+        rejected.svids.push(federated_svid);
+        let (endpoint, _calls) = spawn_fetch_x509_svid_server(vec![initial, rejected]).await;
+        let permits = Arc::new(Semaphore::new(1));
+        let factory: ClientFactory = {
+            let permits = Arc::clone(&permits);
+            Arc::new(move || {
+                let permits = Arc::clone(&permits);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    permits.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            X509Source::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+        let held_local = source.bundle_for_trust_domain(&local).unwrap();
+
+        permits.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::UpdateRejected)
+        );
+        let state = source.state();
+        assert_eq!(state.revision(), 1);
+        let bundle = source.bundle_for_trust_domain(&federated).unwrap().unwrap();
+        assert_eq!(
+            bundle.authorities(),
+            [],
+            "the empty value replaces the old one"
+        );
+        assert_eq!(source.bundle_for_trust_domain(&local).unwrap(), held_local);
+        assert!(
+            source.is_healthy(),
+            "the selected SVID's trust domain is intact"
+        );
+        source.shutdown().await;
+    }
+
+    /// The client's error for an `X509SVID` with an empty `bundle`. It names no trust domain,
+    /// so the source clears the held SVIDs' (local) trust domain.
+    const fn empty_local_bundle() -> WorkloadApiError {
+        WorkloadApiError::MissingRequiredField {
+            field: crate::workload_api::client::X509_SVID_BUNDLE_FIELD,
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_local_bundle_is_an_update_rejection_and_the_stream_stays_open() {
+        let initial =
+            context_with_bundle(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let recorded = Arc::new(RecordedErrors::default());
+        let metrics: Arc<dyn MetricsRecorder> = Arc::<RecordedErrors>::clone(&recorded);
+        let source = X509Source::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            Some(metrics),
+            None,
+        );
+        let cancel = CancellationToken::new();
+
+        // As for `JwtSource`'s empty bundle map: an update rejection, not a stream error.
+        let mut stream =
+            futures::stream::iter([Err(empty_local_bundle()), Ok(initial.as_ref().clone())]);
+        let result = source
+            .inner_for_test()
+            .process_stream_updates(&mut stream, &cancel, 1)
+            .await;
+        assert!(
+            result.had_valid_item,
+            "a later item on the same stream is read"
+        );
+        assert_eq!(
+            recorded.take(),
+            [
+                MetricsErrorKind::UpdateRejected,
+                MetricsErrorKind::StreamEnded
+            ]
+        );
+        let state = source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!((state.revision(), source.updated().last()), (2, 2));
+        assert_eq!(state.context().unwrap().as_ref(), initial.as_ref());
+    }
+
+    #[tokio::test]
+    async fn empty_local_bundle_under_withdrawal_drops_trust_without_a_revision() {
+        let initial =
+            context_with_bundle(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let source = X509Source::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        let cancel = CancellationToken::new();
+
+        for (id, item) in [
+            (1, Err(WorkloadApiError::NoIdentityIssued)),
+            (2, Err(empty_local_bundle())),
+        ] {
+            let mut stream = futures::stream::iter([item]);
+            source
+                .inner_for_test()
+                .process_stream_updates(&mut stream, &cancel, id)
+                .await;
+        }
+        let state = source.state();
+        assert_eq!((state.revision(), source.updated().last()), (1, 1));
+        assert!(state.withdrawal().is_some());
+        state.context().unwrap_err();
+        assert_eq!(
+            state.last_rejection(),
+            Some(X509UpdateRejection::MissingRequiredField {
+                field: "X509SVID.bundle"
+            })
+        );
+        assert_eq!(state.consecutive_rejections(), 1);
+
+        let mut recovery =
+            futures::stream::iter([Ok::<_, WorkloadApiError>(initial.as_ref().clone())]);
+        source
+            .inner_for_test()
+            .process_stream_updates(&mut recovery, &cancel, 3)
+            .await;
+        let state = source.state();
+        assert_eq!((state.revision(), source.updated().last()), (2, 2));
+        assert_eq!(state.context().unwrap().as_ref(), initial.as_ref());
+        assert_eq!(state.last_rejection(), None);
+    }
+
+    #[tokio::test]
     async fn malformed_update_retains_snapshot_without_notification_and_next_update_recovers() {
         let old_authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
         let new_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
@@ -871,8 +1163,10 @@ mod tests {
         );
         let cancel = CancellationToken::new();
 
+        // Conflicting local bundles. An empty local bundle is the one rejection that
+        // drops trust; see `empty_local_bundle_response_drops_local_trust_until_accepted`.
         let mut malformed_stream =
-            futures::stream::iter([Err(WorkloadApiError::MissingRequiredField {
+            futures::stream::iter([Err(WorkloadApiError::InvalidResponseField {
                 field: "X509SVID.bundle",
             })]);
         source
@@ -884,7 +1178,8 @@ mod tests {
         assert_eq!(source.updated().last(), 0);
         assert_eq!(source.state().consecutive_rejections(), 1);
 
-        let mut recovered_stream = futures::stream::iter([Ok(recovered.as_ref().clone())]);
+        let mut recovered_stream =
+            futures::stream::iter([Ok::<_, WorkloadApiError>(recovered.as_ref().clone())]);
         source
             .inner_for_test()
             .process_stream_updates(&mut recovered_stream, &cancel, 2)
@@ -953,7 +1248,8 @@ mod tests {
                 .process_stream_updates(&mut unavailable, &cancel, 3)
                 .await;
             source.svid().unwrap_err();
-            let mut recovery = futures::stream::iter([Ok(initial.as_ref().clone())]);
+            let mut recovery =
+                futures::stream::iter([Ok::<_, WorkloadApiError>(initial.as_ref().clone())]);
             source
                 .inner_for_test()
                 .process_stream_updates(&mut recovery, &cancel, 4)

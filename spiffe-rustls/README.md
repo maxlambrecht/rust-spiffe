@@ -166,7 +166,12 @@ A handshake loads the converted TLS material, then the source's current revision
 refuses to proceed if the source is already newer than the material. So once the
 source publishes a change, such as a removed bundle, no new handshake uses the old
 material. If converting new material fails, handshakes fail until a valid update
-arrives. Transport outages and rejected updates keep the accepted revision in use.
+arrives. Transport outages and rejected updates keep the accepted revision in use,
+except a response whose SVID has an empty `bundle`: the source then drops the bundle
+of that SVID's trust domain, local or federated, and publishes a new revision. Until
+a valid update arrives, the verifiers reject each peer of that trust domain with
+`NoBundle`, even when no other trust domain has roots, and configurations keep
+presenting the SVID, as go-spiffe does. `TlsStatus` stays available.
 
 Terminal closure has an explicit policy on each builder. `FailClosed` is the
 default: new acquisitions, and so new handshakes, fail once the source is shut down
@@ -204,7 +209,8 @@ status.changed().await?; // conversion/termination acknowledgment; changes coale
 Workload API responses it rejected since the last accepted one. They are reported,
 not enforced: a rejected response leaves the accepted revision in use, and the next
 accepted response clears them. Rejections do not notify `changed()`; read them with
-`current()`.
+`current()`. The exception is an SVID with an empty `bundle` (above): it advances the
+source revision, so `changed()` fires once the new material is applied.
 
 `current()` always reflects whether material is available now. `changed()` fires
 when the watcher publishes, so a stalled watcher can delay notifications but never
@@ -369,7 +375,7 @@ The verifiers report a failure to rustls in one of two forms, each wrapping a
 | Cause | `spiffe_rustls::Error` | `rustls::Error` | Alert sent to the peer |
 | --- | --- | --- | --- |
 | The peer's certificate is defective | `MissingSpiffeId`, `CertParse`, `InvalidLeaf` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
-| The peer's identity is not acceptable | `TrustDomainNotAllowed`, `NoBundle`, `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| The peer's identity is not acceptable | `TrustDomainNotAllowed`, `NoBundle` (including the local trust domain after the source drops its bundle), `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
 | This side cannot verify | `SourceClosed`, `PendingRevision`, `MaterialUnavailable`, and any other variant | `Other(_)` | `handshake_failure` |
 
 Rejections use `CertificateError::Other` because it's the only certificate error that
