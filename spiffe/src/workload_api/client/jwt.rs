@@ -46,6 +46,9 @@ impl WorkloadApiClient {
     /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
     /// returns an invalid or empty response. A subject or audience mismatch returns
     /// [`WorkloadApiError::InvalidResponseField`].
+    ///
+    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
+    /// sending a request.
     pub async fn fetch_jwt_svid<I>(
         &self,
         audience: I,
@@ -55,7 +58,7 @@ impl WorkloadApiClient {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        let audience = collect_audience(audience);
+        let audience = requested_audience(audience)?;
 
         #[cfg(test)]
         if let Some(fetch) = &self.jwt_fetch_hook {
@@ -89,6 +92,9 @@ impl WorkloadApiClient {
     /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
     /// returns an invalid or empty response. A subject or audience mismatch returns
     /// [`WorkloadApiError::InvalidResponseField`].
+    ///
+    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
+    /// sending a request.
     pub async fn fetch_all_jwt_svids<I>(
         &self,
         audience: I,
@@ -98,7 +104,7 @@ impl WorkloadApiClient {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        let audience = collect_audience(audience);
+        let audience = requested_audience(audience)?;
         let response = self.fetch_jwt(&audience, spiffe_id).await?;
 
         response
@@ -125,6 +131,9 @@ impl WorkloadApiClient {
     /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails, the Workload API response is
     /// invalid (including an audience mismatch, or a subject mismatch for an explicit
     /// SPIFFE ID), or no JWT-SVID with the requested hint is found.
+    ///
+    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
+    /// sending a request.
     pub async fn fetch_jwt_svid_by_hint<I>(
         &self,
         audience: I,
@@ -165,6 +174,9 @@ impl WorkloadApiClient {
     ///
     /// Returns a [`WorkloadApiError`] if the request fails or a required response
     /// field is missing or empty.
+    ///
+    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
+    /// sending a request.
     #[cfg(feature = "jwt")]
     pub async fn fetch_jwt_token<I>(
         &self,
@@ -176,7 +188,7 @@ impl WorkloadApiClient {
         I::Item: AsRef<str>,
     {
         let response = self
-            .fetch_jwt(&collect_audience(audience), spiffe_id)
+            .fetch_jwt(&requested_audience(audience)?, spiffe_id)
             .await?;
         response
             .svids
@@ -394,13 +406,19 @@ impl WorkloadApiClient {
     }
 }
 
-fn collect_audience<I>(audience: I) -> Vec<String>
+// Rejects an empty list before the request is sent: it is the caller's error, and
+// no token can be for none of the requested audiences.
+fn requested_audience<I>(audience: I) -> Result<Vec<String>, WorkloadApiError>
 where
     I: IntoIterator,
     I::Item: AsRef<str>,
 {
-    audience
+    let audience: Vec<String> = audience
         .into_iter()
         .map(|a| a.as_ref().to_owned())
-        .collect()
+        .collect();
+    if audience.is_empty() {
+        return Err(WorkloadApiError::EmptyAudience);
+    }
+    Ok(audience)
 }

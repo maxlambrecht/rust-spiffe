@@ -57,6 +57,7 @@ struct Responses {
     jwt: JwtsvidResponse,
     jwt_bundles: JwtBundlesResponse,
     validation: Option<Result<ValidateJwtsvidResponse, tonic::Status>>,
+    jwt_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
@@ -71,6 +72,9 @@ async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
                     streaming::<X509BundlesRequest, _>(req, responses.x509_bundles).await
                 }
                 "/SpiffeWorkloadAPI/FetchJWTSVID" => {
+                    responses
+                        .jwt_requests
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     unary::<JwtsvidRequest, _>(req, Ok(responses.jwt)).await
                 }
                 "/SpiffeWorkloadAPI/FetchJWTBundles" => {
@@ -964,19 +968,36 @@ async fn jwt_typed_methods_reject_unrequested_audience(aud: &str) {
         }
         response.svids.reverse();
     }
+}
 
-    // No requested audience matches no token.
-    let (client, _server) = client(Responses {
+// An empty audience list is the caller's error: it is rejected before the RPC,
+// for the raw token fetch too.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn jwt_fetches_reject_empty_audience_before_the_rpc() {
+    let responses = Responses {
         jwt: jwt(),
         ..Default::default()
-    })
-    .await;
-    assert!(matches!(
-        client.fetch_jwt_svid(Vec::<String>::new(), None).await,
-        Err(WorkloadApiError::InvalidResponseField {
-            field: "JWTSVID.svid.aud"
-        })
-    ));
+    };
+    let requests = std::sync::Arc::clone(&responses.jwt_requests);
+    let (client, _server) = client(responses).await;
+    let none = Vec::<String>::new;
+    let errors = [
+        client.fetch_jwt_svid(none(), None).await.err(),
+        client.fetch_all_jwt_svids(none(), None).await.err(),
+        client
+            .fetch_jwt_svid_by_hint(none(), None, "hint")
+            .await
+            .err(),
+        client.fetch_jwt_token(none(), None).await.err(),
+    ];
+    assert!(
+        errors
+            .iter()
+            .all(|error| matches!(error, Some(WorkloadApiError::EmptyAudience))),
+        "{errors:?}"
+    );
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[cfg(feature = "jwt-source")]
