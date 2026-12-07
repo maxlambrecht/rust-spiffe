@@ -78,13 +78,18 @@
 //! * `ring`: fall back to the `ring` provider. To use it instead of `aws-lc-rs`,
 //!   set `default-features = false, features = ["ring"]`.
 //!
-//! The features are additive: enabling both compiles, but then the builders have
-//! no single fallback and need a provider passed to them or a process default. The
-//! fallback sees only these features: a backend another crate enables on `rustls`
-//! directly does not count. To use another provider, such as a FIPS provider from
-//! another crate, disable default features and pass the provider to the builder or
-//! install it as the process default; no `ring` or `aws-lc-rs` code is then linked
-//! through `spiffe-rustls`.
+//! * `logging`, `tracing`: emit diagnostics through `log` or `tracing`.
+//!
+//! The backend features are additive: enabling both compiles, but then the
+//! builders have no single fallback and return [`Error::AmbiguousCryptoProvider`]
+//! unless a provider is passed to them or installed as the process default. The
+//! fallback sees only these two features: a backend another crate enables on
+//! `rustls` directly does not count, and rustls's `custom-provider` feature does
+//! not turn the fallback off. To use another provider, such as a FIPS provider from
+//! another crate, or to keep `spiffe-rustls` from using a compiled-in backend,
+//! disable default features and pass the provider to the builder or install it as
+//! the process default; no `ring` or `aws-lc-rs` code is then linked through
+//! `spiffe-rustls`.
 //!
 //! Libraries built on `spiffe-rustls` should depend on it with
 //! `default-features = false` and leave the backend to the application, optionally
@@ -92,8 +97,6 @@
 //! default compiles aws-lc-rs into every application that uses it.
 //!
 //! [aws-lc-rs requirements]: https://aws.github.io/aws-lc-rs/requirements/index.html
-//!
-//! * `logging`, `tracing`: emit diagnostics through `log` or `tracing`.
 
 #![cfg_attr(
     test,

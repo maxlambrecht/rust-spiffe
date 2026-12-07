@@ -519,18 +519,27 @@ is installed.
 Step 3 depends only on `spiffe-rustls`'s own `ring` and `aws-lc-rs` features. A backend
 that another crate enables on `rustls` directly (your own `rustls` dependency, tonic's
 `tls-ring`, or `tonic-rustls`, which always enables ring) is invisible to it: with default
-features, `spiffe-rustls` uses aws-lc-rs even when rustls also has ring.
+features, `spiffe-rustls` uses aws-lc-rs even when rustls also has ring. If something
+enables `spiffe-rustls`'s own `ring` feature as well, both of its features are on and step 3
+returns `Error::AmbiguousCryptoProvider`.
+
+rustls's `custom-provider` feature does not turn this fallback off. To keep
+`spiffe-rustls` from using a compiled-in backend, disable its default features and pass or
+install the provider.
 
 ### Upgrading from 0.11 with ring
 
-0.11 enabled `ring` by default; 0.12 enables `aws-lc-rs`. If anything in your dependency
-graph enables rustls's `ring` feature and you upgrade without changing features, `rustls`
-gets both backends:
+0.11 enabled `ring` by default; 0.12 enables `aws-lc-rs`. If another crate in your
+dependency graph enables rustls's `ring` feature (your own `rustls`, tonic's `tls-ring`, or
+`tonic-rustls`) and you upgrade without changing features, `rustls` gets both backends:
 
 * your application's own `rustls::ClientConfig::builder()` and `ServerConfig::builder()`
   panic at runtime, because rustls can't choose a provider from its features;
-* `spiffe-rustls` uses aws-lc-rs for its configurations unless a provider is passed to the
-  builder or installed as the process default.
+* `spiffe-rustls`, whose own `ring` feature stays off, uses aws-lc-rs for its
+  configurations unless a provider is passed to the builder or installed as the process
+  default. If its own `ring` feature is enabled as well, for example by a library that
+  depends on it with `features = ["ring"]`, its builders return
+  `Error::AmbiguousCryptoProvider` instead.
 
 Check which backends `rustls` has:
 
@@ -538,19 +547,21 @@ Check which backends `rustls` has:
 cargo tree -e features -i rustls
 ```
 
-If both `rustls feature "ring"` and `rustls feature "aws_lc_rs"` appear, fix it in one of
-two ways:
-
-* stay on ring with `spiffe-rustls = { version = "0.12", default-features = false,
-  features = ["ring"] }`, so `spiffe-rustls` no longer adds aws-lc-rs;
-* or install a process default at startup, before building any rustls configuration. Both
-  your own rustls builders and `spiffe-rustls` then use it:
+If both `rustls feature "ring"` and `rustls feature "aws_lc_rs"` appear, install a process
+default at startup, before building any rustls configuration. Your own rustls builders and
+`spiffe-rustls` then use it, whatever enabled the second backend:
 
 ```rust
 rustls::crypto::ring::default_provider()
     .install_default()
     .expect("no process-default crypto provider is installed yet");
 ```
+
+To keep aws-lc-rs out of the build instead, use `spiffe-rustls = { version = "0.12",
+default-features = false, features = ["ring"] }`. That removes only the aws-lc-rs that
+`spiffe-rustls` adds. It fixes the panic only if no other dependency enables rustls's
+`aws_lc_rs` (a default `rustls = "0.23"` does) and no other crate depends on `spiffe-rustls`
+with default features; run `cargo tree -e features -i rustls` again to check.
 
 Before 0.12, `spiffe-rustls` also installed a process default the first time a builder ran.
 An application that relied on that while both backends were enabled needs the same
@@ -684,8 +695,9 @@ gRPC/protobuf dependencies into the library.
 
 `tonic-rustls` 0.3 always enables rustls's `ring` backend. Use
 `spiffe-rustls = { version = "0.12", default-features = false, features = ["ring"] }` next to
-it, as the example crate does, so `rustls` keeps a single backend; otherwise see
-[Upgrading from 0.11 with ring](#upgrading-from-011-with-ring). The examples also pass the
+it, as the example crate does, so `spiffe-rustls` adds no aws-lc-rs. If another dependency
+still enables rustls's `aws_lc_rs` (a default `rustls = "0.23"` does), install a process
+default; see [Upgrading from 0.11 with ring](#upgrading-from-011-with-ring). The examples also pass the
 ring provider with `crypto_provider(...)`, so they keep working when another crate in the
 build enables aws-lc-rs.
 
