@@ -339,7 +339,7 @@ where
     let time = unix_time(options.time.unwrap_or_else(SystemTime::now))?;
 
     let leaf = Certificate::try_from(leaf_der.as_ref())?;
-    let (spiffe_id, _expiry) = validate_leaf_certificate(&leaf)?;
+    let (spiffe_id, _expiry, _spki) = validate_leaf_certificate(&leaf)?;
 
     let trust_domain = spiffe_id.trust_domain();
     let bundle = bundle_source

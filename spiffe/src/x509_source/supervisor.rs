@@ -882,6 +882,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_with_an_svid_whose_key_does_not_match_is_rejected() {
+        use crate::x509_source::X509UpdateRejection;
+        use tokio::sync::Semaphore;
+
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let mut mismatched = x509_svid_response(authority);
+        for svid in &mut mismatched.svids {
+            svid.x509_svid_key =
+                include_bytes!("../../tests/testdata/svid/x509/svid-with-dns-key.der")
+                    .to_vec()
+                    .into();
+        }
+        let (endpoint, _calls) =
+            spawn_fetch_x509_svid_server(vec![x509_svid_response(authority), mismatched]).await;
+        let permits = Arc::new(Semaphore::new(1));
+        let factory: ClientFactory = {
+            let permits = Arc::clone(&permits);
+            Arc::new(move || {
+                let permits = Arc::clone(&permits);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    permits.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            X509Source::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+        let initial = source.state();
+        let held_ctx = initial.context().unwrap();
+        let held_svid = initial.svid().unwrap();
+        let updates = source.updated();
+
+        for count in [1, 2] {
+            permits.add_permits(1);
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::StreamError)
+            );
+            let state = source.state();
+            assert_eq!(
+                state.last_rejection(),
+                Some(X509UpdateRejection::InvalidSvid)
+            );
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(state.revision(), initial.revision());
+            assert_eq!(updates.last(), 0);
+            assert!(state.withdrawal().is_none());
+            assert!(Arc::ptr_eq(&state.context().unwrap(), &held_ctx));
+            assert!(Arc::ptr_eq(&state.svid().unwrap(), &held_svid));
+        }
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn empty_local_bundle_response_drops_local_trust_until_accepted() {
         use crate::x509_source::X509UpdateRejection;
         use crate::BundleSource as _;

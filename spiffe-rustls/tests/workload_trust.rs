@@ -35,6 +35,7 @@ mod probes {
     const KA: &[u8] = include_bytes!("fixtures/withdrawal/a.pkcs8");
     const KB: &[u8] = include_bytes!("fixtures/withdrawal/b.pkcs8");
     const UNSUPPORTED: &[u8] = include_bytes!("fixtures/withdrawal/unsupported.pkcs8");
+    const UNSUPPORTED_LEAF: &[u8] = include_bytes!("fixtures/withdrawal/unsupported.der");
     const CA: &[u8] = include_bytes!("fixtures/withdrawal/a-ca.der");
     const CB: &[u8] = include_bytes!("fixtures/withdrawal/b-ca.der");
     const EXPIRED: &[u8] = include_bytes!("fixtures/withdrawal/expired-svid-chain.der");
@@ -1435,49 +1436,44 @@ mod probes {
     #[tokio::test]
     async fn accepted_ca_rotation_with_key_conversion_failure_blocks_both_roles() {
         ensure_provider();
-        for failing_key in [KB, UNSUPPORTED] {
-            spiffe::X509Svid::parse_from_der(A, failing_key).unwrap();
-            let err = rustls::sign::CertifiedKey::from_der(
-                vec![cert(A)],
-                key(failing_key),
-                rustls::crypto::CryptoProvider::get_default().unwrap(),
-            )
-            .unwrap_err();
-            if failing_key == KB {
-                assert!(matches!(
-                    err,
-                    rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch)
-                ));
-            } else {
-                assert!(!matches!(err, rustls::Error::InconsistentKeys(_)));
-            }
-            let (source, tx, _metrics, server) =
-                source(response(A, KA, CA, "", false), false).await;
-            let mut configs =
-                Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
-            configs.accept(A, KA);
-            let mut updates = source.updated();
-            let _previous = tx.send_replace(Ok(response(A, failing_key, CB, "", false)));
-            updates.changed().await.unwrap();
-            configs.reject(A, KA);
-            configs.applied(1).await;
-            assert!(!configs.client_status.current().is_available());
-            assert!(configs
-                .client_status
-                .current()
-                .error()
-                .unwrap()
-                .to_string()
-                .contains("certified key"));
-            configs.reject(A, KA);
-            let _previous = tx.send_replace(Ok(response(B, KB, CB, "", false)));
-            updates.changed().await.unwrap();
-            configs.applied(2).await;
-            configs.reject(A, KA);
-            configs.accept(B, KB);
-            source.shutdown().await.unwrap();
-            server.abort();
-        }
+        // SPIFFE rejects a key that doesn't match its leaf, so a mismatch never reaches
+        // rustls. A matching key that rustls can't use still fails key conversion.
+        assert!(matches!(
+            spiffe::X509Svid::parse_from_der(A, KB),
+            Err(spiffe::X509SvidError::PrivateKeyMismatch)
+        ));
+        spiffe::X509Svid::parse_from_der(UNSUPPORTED_LEAF, UNSUPPORTED).unwrap();
+        let err = rustls::sign::CertifiedKey::from_der(
+            vec![cert(UNSUPPORTED_LEAF)],
+            key(UNSUPPORTED),
+            rustls::crypto::CryptoProvider::get_default().unwrap(),
+        )
+        .unwrap_err();
+        assert!(!matches!(err, rustls::Error::InconsistentKeys(_)));
+        let (source, tx, _metrics, server) = source(response(A, KA, CA, "", false), false).await;
+        let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
+        configs.accept(A, KA);
+        let mut updates = source.updated();
+        let _previous = tx.send_replace(Ok(response(UNSUPPORTED_LEAF, UNSUPPORTED, CB, "", false)));
+        updates.changed().await.unwrap();
+        configs.reject(A, KA);
+        configs.applied(1).await;
+        assert!(!configs.client_status.current().is_available());
+        assert!(configs
+            .client_status
+            .current()
+            .error()
+            .unwrap()
+            .to_string()
+            .contains("certified key"));
+        configs.reject(A, KA);
+        let _previous = tx.send_replace(Ok(response(B, KB, CB, "", false)));
+        updates.changed().await.unwrap();
+        configs.applied(2).await;
+        configs.reject(A, KA);
+        configs.accept(B, KB);
+        source.shutdown().await.unwrap();
+        server.abort();
     }
 
     fn exchange(client: &mut rustls::ClientConnection, server: &mut rustls::ServerConnection) {
@@ -1569,7 +1565,7 @@ mod probes {
             let _previous = tx.send_replace(if deny {
                 Err(tonic::Status::permission_denied("withdrawn"))
             } else {
-                Ok(response(A, KB, CB, "", false))
+                Ok(response(UNSUPPORTED_LEAF, UNSUPPORTED, CB, "", false))
             });
             updates.changed().await.unwrap();
             source.shutdown().await.unwrap();
@@ -1598,7 +1594,7 @@ mod probes {
                 let _previous = tx.send_replace(match event {
                     0 => Err(tonic::Status::permission_denied("withdrawn")),
                     3 => Err(tonic::Status::unavailable("temporary")),
-                    _ => Ok(response(A, KB, CB, "", false)),
+                    _ => Ok(response(UNSUPPORTED_LEAF, UNSUPPORTED, CB, "", false)),
                 });
                 let revision = if event == 3 {
                     metric(&mut metrics, "reconnect").await;

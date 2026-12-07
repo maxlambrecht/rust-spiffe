@@ -6,11 +6,12 @@ use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::ParsedExtension;
 use x509_parser::oid_registry;
 
-/// Parses `cert` as X.509, validates it as an X.509-SVID leaf,
-/// and returns the [`SpiffeId`] from the URI SAN and leaf expiry.
+/// Parses `cert` as X.509, validates it as an X.509-SVID leaf, and returns
+/// the [`SpiffeId`] from the URI SAN, the leaf expiry, and the DER-encoded
+/// `SubjectPublicKeyInfo`.
 pub(crate) fn validate_leaf_certificate(
     cert: &Certificate,
-) -> Result<(SpiffeId, i64), X509SvidError> {
+) -> Result<(SpiffeId, i64, &[u8]), X509SvidError> {
     let x509 = parse_der_encoded_bytes_as_x509_certificate(cert.as_bytes())?;
     validate_x509_leaf_certificate(&x509)?;
     let spiffe_id = extract_single_spiffe_id_from_uri_san(&x509)?;
@@ -19,7 +20,11 @@ pub(crate) fn validate_leaf_certificate(
         return Err(X509SvidError::LeafSpiffeIdMissingPath);
     }
 
-    Ok((spiffe_id, x509.validity().not_after.timestamp()))
+    Ok((
+        spiffe_id,
+        x509.validity().not_after.timestamp(),
+        x509.tbs_certificate.subject_pki.raw,
+    ))
 }
 
 /// Parses and validates `certs` as signing certificates.

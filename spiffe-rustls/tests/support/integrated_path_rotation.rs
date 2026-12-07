@@ -95,7 +95,7 @@ async fn issuer_constraints_survive_failed_conversion_trust_rotation_and_reautho
     ], true);
     check_path(&configs, &[issuer!("issuer-cross-restricted"), issuer!("upper-restricted")], false);
 
-    let _old = tx.send_replace(Ok(response(A, KB, issuer!("root-b"), "", false)));
+    let _old = tx.send_replace(Ok(response(UNSUPPORTED_LEAF, UNSUPPORTED, issuer!("root-b"), "", false)));
     assert_eq!(updates.changed().await.unwrap(), 1);
     configs.applied(1).await;
     assert!(!configs.client_status.current().is_available());

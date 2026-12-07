@@ -1080,4 +1080,209 @@ mod x509_svid_tests {
             assert_ne!(cause.to_string(), displayed);
         }
     }
+
+    mod key_match {
+        use spiffe::{X509Svid, X509SvidError};
+
+        const P256_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/p256-leaf.der");
+        const P256_KEY: &[u8] = include_bytes!("testdata/svid/x509/key-match/p256-key.der");
+        const P256_OTHER_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-other-key.der");
+        const P256_COMPRESSED_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-compressed-key.der");
+        const P256_NO_PUBLIC_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-no-public-key.der");
+        const P256_ODD_LEAF: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-odd-leaf.der");
+        const P256_ODD_COMPRESSED_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-odd-compressed-key.der");
+        const P256_V2_KEY: &[u8] = include_bytes!("testdata/svid/x509/key-match/p256-v2-key.der");
+        const P256_V2_BOTH_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-v2-both-key.der");
+        const P256_V2_CONFLICTING_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-v2-conflicting-key.der");
+        const P384_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/p384-leaf.der");
+        const P384_KEY: &[u8] = include_bytes!("testdata/svid/x509/key-match/p384-key.der");
+        const RSA_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/rsa-leaf.der");
+        const RSA_KEY: &[u8] = include_bytes!("testdata/svid/x509/key-match/rsa-key.der");
+        const RSA_OTHER_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/rsa-other-key.der");
+        const RSA_OTHER_EXPONENT_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/rsa-other-exponent-key.der");
+        const ED25519_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/ed25519-leaf.der");
+        const ED25519_KEY: &[u8] = include_bytes!("testdata/svid/x509/key-match/ed25519-key.der");
+
+        fn parse_both(chain: &[u8], key: &[u8]) -> [Result<X509Svid, X509SvidError>; 2] {
+            [
+                X509Svid::parse_from_der(chain, key),
+                X509Svid::parse_from_der_with_hint(chain, key, Some("internal".into())),
+            ]
+        }
+
+        #[test]
+        fn accepts_a_key_that_matches_the_leaf() {
+            for (name, chain, key) in [
+                ("P-256", P256_LEAF, P256_KEY),
+                (
+                    "P-256, compressed embedded point, even y",
+                    P256_LEAF,
+                    P256_COMPRESSED_KEY,
+                ),
+                (
+                    "P-256, compressed embedded point, odd y",
+                    P256_ODD_LEAF,
+                    P256_ODD_COMPRESSED_KEY,
+                ),
+                ("P-256, PKCS#8 v2 public key only", P256_LEAF, P256_V2_KEY),
+                (
+                    "P-256, PKCS#8 v2 and compressed ECPrivateKey public keys",
+                    P256_LEAF,
+                    P256_V2_BOTH_KEY,
+                ),
+                ("P-384", P384_LEAF, P384_KEY),
+                ("RSA", RSA_LEAF, RSA_KEY),
+            ] {
+                for result in parse_both(chain, key) {
+                    let svid = result.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    assert_eq!(svid.private_key().as_bytes(), key, "{name}");
+                }
+            }
+        }
+
+        /// Every pre-existing SVID fixture pair still parses.
+        #[test]
+        fn accepts_every_existing_svid_fixture() {
+            for (chain, key) in [
+                (
+                    &include_bytes!("testdata/svid/x509/1-svid-chain.der")[..],
+                    &include_bytes!("testdata/svid/x509/1-key.der")[..],
+                ),
+                (
+                    include_bytes!("testdata/svid/x509/svid-with-dns.der"),
+                    include_bytes!("testdata/svid/x509/svid-with-dns-key.der"),
+                ),
+                (
+                    include_bytes!("testdata/svid/x509/empty-subject-name.der"),
+                    include_bytes!("testdata/svid/x509/empty-subject-name-key.der"),
+                ),
+                (
+                    include_bytes!("testdata/svid/x509/expired-svid-chain.der"),
+                    include_bytes!("testdata/svid/x509/expired-key.der"),
+                ),
+            ] {
+                for result in parse_both(chain, key) {
+                    result.unwrap();
+                }
+            }
+        }
+
+        #[test]
+        fn rejects_a_key_of_the_same_type_that_does_not_match() {
+            for (name, chain, key) in [
+                ("P-256", P256_LEAF, P256_OTHER_KEY),
+                (
+                    "P-256, even y leaf, odd y key",
+                    P256_LEAF,
+                    P256_ODD_COMPRESSED_KEY,
+                ),
+                (
+                    "P-256, odd y leaf, even y key",
+                    P256_ODD_LEAF,
+                    P256_COMPRESSED_KEY,
+                ),
+                (
+                    "P-256, PKCS#8 v2 public key only",
+                    P256_ODD_LEAF,
+                    P256_V2_KEY,
+                ),
+                ("RSA", RSA_LEAF, RSA_OTHER_KEY),
+                (
+                    "RSA, same modulus, other public exponent",
+                    RSA_LEAF,
+                    RSA_OTHER_EXPONENT_KEY,
+                ),
+                (
+                    "P-256, existing fixtures",
+                    &include_bytes!("testdata/svid/x509/1-svid-chain.der")[..],
+                    &include_bytes!("testdata/svid/x509/svid-with-dns-key.der")[..],
+                ),
+            ] {
+                for result in parse_both(chain, key) {
+                    assert!(
+                        matches!(result, Err(X509SvidError::PrivateKeyMismatch)),
+                        "{name}: {result:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn rejects_a_key_of_another_type() {
+            for (name, chain, key) in [
+                ("P-256 leaf, RSA key", P256_LEAF, RSA_KEY),
+                ("RSA leaf, P-256 key", RSA_LEAF, P256_KEY),
+                ("P-256 leaf, P-384 key", P256_LEAF, P384_KEY),
+                ("P-384 leaf, P-256 key", P384_LEAF, P256_KEY),
+                ("P-256 leaf, Ed25519 key", P256_LEAF, ED25519_KEY),
+                ("Ed25519 leaf, P-256 key", ED25519_LEAF, P256_KEY),
+            ] {
+                for result in parse_both(chain, key) {
+                    assert!(
+                        matches!(result, Err(X509SvidError::PrivateKeyMismatch)),
+                        "{name}: {result:?}"
+                    );
+                }
+            }
+        }
+
+        /// A key whose match cannot be checked is rejected, not accepted unchecked.
+        #[test]
+        fn rejects_a_key_whose_match_cannot_be_checked() {
+            for (name, chain, key) in [
+                ("Ed25519 PKCS#8 v1", ED25519_LEAF, ED25519_KEY),
+                (
+                    "EC key without its public key",
+                    P256_LEAF,
+                    P256_NO_PUBLIC_KEY,
+                ),
+            ] {
+                for result in parse_both(chain, key) {
+                    assert!(
+                        matches!(result, Err(X509SvidError::UnsupportedPrivateKey)),
+                        "{name}: {result:?}"
+                    );
+                }
+            }
+        }
+
+        /// A key holding two public keys that differ is malformed, whichever
+        /// one the leaf has.
+        #[test]
+        fn rejects_a_key_whose_two_public_keys_differ() {
+            for result in parse_both(P256_LEAF, P256_V2_CONFLICTING_KEY) {
+                assert!(
+                    matches!(result, Err(X509SvidError::PrivateKey(_))),
+                    "{result:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn key_errors_do_not_print_key_material() {
+            let mismatch = X509Svid::parse_from_der(P256_LEAF, P256_OTHER_KEY).unwrap_err();
+            assert_eq!(
+                mismatch.to_string(),
+                "private key does not match the leaf certificate's public key"
+            );
+            let unsupported = X509Svid::parse_from_der(ED25519_LEAF, ED25519_KEY).unwrap_err();
+            assert_eq!(
+                unsupported.to_string(),
+                "cannot check that the private key matches the leaf certificate's public key"
+            );
+            for error in [mismatch, unsupported] {
+                assert!(std::error::Error::source(&error).is_none());
+                assert!(!format!("{error:?}").contains(char::is_numeric));
+            }
+        }
+    }
 }

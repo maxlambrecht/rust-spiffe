@@ -92,11 +92,18 @@ anchor is outside the protection this library can provide.
   after them, each with a minimal DER length, and `signatureAlgorithm` equals
   the TBS `signature` field, as Go's `crypto/x509` and webpki require. Go
   accepts bytes after `signatureValue`; they are rejected here.
-- `X509Svid::parse_from_der` checks the SPIFFE certificate profile, but does not
-  by itself establish chain trust, verify certificate signatures, prove that the
-  private key matches the leaf, or reject a certificate solely because its
-  validity window is not current. Callers must use a validating consumer, such as
-  the rustls integration or `svid::x509::verify_chain`, when authenticating a peer.
+- `X509Svid::parse_from_der` checks the SPIFFE certificate profile and that the
+  private key matches the leaf's public key, as go-spiffe does: the RSA modulus
+  and exponent, or the EC curve and point. It reads the key's public part from
+  the key's own encoding instead of deriving it, so it needs no crypto backend,
+  and a key whose encoded public part doesn't belong to its private part is not
+  detected here. A key whose match can't be checked this way (any key that is
+  neither RSA nor EC, such as Ed25519, or an EC key without its encoded public
+  key) is rejected, not accepted unchecked. Neither error shows key material. Parsing does not by
+  itself establish chain trust, verify certificate signatures, or reject a
+  certificate solely because its validity window is not current. Callers must
+  use a validating consumer, such as the rustls integration or
+  `svid::x509::verify_chain`, when authenticating a peer.
 - X.509 bundles remain associated with an explicit `TrustDomain`. Bundle parsing
   validates certificate encoding; cryptographic path validation is performed by
   the `spiffe-rustls` verifiers or `svid::x509::verify_chain`, against the bundle
