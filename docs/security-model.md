@@ -56,6 +56,26 @@ anchor is outside the protection this library can provide.
   verifiers and `svid::x509::verify_chain`) follows RFC 5280 instead: an
   intermediate without `KeyUsage` may sign, and one whose `KeyUsage` lacks
   `keyCertSign`, is malformed or is duplicated may not.
+- In peer verification, a bundle authority anchors a path only if it may issue
+  certificates at the verification time: its validity period covers that time
+  (both ends inclusive), its `BasicConstraints` has `cA=true` (only a version 1
+  certificate, which cannot carry extensions, may omit it; Go also accepts
+  version 2, which webpki cannot use as an anchor), and its `KeyUsage`, if
+  present, includes `keyCertSign` under the intermediate rule above. Other authorities,
+  and those that cannot be parsed, are skipped; the remaining ones still anchor
+  paths. The threat is a bundle that keeps an authority past its retirement,
+  such as a static bundle file or a source holding its last snapshot through a
+  long agent outage, whose key is later obtained by an attacker, or a bundle that
+  holds a certificate that was never meant to sign. Neither may authenticate a
+  peer. RFC 5280 leaves trust anchor checks to the relying party. The X509-SVID
+  specification calls the bundle's certificates signing certificates (section
+  5.1) and requires those to set `cA=true` and `keyCertSign` (sections 3.2, 4.1
+  and 4.3), so the `BasicConstraints` and `KeyUsage` checks follow the
+  specification. The validity check, and accepting an authority without
+  `KeyUsage`, follow go-spiffe (Go `crypto/x509`). go-spiffe also accepts a
+  `KeyUsage` with no bits set, which the specification does not allow, and a
+  non-minimal encoding; both are rejected here, as they are for intermediates.
+  The anchor's `pathLenConstraint` and extended key usage are not checked.
 - A parsed SVID chain is non-empty and bounded in certificate count. Every DER
   object and PKCS#8 private key must parse completely; trailing bytes are not
   silently accepted as part of a single certificate.
@@ -74,8 +94,9 @@ anchor is outside the protection this library can provide.
   bundle source error or missing bundle fails closed. `rustls-webpki` validates
   the path to that bundle with the caller's signature algorithms at one time
   observation, which must not precede the Unix epoch. The intermediate `KeyUsage`
-  rule of the TLS verifiers below applies, and an intermediate this crate cannot
-  parse is not used either. URI name constraints are unsupported and reject. The
+  rule of the TLS verifiers below and the bundle authority rule above apply, and
+  an intermediate this crate cannot parse is not used either. URI name
+  constraints are unsupported and reject. The
   extended key usage is not checked unless the caller requests a TLS role, as in
   go-spiffe. The function authenticates only: it neither authorizes the SPIFFE ID
   nor restricts trust domains beyond the bundle source, and it does not check
@@ -206,9 +227,14 @@ anchor is outside the protection this library can provide.
 - A non-anchor intermediate whose `KeyUsage` extension is present must include
   `keyCertSign` in a unique, minimal DER encoding. Malformed or duplicate
   `KeyUsage` makes that intermediate ineligible. Missing `KeyUsage` remains
-  accepted, the extension need not be critical, and trust anchors are not
-  filtered. A path that still verifies without the ineligible intermediates is
-  accepted; otherwise verification fails before authorization.
+  accepted, and the extension need not be critical. A path that still verifies
+  without the ineligible intermediates is accepted; otherwise verification fails
+  before authorization.
+- Bundle authorities follow the trust anchor rule in the X.509 section. The
+  `BasicConstraints` and `KeyUsage` checks run when the TLS material is built: a
+  bundle left with no eligible authority is treated as having none. The validity
+  check runs at each handshake time, so an authority that expires while the
+  material is current stops anchoring paths without a new snapshot.
 - SPIFFE leaf constraints are checked in addition to the cryptographic chain.
   Authorization runs only after chain validation succeeds, and an authorizer
   rejection fails the handshake. The authorizer receives the authenticated

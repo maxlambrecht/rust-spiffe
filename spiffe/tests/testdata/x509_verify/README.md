@@ -13,12 +13,21 @@ Unless noted, leaves use one Ed25519 key, identify `spiffe://example.org/workloa
 and have critical `BasicConstraints` with `cA=false`, critical `KeyUsage` with
 `digitalSignature` only, and `serverAuth` plus `clientAuth` EKU. Every
 `intermediate-a*` variant has the same subject and key, so a leaf issued by
-`intermediate-a` chains through any of them.
+`intermediate-a` chains through any of them. Likewise every `root-a*` variant
+has the subject and key of `root-a`, so `intermediate-a` and `leaf-direct`
+chain to any of them as a bundle authority.
 
 | Fixtures | Property |
 | --- | --- |
 | `root-a.der`, `intermediate-a.der` | example.org trust anchor and intermediate |
 | `root-b.der`, `intermediate-b.der` | other.org trust anchor and intermediate |
+| `root-a-expired.der`, `root-a-not-yet-valid.der` | `root-a` subject and key, valid until 2029-01-01 or from 2031-01-01 |
+| `root-a-not-ca.der`, `root-a-no-bc.der` | `root-a` subject and key, `cA=false` or no `BasicConstraints` |
+| `root-a-no-key-cert-sign.der`, `root-a-no-ku.der` | `root-a` subject and key, `KeyUsage` without `keyCertSign`, or none (eligible) |
+| `root-a-ber-ca.der` | `root-a` subject and key, `cA` TRUE encoded as the BER BOOLEAN `0x01` |
+| `root-a-v1.der`, `root-a-v2.der` | `root-a` re-signed as version 1 (eligible) or version 2, without extensions |
+| `root-a-empty-ku.der`, `root-a-nonminimal-ku.der` | `root-a` subject and key, `KeyUsage` `03 01 00` (no bits) or `03 02 00 06` (non-minimal) |
+| `root-a-pathlen.der` | `root-a` subject and key, `pathLenConstraint` 1 (eligible) |
 | `intermediate-a-no-ku.der` | No `KeyUsage` (eligible) |
 | `intermediate-a-no-key-cert-sign.der` | `KeyUsage` without `keyCertSign` (ineligible) |
 | `intermediate-a-not-ca.der` | `cA=false` |

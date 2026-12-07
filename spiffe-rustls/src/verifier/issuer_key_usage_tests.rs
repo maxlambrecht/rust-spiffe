@@ -4,7 +4,6 @@ use super::*;
 use rustls::client::danger::ServerCertVerifier as _;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::danger::ClientCertVerifier as _;
-use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -26,6 +25,8 @@ macro_rules! fixture {
 mod leaf_basic_constraints_tests;
 #[path = "rejection_mapping_tests.rs"]
 mod rejection_mapping_tests;
+#[path = "trust_anchor_tests.rs"]
+mod trust_anchor_tests;
 #[path = "verify_chain_parity_tests.rs"]
 mod verify_chain_parity_tests;
 
@@ -171,16 +172,18 @@ impl MaterialProvider for StaticMaterial {
     }
 }
 
+/// Builds the snapshot's roots as the material watcher does, so a bundle
+/// without a usable authority leaves the trust domain out.
 fn material(anchors: &[CertificateDer<'static>], domain: &str) -> Arc<dyn MaterialProvider> {
-    let mut roots = rustls::RootCertStore::empty();
-    for anchor in anchors {
-        roots.add(anchor.clone()).unwrap();
-    }
+    let roots_by_td = crate::material::roots_from_certs(&domain.try_into().unwrap(), anchors)
+        .map(|roots| (domain.try_into().unwrap(), roots))
+        .into_iter()
+        .collect();
     Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
         generation: 0,
         certified_key: key(vec![fixture!("leaf-direct")]),
         local_trust_domain: domain.try_into().unwrap(),
-        roots_by_td: BTreeMap::from([(domain.try_into().unwrap(), Arc::new(roots))]),
+        roots_by_td,
     })))
 }
 
@@ -383,16 +386,17 @@ fn cross_signed_alternative_paths() {
 
 #[test]
 fn explicit_restricted_anchor() {
+    // A bundle authority whose KeyUsage lacks keyCertSign is not a trust anchor.
     for anchor in [
         fixture!("issuer-digital-signature"),
         fixture!("issuer-crl-sign"),
     ] {
-        assert_path_to(&fixture!("leaf"), &[], std::slice::from_ref(&anchor), true);
+        assert_path_to(&fixture!("leaf"), &[], std::slice::from_ref(&anchor), false);
         assert_path_to(
             &fixture!("leaf"),
             std::slice::from_ref(&anchor),
             std::slice::from_ref(&anchor),
-            true,
+            false,
         );
     }
 }
@@ -524,11 +528,11 @@ fn certificate_error_mapping_is_preserved() {
 fn permitted_alternative_cannot_use_another_domains_bundle() {
     let provider = material(&[fixture!("root")], "example.org");
     let mut snapshot = (*provider.current_material().unwrap()).clone();
-    let mut other_roots = rustls::RootCertStore::empty();
-    other_roots.add(fixture!("root-b")).unwrap();
-    snapshot
-        .roots_by_td
-        .insert("other.org".try_into().unwrap(), Arc::new(other_roots));
+    snapshot.roots_by_td.insert(
+        "other.org".try_into().unwrap(),
+        crate::material::roots_from_certs(&"other.org".try_into().unwrap(), &[fixture!("root-b")])
+            .unwrap(),
+    );
     let provider: Arc<dyn MaterialProvider> = Arc::new(StaticMaterial(Arc::new(snapshot)));
     for role in ROLES {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -837,13 +841,24 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
             vec![fixture!("leaf")],
             vec![fixture!("leaf"), fixture!("issuer-digital-signature")],
         ] {
-            handshake_to(
+            // A restricted authority is not a trust anchor. root-b keeps the
+            // trust domain in the material, so path validation runs and finds
+            // no path to an anchor.
+            let (failed_role, err) = handshake_to(
                 chain,
                 role,
                 version,
-                &[fixture!("issuer-digital-signature")],
+                &[fixture!("issuer-digital-signature"), fixture!("root-b")],
             )
-            .unwrap();
+            .expect_err("a restricted bundle authority must not anchor the peer's path");
+            assert!(matches!(
+                (role, failed_role),
+                (Role::Server, Role::Server) | (Role::Client, Role::Client)
+            ));
+            assert_eq!(
+                err,
+                rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)
+            );
         }
         for issuer in [
             fixture!("issuer-digital-signature"),

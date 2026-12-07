@@ -742,6 +742,14 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
 * An intermediate whose `KeyUsage` is present without `keyCertSign`, or is malformed or
   duplicated, can't be used as an issuer. One without `KeyUsage` can, as RFC 5280
   allows. A path that verifies without such intermediates is still accepted.
+* A bundle authority is a trust anchor only while its validity period covers the
+  handshake time, and only if its `BasicConstraints` has `cA=true` (a version 1
+  certificate, which cannot carry extensions, may omit it) and its `KeyUsage`, if
+  present, includes `keyCertSign` in minimal DER. A peer whose chain leads only to
+  an expired or non-CA authority is rejected. This follows go-spiffe, except that
+  go-spiffe also accepts an authority whose `KeyUsage` has no bits set or is not
+  minimally encoded: the X509-SVID specification requires signing certificates to
+  set `keyCertSign`, and intermediates already need the minimal encoding.
 * Material updates are atomic; new handshakes use fresh material
 
 ## License

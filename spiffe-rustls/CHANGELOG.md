@@ -25,6 +25,11 @@
 - `Error::Internal` carries the opaque `InternalError` instead of a `String`, like the other error payloads. It still reports a verifier cache lock poisoned by a panic in another thread, with the same message. Migration: `Error::Internal(_)` patterns compile unchanged; use `to_string()` instead of reading the `String`.
 - `ClientConfigBuilder`, `ServerConfigBuilder` and `TlsServerConfigBuilder` are `Sync` as well as `Send`, so they can be shared between threads, for example in an `Arc` or a `static`. Their `config_customizer` (and the deprecated `with_config_customizer`) requires the closure to be `Send + Sync + 'static` instead of `Send + 'static`. Migration: closures that capture only `Sync` values compile unchanged. For one that captures a `Cell`, `RefCell` or `Rc`, compute the value before calling `config_customizer` and move the result into the closure, or wrap it in a `Mutex`.
 - `authorizer::exact`, `authorizer::id_prefix`, `authorizer::trust_domains` and the `new` constructors of `Exact`, `IdPrefix` and `TrustDomainAllowList` return `Result<_, AuthorizerConfigError>` instead of `spiffe_rustls::Result<_>`, since a configuration error is the only failure they report. This matches `TrustDomainPolicy::allow_list`, which returns `TrustDomainPolicyError`. `AuthorizerConfigError` now implements `Clone`. Migration: `?` into a function returning `spiffe_rustls::Result` or `Box<dyn Error>` compiles unchanged. Replace patterns such as `Err(Error::AuthorizerConfig(e))` on these results with `Err(e)`, and call `.map_err(spiffe_rustls::Error::from)` where you need the crate error as a value.
+- Bundle authorities that are expired, not yet valid, not CA certificates, or CA certificates whose `KeyUsage` lacks `keyCertSign` no longer anchor peer paths. Peers whose chains lead only to such an authority are rejected, and if no bundle has a usable authority, `build()` fails with `Error::NoUsableRootStores`, or every new handshake fails after a source update, including serving this workload's own SVID. See the Security section for details. Migration: rotate workloads onto a current authority before the old one expires, and remove retired or non-CA certificates from bundles.
+
+### Changed
+
+- Requires `rustls` 0.23.29 or later, the first 0.23 release with the certificate error details the verifiers report (such as `CertificateError::UnsupportedSignatureAlgorithmContext`), and depends on `rustls-webpki` 0.103 directly, the version `rustls` uses. Migration: `cargo update -p rustls` if your lockfile holds an older 0.23 release.
 
 ### Deprecated
 
@@ -46,6 +51,10 @@
 ### Fixed
 
 - Both peer verifiers reject trailing data inside a leaf Key Usage extension.
+
+### Security
+
+- The SPIFFE verifiers use a bundle authority as a trust anchor only if it may issue certificates at the handshake time, as `spiffe::svid::x509::verify_chain` does: its validity period must cover the handshake time, its `BasicConstraints` must have `cA=true` (only a version 1 certificate may omit it), and its `KeyUsage`, if present, must include `keyCertSign` in minimal DER. This follows go-spiffe, except that go-spiffe also accepts an authority whose `KeyUsage` has no bits set or is not minimally encoded: the X509-SVID specification requires signing certificates to set `keyCertSign`, and intermediates already need the minimal encoding. Before, the authority's own certificate wasn't checked, so a leaf issued under an expired authority, a non-CA certificate or a CA without `keyCertSign` in the bundle was accepted. Other authorities in the bundle still anchor paths. **A deployment with an expired authority still in its bundle now rejects peers whose chains lead only to that authority**, with `CertificateError::UnknownIssuer`. A bundle with no authority that may ever anchor a path is treated like one with no parsable authority: its peers fail with `Error::NoBundle`, and if no bundle is usable the material fails with `Error::NoUsableRootStores`, so `build()` fails, or every new handshake fails after a source update, including serving this workload's own SVID. Migration: rotate workloads onto a current authority before the old one expires, and remove retired or non-CA certificates from static bundles.
 
 ## [0.11.0] - 2026-10-28
 

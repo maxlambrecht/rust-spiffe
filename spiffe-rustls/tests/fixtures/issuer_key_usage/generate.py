@@ -59,11 +59,11 @@ def split(data):
 def issue(label, subject, subject_key, issuer, issuer_key, *, ca=True,
           ku=b"\x03\x02\x01\x06", critical=True, path_length=None,
           duplicate=False, nonminimal_oid=False, eku=None, uri="spiffe://example.org/workload",
-          end=END, constraints=None, dns=None, bc=DEFAULT_BC):
+          start=START, end=END, constraints=None, dns=None, bc=DEFAULT_BC):
     builder = (x509.CertificateBuilder().subject_name(name(subject))
                .issuer_name(name(issuer)).public_key(subject_key.public_key())
                .serial_number(int.from_bytes(sha256(label.encode()).digest()[:16], "big"))
-               .not_valid_before(START).not_valid_after(end))
+               .not_valid_before(start).not_valid_after(end))
     if bc is DEFAULT_BC:
         builder = builder.add_extension(x509.BasicConstraints(ca, path_length), True)
     elif bc is not None:
@@ -103,11 +103,52 @@ def issue(label, subject, subject_key, issuer, issuer_key, *, ca=True,
     (OUT / (label + ".der")).write_bytes(der)
 
 
+def downgrade(label, der, issuer_key, version):
+    """Re-sign `der` as an X.509 version 1 or 2 certificate, without extensions.
+
+    cryptography only builds version 3, so drop the TBS `[0] version` and
+    `[3] extensions` fields, add `[0] INTEGER 1` for version 2, and sign again.
+    """
+    outer = split(split(der)[0][1])
+    tbs = [raw for tag, _, raw in split(outer[0][1]) if tag not in (0xA0, 0xA3)]
+    if version == 2:
+        tbs.insert(0, tlv(0xA0, tlv(0x02, b"\x01")))
+    encoded_tbs = tlv(0x30, b"".join(tbs))
+    der = tlv(0x30, encoded_tbs + outer[1][2]
+              + tlv(0x03, b"\x00" + issuer_key.sign(encoded_tbs)))
+    (OUT / (label + ".der")).write_bytes(der)
+
+
 root, root_b, issuer, upper_a, upper_b, leaf = map(key,
     ["issuer-ku-root", "issuer-ku-root-b", "issuer-ku-issuer", "issuer-ku-upper-a",
      "issuer-ku-upper-b", "issuer-ku-leaf"])
 issue("root", "root", root, "root", root)
 issue("root-b", "root-b", root_b, "root-b", root_b)
+# Variants of root with the same subject and key, so every issuer-* variant and
+# leaf-direct chain to them. Only root-missing-ku and root-pathlen may anchor a
+# path.
+root_variants = {
+    "expired": dict(end=datetime(2029, 1, 1, tzinfo=timezone.utc)),
+    "not-yet-valid": dict(start=datetime(2031, 1, 1, tzinfo=timezone.utc)),
+    "not-ca": dict(bc=b"\x30\x00"),
+    "no-basic-constraints": dict(bc=None),
+    "malformed-basic-constraints": dict(bc=b"\x01\x01\xff"),
+    "ber-ca": dict(bc=b"\x30\x03\x01\x01\x01"),
+    "expired-name-constraints": dict(
+        end=datetime(2029, 1, 1, tzinfo=timezone.utc),
+        constraints=x509.NameConstraints(None, [x509.DNSName("blocked.example")])),
+    "digital-signature": dict(ku=b"\x03\x02\x07\x80"),
+    # KeyUsage with no bits, or keyCertSign and cRLSign with a non-minimal
+    # unused-bits count. Go accepts both as a root; the anchor rule does not.
+    "empty-ku": dict(ku=b"\x03\x01\x00"),
+    "nonminimal-ku": dict(ku=b"\x03\x02\x00\x06"),
+    "missing-ku": dict(ku=None),
+    "pathlen": dict(path_length=1),
+}
+for label, options in root_variants.items():
+    issue("root-" + label, "root", root, "root", root, **options)
+for version in (1, 2):
+    downgrade("root-v%d" % version, (OUT / "root.der").read_bytes(), root, version)
 variants = {
     "good": b"\x03\x02\x01\x06",
     "key-cert-sign": b"\x03\x02\x02\x04",

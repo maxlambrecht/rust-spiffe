@@ -20,7 +20,11 @@ workspace = true
 
 [dependencies]
 spiffe = { version = "0.19", path = "../spiffe", features = ["x509-source"] }
-rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls = { version = "0.23.29", default-features = false, features = ["std"] }
+# Verifies client chains against the anchors valid at the handshake time, which
+# rustls's client verifier cannot do without being rebuilt. rustls already
+# depends on it; no crypto backend is enabled here.
+rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 tokio-util = "0.7"
 thiserror = "2"
@@ -33,7 +37,7 @@ tracing = { version = "0.1", optional = true }
 
 [dev-dependencies]
 # Exercise TLS 1.2 callbacks when consumers opt into rustls TLS 1.2 support.
-rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls = { version = "0.23.29", default-features = false, features = ["tls12"] }
 # Wire-compatible local Workload API for source-to-TLS security regressions.
 # `x509-verify`: parity tests between `verify_chain` and the verifiers.
 spiffe = { version = "0.19", path = "../spiffe", features = ["jwt-source", "x509-verify"] }

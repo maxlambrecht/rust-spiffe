@@ -85,7 +85,7 @@ impl<'a> X509VerifyOptions<'a> {
 #[non_exhaustive]
 pub enum X509KeyPurpose {
     /// Accept any extended key usage, or none. A present EKU extension must
-    /// still be well formed. This matches go-spiffe's `x509svid.Verify`.
+    /// still be well formed. This matches go-spiffe's `x509svid.ParseAndVerify`.
     #[default]
     Any,
     /// Require `id-kp-serverAuth` in every EKU extension on the path. A
@@ -192,7 +192,8 @@ pub enum X509VerificationErrorKind {
     Expired,
     /// A certificate on the path is not valid yet.
     NotYetValid,
-    /// No path leads to an authority in the bundle of the leaf's trust domain.
+    /// No path leads to an authority in the bundle of the leaf's trust domain
+    /// that may anchor a path at the verification time.
     UnknownIssuer,
     /// A signature on the path does not verify.
     InvalidSignature,
@@ -241,8 +242,21 @@ pub enum X509VerificationErrorKind {
 /// An intermediate whose `KeyUsage` extension is present but does not include
 /// `keyCertSign`, is malformed, or is duplicated, is not used, and neither is
 /// an intermediate this crate cannot parse. A path that verifies without them
-/// is accepted. Bundle authorities that cannot be used as trust anchors are
-/// skipped. URI name constraints are not supported and fail closed.
+/// is accepted. URI name constraints are not supported and fail closed.
+///
+/// A bundle authority anchors a path only if it may issue certificates at the
+/// verification time: its validity period covers that time, its
+/// `BasicConstraints` extension has `cA=true` (only a version 1 certificate
+/// may omit it), and its `KeyUsage` extension, if present, includes
+/// `keyCertSign` under the intermediate rule above. Other authorities, and
+/// those that cannot be parsed, are skipped. A path that only reaches a
+/// skipped authority fails with [`X509VerificationErrorKind::UnknownIssuer`].
+///
+/// This follows the X509-SVID requirements for signing certificates and
+/// go-spiffe's checks of a root, with one difference: go-spiffe accepts a root
+/// whose `KeyUsage` has no bits set or is not minimally DER-encoded, and this
+/// function does not. A signing certificate must set `keyCertSign`, and the
+/// strict encoding is the one applied to intermediates.
 ///
 /// The function does not authorize the peer. A bundle source that holds
 /// federated bundles authenticates SPIFFE IDs from those trust domains too, so
@@ -331,6 +345,9 @@ where
     let (anchors, anchor_authorities): (Vec<_>, Vec<_>) = authorities
         .iter()
         .zip(bundle.authorities())
+        .filter(|(der, _)| {
+            trust_anchor_validity(der.as_ref()).is_ok_and(|validity| validity.contains(time))
+        })
         .filter_map(|(der, authority)| {
             webpki::anchor_from_trusted_cert(der)
                 .ok()
@@ -434,11 +451,69 @@ fn eligible_intermediate(der: &CertificateDer<'_>) -> Option<Certificate> {
 /// failures and duplicate extensions are never read as missing. This is the
 /// rule `spiffe-rustls` applies to peer intermediates.
 ///
-/// Keep this function and [`key_usage_allows_certificate_signing`] in sync with
-/// their counterparts in `spiffe-rustls/src/verifier.rs`. `spiffe` cannot depend
-/// on `spiffe-rustls`, so the parser is duplicated until the `spiffe-rustls`
-/// verifiers call [`verify_chain`].
+/// Keep the functions from here to [`key_usage_allows_certificate_signing`] in
+/// sync with their counterparts in `spiffe-rustls/src/verifier.rs`. `spiffe`
+/// cannot depend on `spiffe-rustls`, so the parser is duplicated until the
+/// `spiffe-rustls` verifiers call [`verify_chain`].
 fn issuer_allows_certificate_signing(der: &[u8]) -> bool {
+    parse_issuer(der).is_some_and(|cert| key_usage_permits_signing(&cert))
+}
+
+/// The validity period of a bundle authority that may anchor a path, or why it
+/// may never anchor one.
+///
+/// A webpki trust anchor is only a subject, a key and name constraints, so the
+/// authority's own certificate is checked here: `BasicConstraints` must be
+/// present with `cA=true`, except in a version 1 certificate, which cannot carry
+/// extensions; a `KeyUsage` must permit certificate signing, by the strict
+/// intermediate rule; and the validity period must cover the verification time.
+/// An authority that fails to parse may not anchor a path. This is how Go's
+/// `crypto/x509` (used by go-spiffe) checks a root, except that Go treats a
+/// `KeyUsage` with no bits as absent and accepts a non-minimal encoding.
+pub(super) fn trust_anchor_validity(der: &[u8]) -> Result<Validity, IneligibleAuthority> {
+    let cert = parse_issuer(der).ok_or(IneligibleAuthority::Unparsable)?;
+    if !basic_constraints_permit_signing(&cert) {
+        return Err(IneligibleAuthority::NotCa);
+    }
+    if !key_usage_permits_signing(&cert) {
+        return Err(IneligibleAuthority::NoKeyCertSign);
+    }
+    let validity = cert.validity();
+    Ok(Validity {
+        not_before: validity.not_before.timestamp(),
+        not_after: validity.not_after.timestamp(),
+    })
+}
+
+/// Why a bundle authority can never anchor a path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IneligibleAuthority {
+    /// It does not parse as one DER certificate with DER extension OIDs.
+    Unparsable,
+    /// Its `BasicConstraints` does not permit certificate signing.
+    NotCa,
+    /// Its `KeyUsage` does not permit certificate signing.
+    NoKeyCertSign,
+}
+
+/// A certificate validity period, in Unix seconds, both ends inclusive.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Validity {
+    not_before: i64,
+    not_after: i64,
+}
+
+impl Validity {
+    /// Whether `time` is in the period, compared as webpki compares path
+    /// certificates.
+    fn contains(self, time: UnixTime) -> bool {
+        i64::try_from(time.as_secs())
+            .is_ok_and(|time| self.not_before <= time && time <= self.not_after)
+    }
+}
+
+/// Parses an issuer candidate completely, with DER extension OIDs.
+fn parse_issuer(der: &[u8]) -> Option<x509_parser::certificate::X509Certificate<'_>> {
     use x509_parser::nom::Parser as _;
 
     // Only decode the extension envelopes: the deep parser discards inner DER
@@ -447,24 +522,54 @@ fn issuer_allows_certificate_signing(der: &[u8]) -> bool {
         .with_deep_parse_extensions(false)
         .parse(der)
     else {
-        return false;
+        return None;
     };
     if !remaining.is_empty() {
-        return false;
+        return None;
     }
     // OIDs are compared as raw bytes. Validate their DER before lookup so a
-    // nonminimal encoding of the KeyUsage OID cannot masquerade as absent.
+    // nonminimal encoding of an extension OID cannot masquerade as absent.
     if cert
         .extensions()
         .iter()
         .any(|extension| !extension_oid_is_der(extension.oid.as_bytes()))
     {
-        return false;
+        return None;
     }
+    Some(cert)
+}
 
+fn key_usage_permits_signing(cert: &x509_parser::certificate::X509Certificate<'_>) -> bool {
     match cert.get_extension_unique(&x509_parser::oid_registry::OID_X509_EXT_KEY_USAGE) {
         Ok(None) => true,
         Ok(Some(extension)) => key_usage_allows_certificate_signing(extension.value),
+        Err(_) => false,
+    }
+}
+
+/// Whether `BasicConstraints` permits certificate signing: present with
+/// a DER `cA=true`, or absent from a version 1 certificate. Malformed or
+/// duplicate extensions do not.
+fn basic_constraints_permit_signing(cert: &x509_parser::certificate::X509Certificate<'_>) -> bool {
+    use x509_parser::prelude::FromDer as _;
+
+    match cert.get_extension_unique(&x509_parser::oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS) {
+        // Version 1 cannot carry extensions, and Go accepts such a root. Go
+        // also accepts version 2, but webpki and rustls cannot use it as an anchor.
+        Ok(None) => cert.version() == x509_parser::x509::X509Version::V1,
+        Ok(Some(extension)) => {
+            // cA must be the DER BOOLEAN TRUE (0xff), the first element of a
+            // short-form SEQUENCE; the parser alone accepts any nonzero byte.
+            let der_ca = matches!(
+                extension.value,
+                [0x30, length, 0x01, 0x01, 0xff, rest @ ..] if usize::from(*length) == rest.len() + 3
+            );
+            der_ca
+                && matches!(
+                    x509_parser::extensions::BasicConstraints::from_der(extension.value),
+                    Ok(([], constraints)) if constraints.ca
+                )
+        }
         Err(_) => false,
     }
 }

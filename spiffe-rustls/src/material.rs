@@ -1,7 +1,8 @@
 use crate::error::{CertifiedKeyError, Error, Result};
 use crate::prelude::debug;
+use crate::verifier::{trust_anchor_validity, Validity};
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::RootCertStore;
 use spiffe::TrustDomain;
 use std::collections::BTreeMap;
@@ -17,25 +18,109 @@ pub(crate) struct MaterialSnapshot {
     pub certified_key: Arc<rustls::sign::CertifiedKey>,
     /// Trust domain of the SVID in `certified_key`.
     pub local_trust_domain: TrustDomain,
-    /// Map of trust domain to root certificate store.
+    /// Map of trust domain to the trust anchors of its bundle.
     ///
     /// This enables federation: we can verify certificates from any
     /// trust domain for which we have a bundle.
-    pub roots_by_td: BTreeMap<TrustDomain, Arc<RootCertStore>>,
+    pub roots_by_td: BTreeMap<TrustDomain, Arc<TrustAnchors>>,
 }
 
-/// Build a `RootCertStore` from DER-encoded certificate authorities.
+/// The trust anchors of one bundle, with the validity period of each.
 ///
-/// Returns `None` if rustls accepts none of the certificates, for example
-/// because they are malformed.
-pub(crate) fn roots_from_certs(certs: &[CertificateDer<'static>]) -> Option<Arc<RootCertStore>> {
+/// rustls trust anchors carry no validity period, so it is kept here and
+/// checked at each handshake.
+#[derive(Debug)]
+pub(crate) struct TrustAnchors {
+    store: Arc<RootCertStore>,
+    /// The validity period of each anchor in `store.roots`, in the same order.
+    validity: Vec<Validity>,
+}
+
+impl TrustAnchors {
+    /// Returns every anchor.
+    pub(crate) const fn all(&self) -> &Arc<RootCertStore> {
+        &self.store
+    }
+
+    /// Returns `None` if every anchor is valid at `now`, so [`Self::all`]
+    /// applies; otherwise the anchors that are, which may be none.
+    pub(crate) fn valid_at(
+        &self,
+        trust_domain: &TrustDomain,
+        now: UnixTime,
+    ) -> Option<RootCertStore> {
+        if self.validity.iter().all(|validity| validity.contains(now)) {
+            return None;
+        }
+        let roots: Vec<_> = self
+            .store
+            .roots
+            .iter()
+            .zip(&self.validity)
+            .filter(|(_, validity)| validity.contains(now))
+            .map(|(anchor, _)| anchor.clone())
+            .collect();
+        debug!(
+            "trust domain {trust_domain}: {} of {} bundle authorities are outside their validity period at the handshake time",
+            self.validity.len().saturating_sub(roots.len()),
+            self.validity.len()
+        );
+        Some(RootCertStore { roots })
+    }
+
+    /// Anchors that no handshake can use, for tests of verifier build failures.
+    #[cfg(test)]
+    #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
+    pub(crate) fn empty() -> Arc<Self> {
+        Arc::new(Self {
+            store: Arc::new(RootCertStore::empty()),
+            validity: Vec::new(),
+        })
+    }
+}
+
+/// Builds the trust anchors of a trust domain's bundle from its DER-encoded
+/// authorities.
+///
+/// An authority that may not anchor a path at any time (see
+/// [`trust_anchor_validity`]) or that rustls cannot parse is skipped and
+/// logged with the trust domain and the reason. Returns `None` if no authority
+/// is left.
+pub(crate) fn roots_from_certs(
+    trust_domain: &TrustDomain,
+    certs: &[CertificateDer<'static>],
+) -> Option<Arc<TrustAnchors>> {
     let mut store = RootCertStore::empty();
+    let mut validity = Vec::with_capacity(certs.len());
+    for (index, cert) in certs.iter().enumerate() {
+        match trust_anchor_validity(cert) {
+            Err(reason) => {
+                debug!("trust domain {trust_domain}: bundle authority {index} skipped: {reason}");
+            }
+            Ok(period) => {
+                if store.add(cert.clone()).is_ok() {
+                    validity.push(period);
+                } else {
+                    debug!(
+                        "trust domain {trust_domain}: bundle authority {index} skipped: rustls cannot use it as a trust anchor"
+                    );
+                }
+            }
+        }
+    }
 
-    let added = store.add_parsable_certificates(certs.iter().cloned());
+    debug!(
+        "trust domain {trust_domain}: loaded {} bundle authorities as trust anchors, skipped {}",
+        validity.len(),
+        certs.len().saturating_sub(validity.len())
+    );
 
-    debug!("loaded root cert(s): {added:?}");
-
-    (!store.is_empty()).then(|| Arc::new(store))
+    (!store.is_empty()).then(|| {
+        Arc::new(TrustAnchors {
+            store: Arc::new(store),
+            validity,
+        })
+    })
 }
 
 /// Build a rustls `CertifiedKey` from a cert chain and a PKCS#8 private key.
