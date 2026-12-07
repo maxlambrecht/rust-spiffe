@@ -125,6 +125,220 @@ mod x509_svid_tests {
         );
     }
 
+    /// The parts of a certificate outside the signed TBS must be exactly the
+    /// three DER members, with the outer `signatureAlgorithm` equal to the TBS
+    /// `signature` field. x509-parser discards bytes after `signatureValue`
+    /// and after the algorithm parameters, does not compare the two algorithm
+    /// identifiers, and reads non-minimal lengths, so each entry point must
+    /// reject these itself. The signature still covers the unchanged TBS.
+    #[test]
+    fn rejects_unsigned_bytes_in_a_certificate() {
+        use spiffe::cert::{spiffe_id_from_der, Certificate};
+        use spiffe::{TrustDomain, X509Bundle, X509BundleError};
+
+        let key: &[u8] = include_bytes!("testdata/svid/x509/1-key.der");
+        let chain = split_der_chain(include_bytes!("testdata/svid/x509/1-svid-chain.der"));
+        let [leaf, intermediate] = chain.as_slice() else {
+            panic!("expected a leaf and an intermediate");
+        };
+        let root: &[u8] = include_bytes!("testdata/bundle/x509/cert1.der");
+        let trust_domain = TrustDomain::new("example.org").unwrap();
+        let is_parse_error =
+            |error: &CertificateError| matches!(error, CertificateError::ParseX509Certificate(_));
+
+        // The unchanged inputs, and re-encoded ones, are accepted.
+        let controls: [Mutation; 2] = [unchanged, reencoded];
+        for mutation in controls {
+            Certificate::try_from(mutation(leaf).as_slice()).unwrap();
+            X509Svid::parse_from_der(&[mutation(leaf), mutation(intermediate)].concat(), key)
+                .unwrap();
+            X509Bundle::parse_from_der(trust_domain.clone(), &mutation(root)).unwrap();
+        }
+
+        let mutations: [(&str, Mutation); 5] = [
+            ("bytes after signatureValue", pad_inside_outer_sequence),
+            ("bytes as algorithm parameters", algorithm_with_parameter),
+            (
+                "bytes after the algorithm parameters",
+                algorithm_with_bytes_after_parameters,
+            ),
+            ("non-minimal outer length", nonminimal_outer_length),
+            (
+                "non-minimal signatureValue length",
+                nonminimal_signature_length,
+            ),
+        ];
+        for (name, mutation) in mutations {
+            let mutated_leaf = mutation(leaf);
+            let mutated_intermediate = mutation(intermediate);
+            let mutated_root = mutation(root);
+
+            for der in [&mutated_leaf, &mutated_intermediate, &mutated_root] {
+                let error = Certificate::try_from(der.as_slice()).unwrap_err();
+                assert!(is_parse_error(&error), "{name}: {error:?}");
+                let error = Certificate::try_from(der.clone()).unwrap_err();
+                assert!(is_parse_error(&error), "{name}: {error:?}");
+            }
+            let error = spiffe_id_from_der(&mutated_leaf).unwrap_err();
+            assert!(is_parse_error(&error), "{name}: {error:?}");
+
+            for svid_chain in [
+                mutated_leaf.clone(),
+                [mutated_leaf.as_slice(), intermediate].concat(),
+                [leaf.as_slice(), &mutated_intermediate].concat(),
+            ] {
+                match X509Svid::parse_from_der(&svid_chain, key) {
+                    Err(X509SvidError::Certificate(error)) if is_parse_error(&error) => {}
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+
+            for bundle in [
+                mutated_root.clone(),
+                [root, mutated_root.as_slice()].concat(),
+            ] {
+                match X509Bundle::parse_from_der(trust_domain.clone(), &bundle) {
+                    Err(X509BundleError::Certificate(error)) if is_parse_error(&error) => {}
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+            match X509Bundle::from_x509_authorities(
+                trust_domain.clone(),
+                &[mutated_root.as_slice()],
+            ) {
+                Err(X509BundleError::Certificate(error)) if is_parse_error(&error) => {}
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    /// Rewrites a DER certificate.
+    type Mutation = fn(&[u8]) -> Vec<u8>;
+
+    /// Splits one DER TLV into its tag, its header length and its content.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "test helper operating on known-valid DER data"
+    )]
+    fn tlv(der: &[u8]) -> (u8, usize, &[u8]) {
+        let (length, header) = if der[1] & 0x80 == 0 {
+            (usize::from(der[1]), 2)
+        } else {
+            let count = usize::from(der[1] & 0x7f);
+            let length = der[2..2 + count]
+                .iter()
+                .fold(0, |length, octet| (length << 8) | usize::from(*octet));
+            (length, 2 + count)
+        };
+        (der[0], header, &der[header..header + length])
+    }
+
+    /// Encodes a DER TLV with a minimal length.
+    #[expect(clippy::unwrap_used, reason = "test helper; lengths are below 64 KiB")]
+    fn encode(tag: u8, content: &[u8]) -> Vec<u8> {
+        let length = content.len();
+        let header = match length {
+            0..0x80 => vec![tag, u8::try_from(length).unwrap()],
+            0x80..0x100 => vec![tag, 0x81, u8::try_from(length).unwrap()],
+            _ => vec![
+                tag,
+                0x82,
+                u8::try_from(length >> 8).unwrap(),
+                u8::try_from(length & 0xff).unwrap(),
+            ],
+        };
+        [header.as_slice(), content].concat()
+    }
+
+    /// Returns the three members of a certificate, each as a whole TLV.
+    fn members(cert: &[u8]) -> [Vec<u8>; 3] {
+        assert_eq!(split_der_chain(cert).len(), 1, "expected one certificate");
+        let (_, _, mut content) = tlv(cert);
+        [(); 3].map(|()| {
+            let (tag, header, value) = tlv(content);
+            let (member, rest) = content.split_at(header + value.len());
+            assert_ne!(tag, 0);
+            content = rest;
+            member.to_vec()
+        })
+    }
+
+    fn unchanged(cert: &[u8]) -> Vec<u8> {
+        cert.to_vec()
+    }
+
+    /// Re-encodes the outer SEQUENCE from its members, to check the helpers.
+    fn reencoded(cert: &[u8]) -> Vec<u8> {
+        encode(0x30, &members(cert).concat())
+    }
+
+    /// Appends an OCTET STRING after `signatureValue`.
+    fn pad_inside_outer_sequence(cert: &[u8]) -> Vec<u8> {
+        let [tbs, algorithm, signature] = members(cert);
+        encode(
+            0x30,
+            &[
+                tbs,
+                algorithm,
+                signature,
+                b"\x04\x10UNSIGNED-GARBAGE".to_vec(),
+            ]
+            .concat(),
+        )
+    }
+
+    /// Replaces the outer `signatureAlgorithm` with `algorithm(oid, parameters)`.
+    fn with_algorithm(cert: &[u8], algorithm: impl FnOnce(&[u8], &[u8]) -> Vec<u8>) -> Vec<u8> {
+        let [tbs, outer, signature] = members(cert);
+        let (_, _, content) = tlv(&outer);
+        let (_, header, oid) = tlv(content);
+        let (oid, parameters) = content.split_at(header + oid.len());
+        let outer = encode(0x30, &algorithm(oid, parameters));
+        encode(0x30, &[tbs, outer, signature].concat())
+    }
+
+    /// Adds an OCTET STRING to the outer `signatureAlgorithm` (as its parameters,
+    /// or after them), which no longer matches the TBS `signature` field.
+    fn algorithm_with_parameter(cert: &[u8]) -> Vec<u8> {
+        with_algorithm(cert, |oid, parameters| {
+            [oid, parameters, b"\x04\x03\xaa\xbb\xcc"].concat()
+        })
+    }
+
+    /// Adds `NULL` parameters and an OCTET STRING after them.
+    fn algorithm_with_bytes_after_parameters(cert: &[u8]) -> Vec<u8> {
+        with_algorithm(cert, |oid, parameters| {
+            let parameters = if parameters.is_empty() {
+                b"\x05\x00".as_slice()
+            } else {
+                parameters
+            };
+            [oid, parameters, b"\x04\x03\xaa\xbb\xcc"].concat()
+        })
+    }
+
+    /// Encodes the outer SEQUENCE length with a leading zero octet.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "test helper operating on known-valid DER data"
+    )]
+    fn nonminimal_outer_length(cert: &[u8]) -> Vec<u8> {
+        let (_, header, content) = tlv(cert);
+        let count = cert[1] & 0x7f;
+        assert_eq!(header, 2 + usize::from(count));
+        [&[0x30, 0x80 | (count + 1), 0x00], &cert[2..header], content].concat()
+    }
+
+    /// Encodes the `signatureValue` length in long form although it is short.
+    fn nonminimal_signature_length(cert: &[u8]) -> Vec<u8> {
+        let [tbs, algorithm, signature] = members(cert);
+        let (tag, header, value) = tlv(&signature);
+        assert_eq!(header, 2, "the test signatures are shorter than 128 bytes");
+        let length = u8::try_from(value.len()).ok().unwrap_or_default();
+        let signature = [&[tag, 0x81, length], value].concat();
+        encode(0x30, &[tbs, algorithm, signature].concat())
+    }
+
     #[test]
     fn test_x509_svid_parse_from_der_corrupted_private_key() {
         let certs_bytes: &[u8] = include_bytes!("testdata/svid/x509/1-svid-chain.der");

@@ -26,7 +26,11 @@ any variant, independently of that variant's KU eligibility or higher path.
 | `root-expired-name-constraints.der`                           | `root` subject and key, expired, excludes DNS name blocked.example                                |
 | `root-v1.der`, `root-v2.der`                                  | `root` re-signed as version 1 (eligible) or version 2, without extensions                         |
 | `root-empty-ku.der`, `root-nonminimal-ku.der`                 | `root` subject and key, KU `03 01 00` (no bits) or `03 02 00 06` (non-minimal)                    |
-| `root-pathlen.der`                                            | `root` subject and key, pathLenConstraint=1 (eligible)                                            |
+| `root-pathlen.der`, `root-pathlen0.der`                       | `root` subject and key, pathLenConstraint=1 or 0 (anchors at most that many intermediates)        |
+| `root-pathlen2.der`                                           | `root` subject and key, pathLenConstraint=2                                                       |
+| `root-pathlen-unreadable.der`                                 | `root` subject and key, pathLenConstraint=2^32, which x509-parser cannot read (ineligible)        |
+| `root-rekeyed.der`                                            | `root` subject with another key, as in a rotation that keeps the subject                          |
+| `issuer-self-issued.der`, `leaf-below-self-issued.der`       | Self-issued issuer (another key, signed by issuer-good's key) and a leaf it issued                |
 | `issuer-good.der`                                             | Critical KU: keyCertSign + cRLSign                                                                |
 | `issuer-key-cert-sign.der`                                    | Critical KU: keyCertSign only                                                                     |
 | `issuer-good-noncritical.der`                                 | Noncritical signing-permitted KU                                                                  |

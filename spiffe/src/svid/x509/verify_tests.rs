@@ -536,7 +536,7 @@ fn rejects_an_intermediate_with_an_unknown_critical_extension() {
 // ---- bundle authorities ----
 
 /// Variants of `root-a`, with its subject and key, that may not anchor a path.
-const INELIGIBLE_AUTHORITIES: [&str; 9] = [
+const INELIGIBLE_AUTHORITIES: [&str; 10] = [
     "root-a-expired",
     "root-a-not-yet-valid",
     "root-a-not-ca",
@@ -546,6 +546,7 @@ const INELIGIBLE_AUTHORITIES: [&str; 9] = [
     "root-a-empty-ku",
     "root-a-nonminimal-ku",
     "root-a-v2",
+    "root-a-pathlen-unreadable",
 ];
 
 fn verify_under(
@@ -600,11 +601,11 @@ fn accepts_a_version_1_authority_without_basic_constraints() {
 fn only_a_version_1_authority_may_omit_basic_constraints() {
     // webpki cannot use a version 2 certificate as a trust anchor, so the rule
     // does not admit one.
-    use super::verify::{trust_anchor_validity, IneligibleAuthority};
+    use super::verify::{trust_anchor_constraints, IneligibleAuthority};
 
-    trust_anchor_validity(&fixture("root-a-v1")).unwrap();
+    trust_anchor_constraints(&fixture("root-a-v1")).unwrap();
     assert_eq!(
-        trust_anchor_validity(&fixture("root-a-v2")).unwrap_err(),
+        trust_anchor_constraints(&fixture("root-a-v2")).unwrap_err(),
         IneligibleAuthority::NotCa
     );
     for (authority, reason) in [
@@ -619,20 +620,95 @@ fn only_a_version_1_authority_may_omit_basic_constraints() {
         // absent and accepts a non-minimal encoding.
         ("root-a-empty-ku", IneligibleAuthority::NoKeyCertSign),
         ("root-a-nonminimal-ku", IneligibleAuthority::NoKeyCertSign),
+        // Go reads a pathLenConstraint of 2^32; x509-parser does not.
+        (
+            "root-a-pathlen-unreadable",
+            IneligibleAuthority::UnreadablePathLength,
+        ),
     ] {
         assert_eq!(
-            trust_anchor_validity(&fixture(authority)).unwrap_err(),
+            trust_anchor_constraints(&fixture(authority)).unwrap_err(),
             reason
         );
     }
 }
 
 #[test]
-fn accepts_an_authority_with_a_path_length_constraint() {
-    for names in [&["leaf", "intermediate-a"][..], &["leaf-direct"]] {
-        let verified = verify_under(&["root-a-pathlen"], names, VERIFY_AT)
-            .unwrap_or_else(|e| panic!("{names:?}: {e}"));
-        verified_chain_names(&verified, &[names, &["root-a-pathlen"][..]].concat());
+fn applies_the_path_length_constraint_of_an_authority() {
+    // An authority with pathLenConstraint n anchors paths with at most n
+    // intermediates, as in Go's crypto/x509. webpki anchors carry no path length.
+    let direct = &["leaf-direct"][..];
+    let one = &["leaf", "intermediate-a"][..];
+    let two = &["leaf-below-a2", "intermediate-a2", "intermediate-a"][..];
+    for (authority, accepted, rejected) in [
+        ("root-a-pathlen0", &[direct][..], &[one, two][..]),
+        ("root-a-pathlen", &[direct, one], &[two]),
+        ("root-a", &[direct, one, two], &[]),
+    ] {
+        for names in accepted {
+            let verified = verify_under(&[authority], names, VERIFY_AT)
+                .unwrap_or_else(|e| panic!("{authority} {names:?}: {e}"));
+            verified_chain_names(&verified, &[names, &[authority][..]].concat());
+        }
+        for names in rejected {
+            assert_chain_error(
+                verify_under(&[authority], names, VERIFY_AT),
+                X509VerificationErrorKind::PathTooLong,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_path_length_constraint_does_not_hide_another_authority() {
+    // The path through root-a-pathlen0 is rejected, and path building goes on
+    // to root-a, which has the same subject and key.
+    for authorities in [["root-a-pathlen0", "root-a"], ["root-a", "root-a-pathlen0"]] {
+        let verified = verify_under(&authorities, &["leaf", "intermediate-a"], VERIFY_AT)
+            .unwrap_or_else(|e| panic!("{authorities:?}: {e}"));
+        verified_chain_names(&verified, &["leaf", "intermediate-a", "root-a"]);
+    }
+}
+
+#[test]
+fn counts_a_self_issued_intermediate_against_the_path_length() {
+    // As in Go's crypto/x509, and unlike RFC 5280, a self-issued intermediate
+    // counts: this path has two intermediates below the authority.
+    let names = [
+        "leaf-below-self-issued",
+        "intermediate-a-self-issued",
+        "intermediate-a",
+    ];
+    for authority in ["root-a-pathlen2", "root-a"] {
+        let verified = verify_under(&[authority], &names, VERIFY_AT)
+            .unwrap_or_else(|e| panic!("{authority}: {e}"));
+        verified_chain_names(&verified, &[&names[..], &[authority]].concat());
+    }
+    // The leaf's issuer name also matches intermediate-a, whose key did not
+    // sign it. webpki reports that failure, which ranks above the path length.
+    for authority in ["root-a-pathlen", "root-a-pathlen0"] {
+        assert_chain_error(
+            verify_under(&[authority], &names, VERIFY_AT),
+            X509VerificationErrorKind::InvalidSignature,
+        );
+    }
+}
+
+#[test]
+fn a_more_specific_failure_outranks_the_path_length() {
+    // root-a-rekeyed has root-a's subject and another key, as during a rotation
+    // that keeps the subject. The path to root-a-pathlen0 fails on its path
+    // length, the one to root-a-rekeyed on its signature, and webpki reports
+    // the signature failure, which ranks higher.
+    for authorities in [
+        ["root-a-pathlen0", "root-a-rekeyed"],
+        ["root-a-rekeyed", "root-a-pathlen0"],
+    ] {
+        assert_chain_error(
+            verify_under(&authorities, &["leaf", "intermediate-a"], VERIFY_AT),
+            X509VerificationErrorKind::InvalidSignature,
+        );
+        verify_under(&authorities, &["leaf-direct"], VERIFY_AT).unwrap();
     }
 }
 

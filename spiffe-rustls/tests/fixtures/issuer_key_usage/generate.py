@@ -125,8 +125,8 @@ root, root_b, issuer, upper_a, upper_b, leaf = map(key,
 issue("root", "root", root, "root", root)
 issue("root-b", "root-b", root_b, "root-b", root_b)
 # Variants of root with the same subject and key, so every issuer-* variant and
-# leaf-direct chain to them. Only root-missing-ku and root-pathlen may anchor a
-# path.
+# leaf-direct chain to them. Only root-missing-ku and the root-pathlen* variants
+# may anchor a path.
 root_variants = {
     "expired": dict(end=datetime(2029, 1, 1, tzinfo=timezone.utc)),
     "not-yet-valid": dict(start=datetime(2031, 1, 1, tzinfo=timezone.utc)),
@@ -143,12 +143,23 @@ root_variants = {
     "empty-ku": dict(ku=b"\x03\x01\x00"),
     "nonminimal-ku": dict(ku=b"\x03\x02\x00\x06"),
     "missing-ku": dict(ku=None),
+    # pathLenConstraint 1 anchors leaf <- issuer-good but not a path with two
+    # intermediates; 0 anchors only leaf-direct. Go applies a root's path
+    # length, and so do the verifiers.
     "pathlen": dict(path_length=1),
+    "pathlen0": dict(path_length=0),
+    "pathlen2": dict(path_length=2),
+    # pathLenConstraint 2**32, which Go reads and x509-parser does not: the
+    # authority is skipped.
+    "pathlen-unreadable": dict(bc=b"\x30\x0a\x01\x01\xff\x02\x05\x01\x00\x00\x00\x00"),
 }
 for label, options in root_variants.items():
     issue("root-" + label, "root", root, "root", root, **options)
 for version in (1, 2):
     downgrade("root-v%d" % version, (OUT / "root.der").read_bytes(), root, version)
+# The subject of root with another key, as during a rotation that keeps the
+# subject. Signatures by root's key do not verify under it.
+issue("root-rekeyed", "root", key("issuer-ku-root-rekeyed"), "root", key("issuer-ku-root-rekeyed"))
 variants = {
     "good": b"\x03\x02\x01\x06",
     "key-cert-sign": b"\x03\x02\x02\x04",
@@ -184,6 +195,11 @@ issue("upper-good", "upper-b", upper_b, "root", root)
 issue("upper-pathlen", "upper-b", upper_b, "root", root, path_length=0)
 issue("issuer-cross-restricted", "issuer", issuer, "upper-a", upper_a)
 issue("issuer-cross-good", "issuer", issuer, "upper-b", upper_b)
+# A self-issued intermediate: subject and issuer "issuer", another key, signed
+# by issuer-good's key. leaf-below-self-issued <- issuer-self-issued <-
+# issuer-good has two intermediates below root, self-issued one included.
+issuer_self_issued = key("issuer-ku-issuer-self-issued")
+issue("issuer-self-issued", "issuer", issuer_self_issued, "issuer", issuer)
 issue("issuer-wrong-eku", "issuer", issuer, "root", root,
       eku=["1.3.6.1.5.5.7.3.3"])
 issue("issuer-name-constraints", "issuer", issuer, "root", root,
@@ -203,6 +219,7 @@ issue("leaf-ca", "leaf", leaf, "issuer", issuer,
 issue("leaf-malformed-basic-constraints", "leaf", leaf, "issuer", issuer,
       bc=b"\x01\x01\x00", **peer_leaf_options)
 issue("leaf-direct", "leaf", leaf, "root", root, **leaf_options)
+issue("leaf-below-self-issued", "leaf", leaf, "issuer", issuer_self_issued, **leaf_options)
 issue("leaf-expired", "leaf", leaf, "issuer", issuer,
       end=datetime(2029, 1, 1, tzinfo=timezone.utc), **leaf_options)
 issue("leaf-invalid-id", "leaf", leaf, "issuer", issuer,

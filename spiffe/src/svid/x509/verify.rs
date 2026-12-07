@@ -9,7 +9,7 @@ use crate::spiffe_id::SpiffeId;
 use crate::svid::x509::chain::CertificateChain;
 use crate::svid::x509::validations::validate_leaf_certificate;
 use crate::svid::x509::X509SvidError;
-use rustls_pki_types::{CertificateDer, SignatureVerificationAlgorithm, UnixTime};
+use rustls_pki_types::{CertificateDer, SignatureVerificationAlgorithm, TrustAnchor, UnixTime};
 use std::time::{SystemTime, UNIX_EPOCH};
 use webpki::{ExtendedKeyUsageValidator, KeyPurposeIdIter};
 
@@ -207,8 +207,9 @@ pub enum X509VerificationErrorKind {
     /// constraint that cannot be evaluated, such as a URI constraint. Both fail
     /// closed.
     NameConstraintViolated,
-    /// The path is longer than a `pathLenConstraint` on it allows, or has more
-    /// intermediates than the verifier supports.
+    /// The path is longer than a `pathLenConstraint` on it allows, the bundle
+    /// authority's included, or has more intermediates than the verifier
+    /// supports.
     PathTooLong,
     /// A certificate on the path has a critical extension the verifier does not
     /// understand.
@@ -251,6 +252,15 @@ pub enum X509VerificationErrorKind {
 /// `keyCertSign` under the intermediate rule above. Other authorities, and
 /// those that cannot be parsed, are skipped. A path that only reaches a
 /// skipped authority fails with [`X509VerificationErrorKind::UnknownIssuer`].
+/// An authority whose `BasicConstraints` has a `pathLenConstraint` of `n`
+/// anchors only paths with at most `n` intermediates, counting every
+/// intermediate, self-issued ones included; one whose path length cannot be
+/// read is skipped. When no path verifies, the error is the most specific
+/// failure webpki finds among the candidate paths: a path that is too long
+/// fails with [`X509VerificationErrorKind::PathTooLong`], unless another
+/// candidate path is expired or not yet valid, has a bad signature or a
+/// signature algorithm mismatch, fails the key purpose, or violates a name
+/// constraint, which outrank it.
 ///
 /// This follows the X509-SVID requirements for signing certificates and
 /// go-spiffe's checks of a root, with one difference: go-spiffe accepts a root
@@ -345,13 +355,12 @@ where
     let (anchors, anchor_authorities): (Vec<_>, Vec<_>) = authorities
         .iter()
         .zip(bundle.authorities())
-        .filter(|(der, _)| {
-            trust_anchor_validity(der.as_ref()).is_ok_and(|validity| validity.contains(time))
-        })
         .filter_map(|(der, authority)| {
-            webpki::anchor_from_trusted_cert(der)
+            let constraints = trust_anchor_constraints(der.as_ref())
                 .ok()
-                .map(|anchor| (anchor, authority))
+                .filter(|constraints| constraints.valid_at(time))?;
+            let anchor = webpki::anchor_from_trusted_cert(der).ok()?;
+            Some((anchor, (authority, constraints)))
         })
         .unzip();
 
@@ -365,7 +374,14 @@ where
         .iter()
         .map(|der| eligible_intermediate(der))
         .collect();
+    // webpki calls this for each path it builds, and goes on searching when it
+    // fails, so a path through another anchor or intermediate may still verify.
     let path_is_eligible = |path: &webpki::VerifiedPath<'_>| {
+        let (_, constraints) =
+            anchor_at(&anchors, &anchor_authorities, path).ok_or(webpki::Error::UnknownIssuer)?;
+        if !constraints.allows_intermediates(path.intermediate_certificates().count()) {
+            return Err(webpki::Error::PathLenConstraintViolated);
+        }
         if path
             .intermediate_certificates()
             .all(|cert| eligible_at(&intermediates, &eligible, &cert.der()).is_some())
@@ -397,11 +413,8 @@ where
             eligible_at(&intermediates, &eligible, &cert.der()).ok_or_else(unknown_issuer)?;
         verified.push(cert.clone());
     }
-    let authority = anchors
-        .iter()
-        .position(|anchor| std::ptr::eq(anchor, path.anchor()))
-        .and_then(|index| anchor_authorities.get(index))
-        .ok_or_else(unknown_issuer)?;
+    let (authority, _) =
+        anchor_at(&anchors, &anchor_authorities, &path).ok_or_else(unknown_issuer)?;
     verified.push((*authority).clone());
 
     Ok(VerifiedX509Svid {
@@ -422,6 +435,19 @@ const fn invalid_chain(source: webpki::Error) -> X509SvidError {
 
 const fn unknown_issuer() -> X509SvidError {
     invalid_chain(webpki::Error::UnknownIssuer)
+}
+
+/// Returns the item of `items` for the anchor of `path`, matched to the element
+/// of `anchors` that webpki borrowed.
+fn anchor_at<'a, T>(
+    anchors: &[TrustAnchor<'_>],
+    items: &'a [T],
+    path: &webpki::VerifiedPath<'_>,
+) -> Option<&'a T> {
+    let index = anchors
+        .iter()
+        .position(|anchor| std::ptr::eq(anchor, path.anchor()))?;
+    items.get(index)
 }
 
 /// Returns the eligible certificate for a path element, matched to the presented
@@ -459,29 +485,33 @@ fn issuer_allows_certificate_signing(der: &[u8]) -> bool {
     parse_issuer(der).is_some_and(|cert| key_usage_permits_signing(&cert))
 }
 
-/// The validity period of a bundle authority that may anchor a path, or why it
+/// The constraints under which a bundle authority may anchor a path, or why it
 /// may never anchor one.
 ///
 /// A webpki trust anchor is only a subject, a key and name constraints, so the
 /// authority's own certificate is checked here: `BasicConstraints` must be
 /// present with `cA=true`, except in a version 1 certificate, which cannot carry
 /// extensions; a `KeyUsage` must permit certificate signing, by the strict
-/// intermediate rule; and the validity period must cover the verification time.
-/// An authority that fails to parse may not anchor a path. This is how Go's
+/// intermediate rule; the validity period must cover the verification time; and
+/// a path may have no more intermediates than its `pathLenConstraint`. An
+/// authority that fails to parse may not anchor a path. This is how Go's
 /// `crypto/x509` (used by go-spiffe) checks a root, except that Go treats a
 /// `KeyUsage` with no bits as absent and accepts a non-minimal encoding.
-pub(super) fn trust_anchor_validity(der: &[u8]) -> Result<Validity, IneligibleAuthority> {
+pub(super) fn trust_anchor_constraints(
+    der: &[u8],
+) -> Result<AnchorConstraints, IneligibleAuthority> {
     let cert = parse_issuer(der).ok_or(IneligibleAuthority::Unparsable)?;
-    if !basic_constraints_permit_signing(&cert) {
-        return Err(IneligibleAuthority::NotCa);
-    }
+    let max_intermediates = ca_path_length(&cert)?;
     if !key_usage_permits_signing(&cert) {
         return Err(IneligibleAuthority::NoKeyCertSign);
     }
     let validity = cert.validity();
-    Ok(Validity {
-        not_before: validity.not_before.timestamp(),
-        not_after: validity.not_after.timestamp(),
+    Ok(AnchorConstraints {
+        validity: Validity {
+            not_before: validity.not_before.timestamp(),
+            not_after: validity.not_after.timestamp(),
+        },
+        max_intermediates,
     })
 }
 
@@ -494,11 +524,38 @@ pub(super) enum IneligibleAuthority {
     NotCa,
     /// Its `KeyUsage` does not permit certificate signing.
     NoKeyCertSign,
+    /// Its `BasicConstraints` has `cA=true` and a `pathLenConstraint` that
+    /// cannot be read, so the paths it may anchor are unknown.
+    UnreadablePathLength,
+}
+
+/// The constraints under which a bundle authority anchors a path.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AnchorConstraints {
+    validity: Validity,
+    /// The `pathLenConstraint`, if any.
+    max_intermediates: Option<u32>,
+}
+
+impl AnchorConstraints {
+    /// Whether the authority is in its validity period at `time`.
+    fn valid_at(self, time: UnixTime) -> bool {
+        self.validity.contains(time)
+    }
+
+    /// Whether a path with `count` intermediates below the authority satisfies
+    /// its `pathLenConstraint`. Every intermediate counts, self-issued ones
+    /// included, as in Go's `crypto/x509` and in webpki's check of
+    /// intermediates.
+    fn allows_intermediates(self, count: usize) -> bool {
+        self.max_intermediates
+            .is_none_or(|max| u64::try_from(count).is_ok_and(|count| count <= u64::from(max)))
+    }
 }
 
 /// A certificate validity period, in Unix seconds, both ends inclusive.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Validity {
+struct Validity {
     not_before: i64,
     not_after: i64,
 }
@@ -547,16 +604,23 @@ fn key_usage_permits_signing(cert: &x509_parser::certificate::X509Certificate<'_
     }
 }
 
-/// Whether `BasicConstraints` permits certificate signing: present with
-/// a DER `cA=true`, or absent from a version 1 certificate. Malformed or
-/// duplicate extensions do not.
-fn basic_constraints_permit_signing(cert: &x509_parser::certificate::X509Certificate<'_>) -> bool {
+/// The `pathLenConstraint` of a `BasicConstraints` that permits certificate
+/// signing.
+///
+/// `BasicConstraints` permits signing when present with a DER `cA=true`, or
+/// absent from a version 1 certificate, which has no path length. Malformed or
+/// duplicate extensions do not ([`IneligibleAuthority::NotCa`]). A `cA=true`
+/// whose `pathLenConstraint` x509-parser cannot read, such as one over
+/// `u32::MAX`, which Go reads, is [`IneligibleAuthority::UnreadablePathLength`].
+fn ca_path_length(
+    cert: &x509_parser::certificate::X509Certificate<'_>,
+) -> Result<Option<u32>, IneligibleAuthority> {
     use x509_parser::prelude::FromDer as _;
 
     match cert.get_extension_unique(&x509_parser::oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS) {
         // Version 1 cannot carry extensions, and Go accepts such a root. Go
         // also accepts version 2, but webpki and rustls cannot use it as an anchor.
-        Ok(None) => cert.version() == x509_parser::x509::X509Version::V1,
+        Ok(None) if cert.version() == x509_parser::x509::X509Version::V1 => Ok(None),
         Ok(Some(extension)) => {
             // cA must be the DER BOOLEAN TRUE (0xff), the first element of a
             // short-form SEQUENCE; the parser alone accepts any nonzero byte.
@@ -564,13 +628,15 @@ fn basic_constraints_permit_signing(cert: &x509_parser::certificate::X509Certifi
                 extension.value,
                 [0x30, length, 0x01, 0x01, 0xff, rest @ ..] if usize::from(*length) == rest.len() + 3
             );
-            der_ca
-                && matches!(
-                    x509_parser::extensions::BasicConstraints::from_der(extension.value),
-                    Ok(([], constraints)) if constraints.ca
-                )
+            if !der_ca {
+                return Err(IneligibleAuthority::NotCa);
+            }
+            match x509_parser::extensions::BasicConstraints::from_der(extension.value) {
+                Ok(([], constraints)) if constraints.ca => Ok(constraints.path_len_constraint),
+                _ => Err(IneligibleAuthority::UnreadablePathLength),
+            }
         }
-        Err(_) => false,
+        Ok(None) | Err(_) => Err(IneligibleAuthority::NotCa),
     }
 }
 

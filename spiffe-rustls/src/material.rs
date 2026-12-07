@@ -1,8 +1,8 @@
 use crate::error::{CertifiedKeyError, Error, Result};
 use crate::prelude::debug;
-use crate::verifier::{trust_anchor_validity, Validity};
+use crate::verifier::{trust_anchor_constraints, AnchorConstraints};
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, TrustAnchor, UnixTime};
 use rustls::RootCertStore;
 use spiffe::TrustDomain;
 use std::collections::BTreeMap;
@@ -25,15 +25,15 @@ pub(crate) struct MaterialSnapshot {
     pub roots_by_td: BTreeMap<TrustDomain, Arc<TrustAnchors>>,
 }
 
-/// The trust anchors of one bundle, with the validity period of each.
+/// The trust anchors of one bundle, with the constraints of each.
 ///
-/// rustls trust anchors carry no validity period, so it is kept here and
-/// checked at each handshake.
+/// rustls trust anchors carry no validity period and no path length, so they
+/// are kept here and applied at each handshake.
 #[derive(Debug)]
 pub(crate) struct TrustAnchors {
     store: Arc<RootCertStore>,
-    /// The validity period of each anchor in `store.roots`, in the same order.
-    validity: Vec<Validity>,
+    /// The constraints of each anchor in `store.roots`, in the same order.
+    constraints: Vec<AnchorConstraints>,
 }
 
 impl TrustAnchors {
@@ -42,30 +42,42 @@ impl TrustAnchors {
         &self.store
     }
 
-    /// Returns `None` if every anchor is valid at `now`, so [`Self::all`]
+    /// Returns every anchor with its constraints.
+    pub(crate) fn anchors(&self) -> Anchors<'_> {
+        Anchors {
+            roots: &self.store.roots,
+            constraints: &self.constraints,
+        }
+    }
+
+    /// Returns `None` if every anchor is valid at `now`, so [`Self::anchors`]
     /// applies; otherwise the anchors that are, which may be none.
     pub(crate) fn valid_at(
         &self,
         trust_domain: &TrustDomain,
         now: UnixTime,
-    ) -> Option<RootCertStore> {
-        if self.validity.iter().all(|validity| validity.contains(now)) {
+    ) -> Option<ValidAnchors> {
+        if self
+            .constraints
+            .iter()
+            .all(|constraints| constraints.valid_at(now))
+        {
             return None;
         }
-        let roots: Vec<_> = self
+        let (roots, constraints): (Vec<_>, Vec<_>) = self
             .store
             .roots
             .iter()
-            .zip(&self.validity)
-            .filter(|(_, validity)| validity.contains(now))
-            .map(|(anchor, _)| anchor.clone())
-            .collect();
+            .zip(&self.constraints)
+            .filter(|(_, constraints)| constraints.valid_at(now))
+            .map(|(anchor, constraints)| (anchor.clone(), *constraints))
+            .unzip();
         debug!(
             "trust domain {trust_domain}: {} of {} bundle authorities are outside their validity period at the handshake time",
-            self.validity.len().saturating_sub(roots.len()),
-            self.validity.len()
+            self.constraints.len().saturating_sub(roots.len()),
+            self.constraints.len()
         );
-        Some(RootCertStore { roots })
+        Some(ValidAnchors { roots, constraints })
     }
 
     /// Anchors that no handshake can use, for tests of verifier build failures.
@@ -74,8 +86,49 @@ impl TrustAnchors {
     pub(crate) fn empty() -> Arc<Self> {
         Arc::new(Self {
             store: Arc::new(RootCertStore::empty()),
-            validity: Vec::new(),
+            constraints: Vec::new(),
         })
+    }
+}
+
+/// The anchors of a bundle that are valid at a handshake time, when some are not.
+#[derive(Debug)]
+pub(crate) struct ValidAnchors {
+    roots: Vec<TrustAnchor<'static>>,
+    constraints: Vec<AnchorConstraints>,
+}
+
+impl ValidAnchors {
+    /// Returns the anchors with their constraints.
+    pub(crate) fn anchors(&self) -> Anchors<'_> {
+        Anchors {
+            roots: &self.roots,
+            constraints: &self.constraints,
+        }
+    }
+}
+
+/// Trust anchors with their constraints, in the same order.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Anchors<'a> {
+    roots: &'a [TrustAnchor<'static>],
+    constraints: &'a [AnchorConstraints],
+}
+
+impl<'a> Anchors<'a> {
+    /// Returns the anchors, to pass to webpki.
+    pub(crate) const fn roots(self) -> &'a [TrustAnchor<'static>] {
+        self.roots
+    }
+
+    /// Returns the constraints of `anchor`, which must be an element of
+    /// [`Self::roots`] that webpki borrowed, or `None` if it is not one.
+    pub(crate) fn constraints_of(self, anchor: &TrustAnchor<'_>) -> Option<AnchorConstraints> {
+        let index = self
+            .roots
+            .iter()
+            .position(|root| std::ptr::eq(root, anchor))?;
+        self.constraints.get(index).copied()
     }
 }
 
@@ -83,7 +136,7 @@ impl TrustAnchors {
 /// authorities.
 ///
 /// An authority that may not anchor a path at any time (see
-/// [`trust_anchor_validity`]) or that rustls cannot parse is skipped and
+/// [`trust_anchor_constraints`]) or that rustls cannot parse is skipped and
 /// logged with the trust domain and the reason. Returns `None` if no authority
 /// is left.
 pub(crate) fn roots_from_certs(
@@ -91,15 +144,15 @@ pub(crate) fn roots_from_certs(
     certs: &[CertificateDer<'static>],
 ) -> Option<Arc<TrustAnchors>> {
     let mut store = RootCertStore::empty();
-    let mut validity = Vec::with_capacity(certs.len());
+    let mut constraints = Vec::with_capacity(certs.len());
     for (index, cert) in certs.iter().enumerate() {
-        match trust_anchor_validity(cert) {
+        match trust_anchor_constraints(cert) {
             Err(reason) => {
                 debug!("trust domain {trust_domain}: bundle authority {index} skipped: {reason}");
             }
-            Ok(period) => {
+            Ok(anchor_constraints) => {
                 if store.add(cert.clone()).is_ok() {
-                    validity.push(period);
+                    constraints.push(anchor_constraints);
                 } else {
                     debug!(
                         "trust domain {trust_domain}: bundle authority {index} skipped: rustls cannot use it as a trust anchor"
@@ -111,14 +164,14 @@ pub(crate) fn roots_from_certs(
 
     debug!(
         "trust domain {trust_domain}: loaded {} bundle authorities as trust anchors, skipped {}",
-        validity.len(),
-        certs.len().saturating_sub(validity.len())
+        constraints.len(),
+        certs.len().saturating_sub(constraints.len())
     );
 
     (!store.is_empty()).then(|| {
         Arc::new(TrustAnchors {
             store: Arc::new(store),
-            validity,
+            constraints,
         })
     })
 }

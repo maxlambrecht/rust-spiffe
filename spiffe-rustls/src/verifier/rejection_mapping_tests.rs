@@ -27,6 +27,15 @@ fn client_rejects_server(
     verifier: SpiffeServerCertVerifier,
     after_client_hello: impl FnOnce(),
 ) -> (rustls::Error, rustls::Error) {
+    client_rejects_server_chain(verifier, vec![fixture!("leaf-direct")], after_client_hello)
+}
+
+/// [`client_rejects_server`] with the server presenting `server_chain`.
+fn client_rejects_server_chain(
+    verifier: SpiffeServerCertVerifier,
+    server_chain: Vec<CertificateDer<'static>>,
+    after_client_hello: impl FnOnce(),
+) -> (rustls::Error, rustls::Error) {
     crate::crypto::install_test_default();
     let crypto = Arc::clone(CryptoProvider::get_default().unwrap());
     let client_config =
@@ -40,7 +49,7 @@ fn client_rejects_server(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_no_client_auth()
-        .with_cert_resolver(Arc::new(ServerKey(key(vec![fixture!("leaf-direct")]))));
+        .with_cert_resolver(Arc::new(ServerKey(key(server_chain))));
     let mut client = rustls::ClientConnection::new(
         Arc::new(client_config),
         ServerName::try_from("localhost").unwrap(),
@@ -146,4 +155,114 @@ fn missing_bundle_is_a_certificate_error_and_sends_certificate_unknown() {
         server_error,
         rustls::Error::AlertReceived(rustls::AlertDescription::CertificateUnknown)
     );
+}
+
+/// An anchor's path length rejects the chain as webpki rejects an
+/// intermediate's: the `rustls-webpki` error in `CertificateError::Other`, and
+/// `certificate_unknown`.
+#[test]
+fn anchor_path_length_is_a_certificate_error_and_sends_certificate_unknown() {
+    let verifier = SpiffeServerCertVerifier::for_test(
+        material(&[fixture!("root-pathlen0")], "example.org"),
+        crate::authorizer::any(),
+        TrustDomainPolicy::any_in_bundle_set(),
+    );
+    let (client_error, server_error) = client_rejects_server_chain(
+        verifier,
+        vec![fixture!("leaf"), fixture!("issuer-good")],
+        || {},
+    );
+
+    let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = &client_error
+    else {
+        panic!("expected InvalidCertificate(CertificateError::Other(..)), got {client_error:?}");
+    };
+    assert!(
+        matches!(
+            other.0.downcast_ref::<webpki::Error>(),
+            Some(webpki::Error::PathLenConstraintViolated)
+        ),
+        "got {other:?}"
+    );
+    assert_eq!(
+        server_error,
+        rustls::Error::AlertReceived(rustls::AlertDescription::CertificateUnknown)
+    );
+}
+
+/// With an authority of the same subject and another key in the bundle, the
+/// signature failure on the path to it outranks the path length failure:
+/// `BadSignature`, and the peer gets `decrypt_error`.
+#[test]
+fn a_signature_failure_outranks_the_path_length_and_sends_decrypt_error() {
+    let verifier = SpiffeServerCertVerifier::for_test(
+        material(
+            &[fixture!("root-pathlen0"), fixture!("root-rekeyed")],
+            "example.org",
+        ),
+        crate::authorizer::any(),
+        TrustDomainPolicy::any_in_bundle_set(),
+    );
+    let (client_error, server_error) = client_rejects_server_chain(
+        verifier,
+        vec![fixture!("leaf"), fixture!("issuer-good")],
+        || {},
+    );
+    assert_eq!(
+        client_error,
+        rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature)
+    );
+    assert_eq!(
+        server_error,
+        rustls::Error::AlertReceived(rustls::AlertDescription::DecryptError)
+    );
+}
+
+/// A leaf with bytes after its signature, inside its outer SEQUENCE, does not
+/// parse: `spiffe` rejects it before path validation, which would report
+/// `BadEncoding`.
+#[test]
+fn a_leaf_with_bytes_after_its_signature_is_a_parse_error() {
+    let padded = CertificateDer::from(pad_inside_outer_sequence(fixture!("leaf").as_ref()));
+
+    let provider = material(&[fixture!("root")], "example.org");
+    for role in ROLES {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let error = verify(
+            role,
+            &padded,
+            &[fixture!("issuer-good")],
+            Arc::clone(&provider),
+            TrustDomainPolicy::any_in_bundle_set(),
+            true,
+            &calls,
+        )
+        .unwrap_err();
+        let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = &error
+        else {
+            panic!("{role:?}: {error:?}");
+        };
+        assert!(
+            matches!(other.0.downcast_ref::<Error>(), Some(Error::CertParse(_))),
+            "{role:?}: {other:?}"
+        );
+    }
+}
+
+/// Appends an OCTET STRING after `signatureValue`, inside the outer SEQUENCE of
+/// a DER certificate, and fixes the SEQUENCE length. The signature still covers
+/// the unchanged TBS.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::big_endian_bytes,
+    reason = "test helper operating on known-valid DER data; DER lengths are big-endian"
+)]
+fn pad_inside_outer_sequence(cert: &[u8]) -> Vec<u8> {
+    // A certificate is longer than 127 bytes, so its length is in long form.
+    let length_octets = usize::from(cert[1] & 0x7f);
+    let mut content = cert[2 + length_octets..].to_vec();
+    content.extend_from_slice(b"\x04\x10UNSIGNED-GARBAGE");
+    // The test certificates are shorter than 64 KiB.
+    let length = u16::try_from(content.len()).unwrap().to_be_bytes();
+    [&[0x30, 0x82][..], &length, &content].concat()
 }

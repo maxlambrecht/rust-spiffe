@@ -13,7 +13,7 @@ use crate::authorizer::{Authorizer, PeerContext, PeerRole};
 use crate::error::{
     CertParseError, Error, InternalError, InvalidLeafError, Result, VerifierBuilderError,
 };
-use crate::material::{MaterialSnapshot, TrustAnchors};
+use crate::material::{MaterialSnapshot, TrustAnchors, ValidAnchors};
 use crate::policy::TrustDomainPolicy;
 use crate::prelude::{debug, error};
 use crate::resolve::MaterialWatcher;
@@ -27,8 +27,8 @@ use std::sync::Arc;
 use x509_parser::extensions::KeyUsage;
 use x509_parser::prelude::FromDer as _;
 
-#[path = "verifier/client_chain.rs"]
-mod client_chain;
+#[path = "verifier/chain.rs"]
+mod chain;
 
 use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -315,31 +315,33 @@ fn issuer_allows_certificate_signing(issuer: &CertificateDer<'_>) -> bool {
     parse_issuer(issuer).is_some_and(|cert| key_usage_permits_signing(&cert))
 }
 
-/// The validity period of a bundle authority that may anchor a path, or why it
+/// The constraints under which a bundle authority may anchor a path, or why it
 /// may never anchor one.
 ///
 /// A rustls trust anchor is only a subject, a key and name constraints, so the
 /// authority's own certificate is checked here: `BasicConstraints` must be
 /// present with `cA=true`, except in a version 1 certificate, which cannot carry
 /// extensions; a `KeyUsage` must permit certificate signing, by the strict
-/// intermediate rule; and the validity period must cover the handshake time. An
+/// intermediate rule; the validity period must cover the handshake time; and a
+/// path may have no more intermediates than its `pathLenConstraint`. An
 /// authority that fails to parse may not anchor a path. This is how Go's
 /// `crypto/x509` (used by go-spiffe) checks a root, except that Go treats a
 /// `KeyUsage` with no bits as absent and accepts a non-minimal encoding.
-pub(crate) fn trust_anchor_validity(
+pub(crate) fn trust_anchor_constraints(
     authority: &CertificateDer<'_>,
-) -> std::result::Result<Validity, IneligibleAuthority> {
+) -> std::result::Result<AnchorConstraints, IneligibleAuthority> {
     let cert = parse_issuer(authority).ok_or(IneligibleAuthority::Unparsable)?;
-    if !basic_constraints_permit_signing(&cert) {
-        return Err(IneligibleAuthority::NotCa);
-    }
+    let max_intermediates = ca_path_length(&cert)?;
     if !key_usage_permits_signing(&cert) {
         return Err(IneligibleAuthority::NoKeyCertSign);
     }
     let validity = cert.validity();
-    Ok(Validity {
-        not_before: validity.not_before.timestamp(),
-        not_after: validity.not_after.timestamp(),
+    Ok(AnchorConstraints {
+        validity: Validity {
+            not_before: validity.not_before.timestamp(),
+            not_after: validity.not_after.timestamp(),
+        },
+        max_intermediates,
     })
 }
 
@@ -352,6 +354,9 @@ pub(crate) enum IneligibleAuthority {
     NotCa,
     /// Its `KeyUsage` does not permit certificate signing.
     NoKeyCertSign,
+    /// Its `BasicConstraints` has `cA=true` and a `pathLenConstraint` that
+    /// cannot be read, so the paths it may anchor are unknown.
+    UnreadablePathLength,
 }
 
 impl fmt::Display for IneligibleAuthority {
@@ -360,13 +365,38 @@ impl fmt::Display for IneligibleAuthority {
             Self::Unparsable => "it cannot be parsed as one DER certificate",
             Self::NotCa => "its BasicConstraints does not permit certificate signing",
             Self::NoKeyCertSign => "its KeyUsage does not permit certificate signing",
+            Self::UnreadablePathLength => "its BasicConstraints path length cannot be read",
         })
+    }
+}
+
+/// The constraints under which a bundle authority anchors a path.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AnchorConstraints {
+    validity: Validity,
+    /// The `pathLenConstraint`, if any.
+    max_intermediates: Option<u32>,
+}
+
+impl AnchorConstraints {
+    /// Whether the authority is in its validity period at `time`.
+    pub(crate) fn valid_at(self, time: UnixTime) -> bool {
+        self.validity.contains(time)
+    }
+
+    /// Whether a path with `count` intermediates below the authority satisfies
+    /// its `pathLenConstraint`. Every intermediate counts, self-issued ones
+    /// included, as in Go's `crypto/x509` and in webpki's check of
+    /// intermediates.
+    pub(crate) fn allows_intermediates(self, count: usize) -> bool {
+        self.max_intermediates
+            .is_none_or(|max| u64::try_from(count).is_ok_and(|count| count <= u64::from(max)))
     }
 }
 
 /// A certificate validity period, in Unix seconds, both ends inclusive.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Validity {
+struct Validity {
     not_before: i64,
     not_after: i64,
 }
@@ -374,7 +404,7 @@ pub(crate) struct Validity {
 impl Validity {
     /// Whether `time` is in the period, compared as webpki compares path
     /// certificates.
-    pub(crate) fn contains(self, time: UnixTime) -> bool {
+    fn contains(self, time: UnixTime) -> bool {
         i64::try_from(time.as_secs())
             .is_ok_and(|time| self.not_before <= time && time <= self.not_after)
     }
@@ -417,14 +447,21 @@ fn key_usage_permits_signing(cert: &x509_parser::certificate::X509Certificate<'_
     }
 }
 
-/// Whether `BasicConstraints` permits certificate signing: present with
-/// a DER `cA=true`, or absent from a version 1 certificate. Malformed or
-/// duplicate extensions do not.
-fn basic_constraints_permit_signing(cert: &x509_parser::certificate::X509Certificate<'_>) -> bool {
+/// The `pathLenConstraint` of a `BasicConstraints` that permits certificate
+/// signing.
+///
+/// `BasicConstraints` permits signing when present with a DER `cA=true`, or
+/// absent from a version 1 certificate, which has no path length. Malformed or
+/// duplicate extensions do not ([`IneligibleAuthority::NotCa`]). A `cA=true`
+/// whose `pathLenConstraint` x509-parser cannot read, such as one over
+/// `u32::MAX`, which Go reads, is [`IneligibleAuthority::UnreadablePathLength`].
+fn ca_path_length(
+    cert: &x509_parser::certificate::X509Certificate<'_>,
+) -> std::result::Result<Option<u32>, IneligibleAuthority> {
     match cert.get_extension_unique(&oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS) {
         // Version 1 cannot carry extensions, and Go accepts such a root. Go
         // also accepts version 2, but webpki and rustls cannot use it as an anchor.
-        Ok(None) => cert.version() == x509_parser::x509::X509Version::V1,
+        Ok(None) if cert.version() == x509_parser::x509::X509Version::V1 => Ok(None),
         Ok(Some(extension)) => {
             // cA must be the DER BOOLEAN TRUE (0xff), the first element of a
             // short-form SEQUENCE; the parser alone accepts any nonzero byte.
@@ -432,13 +469,15 @@ fn basic_constraints_permit_signing(cert: &x509_parser::certificate::X509Certifi
                 extension.value,
                 [0x30, length, 0x01, 0x01, 0xff, rest @ ..] if usize::from(*length) == rest.len() + 3
             );
-            der_ca
-                && matches!(
-                    x509_parser::extensions::BasicConstraints::from_der(extension.value),
-                    Ok(([], constraints)) if constraints.ca
-                )
+            if !der_ca {
+                return Err(IneligibleAuthority::NotCa);
+            }
+            match x509_parser::extensions::BasicConstraints::from_der(extension.value) {
+                Ok(([], constraints)) if constraints.ca => Ok(constraints.path_len_constraint),
+                _ => Err(IneligibleAuthority::UnreadablePathLength),
+            }
         }
-        Err(_) => false,
+        Ok(None) | Err(_) => Err(IneligibleAuthority::NotCa),
     }
 }
 
@@ -470,31 +509,6 @@ fn key_usage_allows_certificate_signing(value: &[u8]) -> bool {
         _ => return false,
     };
     flags & 0x04 != 0 // keyCertSign is bit 5, counted from the high bit.
-}
-
-/// Exclude ineligible peer issuer candidates, preserving order and borrowing DER.
-/// Returns None without allocating a candidate list when every candidate is
-/// eligible. Anchors are separate trusted inputs and are never filtered here.
-fn eligible_intermediates<'a>(
-    intermediates: &'a [CertificateDer<'_>],
-) -> Option<Vec<CertificateDer<'a>>> {
-    let mut eligible: Option<Vec<CertificateDer<'a>>> = None;
-    for (index, cert) in intermediates.iter().enumerate() {
-        if issuer_allows_certificate_signing(cert) {
-            if let Some(eligible) = &mut eligible {
-                eligible.push(CertificateDer::from(cert.as_ref()));
-            }
-        } else {
-            eligible.get_or_insert_with(|| {
-                intermediates
-                    .iter()
-                    .take(index)
-                    .map(|cert| CertificateDer::from(cert.as_ref()))
-                    .collect()
-            });
-        }
-    }
-    eligible
 }
 
 /// Runs the authorizer on an authenticated peer.
@@ -803,6 +817,8 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 /// 4. validates the chain against that bundle only, using as trust anchors
 ///    the authorities that may issue certificates at the handshake time: valid
 ///    then, CA certificates, and with `keyCertSign` if they have a `KeyUsage`;
+///    a path may have no more intermediates than its anchor's
+///    `pathLenConstraint`;
 /// 5. runs the [`Authorizer`] with [`PeerRole::Server`].
 ///
 /// It does not match the TLS server name against DNS or IP SANs: the SPIFFE ID
@@ -1075,24 +1091,23 @@ impl SpiffeServerCertVerifier {
     }
 }
 
-fn verify_server_cert_chain(
-    verifier: &ServerVerifierCacheValue,
-    roots: &rustls::RootCertStore,
+/// Verifies a peer chain to the bundle authorities valid at `now`, applying the
+/// anchor constraints and the intermediate `KeyUsage` rule.
+fn verify_peer_chain(
+    anchors: &TrustAnchors,
+    trust_domain: &spiffe::TrustDomain,
+    algorithms: &[&dyn rustls::pki_types::SignatureVerificationAlgorithm],
     end_entity: &CertificateDer<'_>,
     intermediates: &[CertificateDer<'_>],
     now: UnixTime,
-) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-    let cert = rustls::server::ParsedCertificate::try_from(end_entity)?;
-
-    rustls::client::verify_server_cert_signed_by_trust_anchor(
-        &cert,
-        roots,
-        intermediates,
-        now,
-        verifier.supported_algs.all,
-    )?;
-
-    Ok(rustls::client::danger::ServerCertVerified::assertion())
+    usage: webpki::KeyUsage,
+) -> std::result::Result<(), rustls::Error> {
+    // Only the bundle authorities valid at `now` anchor a path.
+    let valid = anchors.valid_at(trust_domain, now);
+    let anchors = valid
+        .as_ref()
+        .map_or_else(|| anchors.anchors(), ValidAnchors::anchors);
+    chain::verify_peer_cert_chain(anchors, algorithms, end_entity, intermediates, now, usage)
 }
 
 impl Debug for SpiffeServerCertVerifier {
@@ -1113,7 +1128,7 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         // Step 1: Extract SPIFFE ID and leaf-constraint check from the certificate (using cache).
         // Extraction is safe because the SPIFFE ID is only used to select the trust domain's root
         // certificate bundle. Cryptographic verification (signature, chain, expiration) is still
-        // enforced by rustls using the selected roots. Policy can further restrict which trust
+        // enforced by rustls-webpki using the selected roots. Policy can further restrict which trust
         // domains are allowed.
         let CachedLeaf {
             spiffe_id,
@@ -1136,17 +1151,18 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         // Step 5: Verify certificate chain.
         //
         // For SPIFFE server authentication, DNS/IP SAN matching is intentionally not part of the
-        // identity check. Use rustls's chain-only webpki helper so path validation is explicit and
-        // cannot be masked by any future change in rustls name-check error ordering.
-        // Only the bundle authorities valid at `now` anchor a path.
-        let valid_roots = verifier.anchors.valid_at(trust_domain, now);
-        let roots = valid_roots.as_ref().unwrap_or(verifier.anchors.all());
-        let ok = verify_server_cert_chain(&verifier, roots, end_entity, intermediates, now)?;
-        // Preserve original failures (including search budgets), then let rustls
-        // search all remaining paths with the same roots, algorithms, and time.
-        if let Some(eligible) = eligible_intermediates(intermediates) {
-            verify_server_cert_chain(&verifier, roots, end_entity, &eligible, now)?;
-        }
+        // identity check. Verify the chain only, with the webpki call rustls's chain-only helper
+        // makes, so path validation is explicit and cannot be masked by any future change in
+        // rustls name-check error ordering.
+        verify_peer_chain(
+            &verifier.anchors,
+            trust_domain,
+            verifier.supported_algs.all,
+            end_entity,
+            intermediates,
+            now,
+            webpki::KeyUsage::server_auth(),
+        )?;
 
         // Step 6: Apply authorization (only after cryptographic verification succeeds)
         authorize_peer(
@@ -1156,7 +1172,7 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
             PeerRole::Server,
         )?;
 
-        Ok(ok)
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -1422,7 +1438,7 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         // Step 1: Extract SPIFFE ID and leaf-constraint check from the certificate (using cache).
         // Extraction is safe because the SPIFFE ID is only used to select the trust domain's root
         // certificate bundle. Cryptographic verification (signature, chain, expiration) is still
-        // enforced by rustls using the selected roots. Policy can further restrict which trust
+        // enforced by rustls-webpki using the selected roots. Policy can further restrict which trust
         // domains are allowed.
         let CachedLeaf {
             spiffe_id,
@@ -1442,38 +1458,18 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
             return Err(rustls_error(Error::InvalidLeaf(reason)));
         }
 
-        // Step 5: Verify certificate chain cryptographically. Only the bundle
-        // authorities valid at `now` anchor a path. When some are not, verify
-        // against the others, possibly none, as the server verifier does.
-        let ok = match inner.anchors.valid_at(trust_domain, now) {
-            None => {
-                let ok = inner
-                    .verifier
-                    .verify_client_cert(end_entity, intermediates, now)?;
-                if let Some(eligible) = eligible_intermediates(intermediates) {
-                    inner
-                        .verifier
-                        .verify_client_cert(end_entity, &eligible, now)?;
-                }
-                ok
-            }
-            Some(roots) => {
-                let algorithms = self.crypto.signature_verification_algorithms.all;
-                client_chain::verify_client_cert_chain(
-                    &roots,
-                    algorithms,
-                    end_entity,
-                    intermediates,
-                    now,
-                )?;
-                if let Some(eligible) = eligible_intermediates(intermediates) {
-                    client_chain::verify_client_cert_chain(
-                        &roots, algorithms, end_entity, &eligible, now,
-                    )?;
-                }
-                rustls::server::danger::ClientCertVerified::assertion()
-            }
-        };
+        // Step 5: Verify certificate chain cryptographically, with the webpki
+        // call rustls's client verifier makes and the anchor constraints, which
+        // rustls cannot apply.
+        verify_peer_chain(
+            &inner.anchors,
+            trust_domain,
+            self.crypto.signature_verification_algorithms.all,
+            end_entity,
+            intermediates,
+            now,
+            webpki::KeyUsage::client_auth(),
+        )?;
 
         // Step 6: Apply authorization (only after cryptographic verification succeeds)
         authorize_peer(
@@ -1483,7 +1479,7 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
             PeerRole::Client,
         )?;
 
-        Ok(ok)
+        Ok(rustls::server::danger::ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
