@@ -168,7 +168,7 @@ pub use crate::error::JsonError;
 
 // SVIDs
 #[cfg(feature = "jwt")]
-pub use crate::svid::jwt::{JwtSvid, JwtSvidError};
+pub use crate::svid::jwt::{JwtSvid, JwtSvidError, JwtSvidJsonError, JwtSvidJsonErrorKind};
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 pub use crate::svid::jwt::{JwtVerificationError, JwtVerificationErrorKind};
 #[cfg(feature = "x509-verify")]

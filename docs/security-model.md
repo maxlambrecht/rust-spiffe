@@ -136,6 +136,15 @@ anchor is outside the protection this library can provide.
 - Typed results parse certificate, key, SPIFFE ID, JWT, and bundle data they
   consume through the same types used by direct callers. Missing required local
   X.509 bundle bytes reject the complete response.
+- Typed JWT-SVID fetches reject the complete response unless every value of
+  every token's `aud` is one of the requested audiences (exact match) and, when
+  a SPIFFE ID is requested, every token's `sub` equals it. A token for a subset
+  of the request is accepted. This deliberately differs from go-spiffe, whose
+  `ParseInsecure` accepts a token that shares any one audience with the
+  request: a token that also names an unrequested audience could be replayed to
+  that receiver. SPIRE returns the requested list, so the stricter rule rejects
+  nothing it sends. They add no expiry check. `fetch_jwt_token` returns the raw
+  token unchecked.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
   responses do not partially replace SVIDs or bundles. Valid complete X.509
@@ -169,9 +178,20 @@ anchor is outside the protection this library can provide.
   library's logs show a status by its code, plus any local cause such as an I/O
   error. Callers read the message explicitly with `GrpcStatusError::message()` or
   the `WorkloadApiError::PermissionDenied` field.
-- A JWT-SVID's `kid` header is untrusted until the signature verifies, so
-  `JwtSvidError::AuthorityNotFound` keeps it out of `Display` and `Debug`; callers
-  read it explicitly from the variant's field.
+- A JWT-SVID's header and claims are untrusted until the signature verifies.
+  `JwtSvidError::AuthorityNotFound` keeps the `kid` out of `Display` and `Debug`;
+  callers read it explicitly from the variant's field. `InvalidJson` and
+  `InvalidJoseHeader` carry a `JwtSvidJsonError` that holds only the error kind,
+  line and column: no field name or value from the token reaches `Display`,
+  `Debug` or the source chain. JSON errors in JWT bundles and authority JWKs
+  (`JwtBundleError::Deserialize`, `JwtSvidError::InvalidAuthorityJwk`) come from
+  the agent or the operator, not the token, and keep the JSON parser's message
+  in `JsonError` for diagnosis.
+- `JwtSvidError::BundleNotFound` shows the trust domain parsed from the token's
+  `sub` before the signature is checked. It is the one sender-chosen string in a
+  pre-signature error. A trust domain holds only lowercase ASCII letters, digits,
+  `.`, `-` and `_`, at most 255 bytes, so it cannot carry a newline or terminal
+  escape, and it is what an operator needs to see which bundle is missing.
 
 ### TLS peer verification and authorization
 

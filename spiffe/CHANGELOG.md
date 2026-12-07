@@ -11,6 +11,7 @@
 - Removed `X509BundleSet::bundle_for` and `JwtBundleSet::bundle_for`, deprecated since 0.9.0. Migration: use `get` or `get_ref`.
 - `x509_source::ReconnectConfig`, `jwt_source::ReconnectConfig` and the root aliases `X509ReconnectConfig` and `JwtReconnectConfig` are no longer public; no public API used them. Migration: set backoff with the builders' `reconnect_backoff(min, max)`.
 - `X509SourceError::ResourceLimitExceeded` and `JwtSourceError::ResourceLimitExceeded` are non-exhaustive. Migration: match `{ kind, limit, actual, .. }`.
+- `JwtSvidError::InvalidJson` and `JwtSvidError::InvalidJoseHeader` carry the new `JwtSvidJsonError` instead of `JsonError`. It keeps only `kind()` (`JwtSvidJsonErrorKind`: `Syntax`, `Data` or `Eof`), `line()` and `column()`, formats as, for example, `invalid JSON syntax at line 1 column 8`, and has no `source()`. The JSON parser's message, which quoted the token's field names and values, is no longer available. Migration: match the new type, and decode the token to inspect the reported position. Bundle and authority JWK errors still carry `JsonError`.
 
 ### Changed
 
@@ -25,6 +26,7 @@
 - `Claims` exposes the full JWT-SVID claim set: `nbf()` and `iat()` as `SystemTime`, converted like the offline `nbf` check (on Windows, to 100-nanosecond resolution; a time `SystemTime` can't represent is `JwtClaimError::InvalidValue`), plus `iss()`, `jti()`, and `claim(name)` for any other claim as a `serde_json::Value`. An absent claim returns `Ok(None)`, and a present claim that can't be read returns the new `JwtClaimError`; the token is still accepted. Trust the claims after `parse_and_validate`, `validate_jwt_token` or a fetch from a trusted Workload API, not after `parse_insecure` alone. Equality compares every retained claim. The `jwt` feature enables `serde_json/raw_value`, which adds no crate.
 - `TransportError::from_tonic_status` (`transport-grpc`) converts a received `tonic::Status` with the same redaction as the Workload API client, for clients of other agent APIs such as `spire-api`.
 - `X509SourceState::last_rejection()` and `consecutive_rejections()` report Workload API responses rejected after initial synchronization. A rejection keeps the current material, and the next accepted response clears it.
+- `WorkloadApiError::EmptyAudience`. `fetch_jwt_svid`, `fetch_all_jwt_svids`, `fetch_jwt_svid_by_hint` and `fetch_jwt_token` return it for an empty audience list without sending the request. Before, the request went to the agent, which SPIRE rejects with `InvalidArgument`.
 - `MetricsErrorKind::NoIdentityIssued` (`"no_identity_issued"`), recorded for `X509Source` and `JwtSource` when the material RPC reports that no identity is issued. `InitialSyncFailed` is still recorded once per failed initial attempt.
 
 ### Fixed
@@ -42,6 +44,9 @@
 - Upgraded to `jsonwebtoken` 12, removing the `jwt-verify-rust-crypto` dependency path affected by [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
 - Offline JWT-SVID verification requires `aud` and checks for an exact, case-sensitive audience match after signature verification.
 - JWT-SVID parsing and offline verification reject compact tokens over 176,130 bytes, or signature segments over 1,366 encoded bytes, before decoding or looking up a bundle. The signature limit allows 8,192-bit RSA keys.
+- Typed JWT-SVID fetches (`fetch_jwt_svid`, `fetch_all_jwt_svids`, `fetch_jwt_svid_by_hint` and `JwtSource::fetch_jwt_svid*`) reject the response with `WorkloadApiError::InvalidResponseField { field: "JWTSVID.svid.aud" }` when a token's `aud` holds a value that was not requested. Before, a token for another audience was returned, and sending it could let the wrong receiver replay it. The match is exact, and a token for a subset of the requested audiences is accepted. This deliberately differs from go-spiffe, which accepts a token that shares any one audience with the request, so a token that also names an unrequested receiver would still pass. SPIRE returns the requested list. `fetch_jwt_token` still returns the raw token unchecked.
+- JWT-SVID parsing and offline verification reject a JOSE header or claim set that is a JSON array with `JwtSvidError::InvalidJoseHeader` or `InvalidJson`, as RFC 7519 §7.2 requires objects. Before, parse-only APIs and typed Workload API fetches filled the fields from the array by position and accepted the token.
+- JSON errors from a JWT-SVID's header or claims no longer show text from the token. Before, `Debug` and the `source()` chain of `JwtSvidError::InvalidJson` and `InvalidJoseHeader` quoted the offending field name or value unescaped, including newlines, terminal escapes and the `kid` that `AuthorityNotFound` hides, before the signature was checked.
 
 ## [0.19.0] - 2026-10-28
 

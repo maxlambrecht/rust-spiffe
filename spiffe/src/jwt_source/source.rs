@@ -513,8 +513,10 @@ impl JwtSource {
     ///
     /// Returns a [`JwtSourceError`] if:
     /// - the source is closed
+    /// - `audience` is empty
     /// - the Workload API request fails
-    /// - no SVID is returned or the SVID cannot be parsed
+    /// - no SVID is returned, a token cannot be parsed, or a token's `aud` holds a
+    ///   value that was not requested
     ///
     /// # Examples
     ///
@@ -553,9 +555,11 @@ impl JwtSource {
     ///
     /// Returns a [`JwtSourceError`] if:
     /// - the source is closed
+    /// - `audience` is empty
     /// - the Workload API request fails (after retry)
-    /// - the response is empty, a token cannot be parsed, or a token's subject
-    ///   differs from the requested SPIFFE ID
+    /// - the response is empty, a token cannot be parsed, a token's `aud` holds a
+    ///   value that was not requested, or a token's subject differs from the
+    ///   requested SPIFFE ID
     ///
     /// # Examples
     ///

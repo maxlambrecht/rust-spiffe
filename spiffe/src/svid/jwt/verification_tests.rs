@@ -710,17 +710,19 @@ fn jwt_claim_retention_preserves_acceptance() {
         assert_eq!(fixture.validate(&token, 0).is_ok(), *verifies, "{extra}");
     }
 
-    // A claims array is not a JWT claim set, but the required-claims parser
-    // accepts the sequence form. Parse-only accepts it and verification rejects it.
+    // A claims array is not a JWT claim set (RFC 7519 §7.2). Both paths reject it.
     let token = fixture.sign(
         JwtAlg::ES256,
         HEADER,
         r#"["spiffe://example.org/service","audience",2000000600]"#,
     );
-    JwtSvid::parse_insecure(&token).unwrap();
+    assert!(matches!(
+        JwtSvid::parse_insecure(&token),
+        Err(JwtSvidError::InvalidJson(_))
+    ));
     assert!(matches!(
         fixture.validate(&token, 0),
-        Err(JwtSvidError::InvalidNotBefore)
+        Err(JwtSvidError::InvalidJson(_))
     ));
 
     // Invalid UTF-8 inside a claim other than `sub`, `aud` and `exp`.
@@ -798,4 +800,86 @@ fn jwt_unknown_authority_error_omits_key_id() {
         "cannot find JWT authority for the token's key ID"
     );
     assert_eq!(format!("{error:?}"), "AuthorityNotFound(<redacted>)");
+}
+
+// Header and claim JSON errors are built before the signature is checked, so
+// their output must not echo the token's field names or values.
+#[test]
+fn jwt_json_errors_omit_token_text() {
+    fn assert_redacted(error: &JwtSvidError, canary: &str) {
+        let error: &(dyn std::error::Error + 'static) = error;
+        for e in std::iter::successors(Some(error), |e| e.source()) {
+            for (rendered, single_line) in [
+                (e.to_string(), true),
+                (format!("{e:?}"), true),
+                (format!("{e:#?}"), false),
+            ] {
+                assert!(!rendered.contains(canary), "{rendered}");
+                assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
+                assert!(!single_line || !rendered.contains('\n'), "{rendered:?}");
+            }
+        }
+    }
+
+    let fixture = Fixture::es256();
+    let claims = payload(N + 600, None);
+    for (header, canary) in [
+        (
+            r#"{"alg":"ES256","kid":"k1","x\nWARN forged log line \u001b[31m":1}"#,
+            "forged log line",
+        ),
+        (r#"{"alg":"ES256","kid":1234567890}"#, "1234567890"),
+    ] {
+        let error = fixture
+            .validate(&fixture.sign(JwtAlg::ES256, header, &claims), 0)
+            .unwrap_err();
+        assert!(
+            matches!(error, JwtSvidError::InvalidJoseHeader(_)),
+            "{error:?}"
+        );
+        assert_redacted(&error, canary);
+    }
+
+    for claims in [
+        r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":"claim-value-canary"}"#,
+        r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":"claim-value-canary\n\u001b[31m"}"#,
+    ] {
+        let token = fixture.sign(JwtAlg::ES256, HEADER, claims);
+        for error in [
+            JwtSvid::parse_insecure(&token).unwrap_err(),
+            fixture.validate(&token, 0).unwrap_err(),
+        ] {
+            assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
+            assert_redacted(&error, "claim-value-canary");
+        }
+    }
+
+    // The signature segment is decoded by the verification backend, whose error
+    // is formatted through `InvalidToken` before the signature is checked.
+    let signed = fixture.token(N + 600, None);
+    let unsigned = signed.rsplit_once('.').unwrap().0;
+    for signature in ["\u{1b}[31mforged-canary", "canary"] {
+        let error = fixture
+            .validate(&format!("{unsigned}.{signature}"), 0)
+            .unwrap_err();
+        assert!(matches!(error, JwtSvidError::InvalidToken(_)), "{error:?}");
+        assert_redacted(&error, "canary");
+    }
+}
+
+// RFC 7519 §7.2: the JOSE header and the claim set must be JSON objects.
+#[test]
+fn jwt_offline_verification_rejects_json_arrays() {
+    let fixture = Fixture::es256();
+    let token = fixture.sign(JwtAlg::ES256, r#"["ES256","k1"]"#, &payload(N + 600, None));
+    let error = fixture.validate(&token, 0).unwrap_err();
+    assert!(
+        matches!(error, JwtSvidError::InvalidJoseHeader(_)),
+        "{error:?}"
+    );
+
+    let claims = format!(r#"["spiffe://example.org/service","audience",{}]"#, N + 600);
+    let token = fixture.sign(JwtAlg::ES256, HEADER, &claims);
+    let error = fixture.validate(&token, 0).unwrap_err();
+    assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
 }

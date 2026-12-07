@@ -62,6 +62,10 @@ pub enum WorkloadApiError {
         field: &'static str,
     },
 
+    /// A JWT-SVID fetch was called with no audience. The request is not sent.
+    #[error("JWT-SVID audience list is empty")]
+    EmptyAudience,
+
     /// Failed to parse the Workload API endpoint string.
     #[error("invalid workload api endpoint: {0}")]
     Endpoint(#[from] EndpointError),
@@ -146,6 +150,7 @@ impl fmt::Debug for WorkloadApiError {
                 .debug_struct("InvalidResponseField")
                 .field("field", field)
                 .finish(),
+            Self::EmptyAudience => f.write_str("EmptyAudience"),
             Self::Endpoint(inner) => f.debug_tuple("Endpoint").field(inner).finish(),
             Self::NoIdentityIssued => f.write_str("NoIdentityIssued"),
             // The message comes from the Workload API and may contain credentials.
