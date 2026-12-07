@@ -32,7 +32,7 @@ mod integration_tests_workload_api_client {
     async fn fetch_jwt_svid() {
         let client = get_client().await;
         let svid = client
-            .fetch_jwt_svid(&["my_audience"], None)
+            .fetch_jwt_svid(&["my_audience"])
             .await
             .expect("Failed to fetch JWT SVID");
         assert_eq!(svid.audience(), &["my_audience"]);
@@ -43,27 +43,36 @@ mod integration_tests_workload_api_client {
     async fn fetch_and_validate_jwt_token() {
         let client = get_client().await;
 
-        let token = client
-            .fetch_jwt_token(&["my_audience"], Some(&*SPIFFE_ID_1))
-            .await
-            .expect("Failed to fetch JWT token");
-        let jwt_svid = client
-            .validate_jwt_token("my_audience", &token)
-            .await
-            .expect("Failed to validate JWT token");
-        assert_eq!(jwt_svid.audience(), &["my_audience"]);
-        assert_eq!(jwt_svid.spiffe_id(), &*SPIFFE_ID_1);
+        for (audience, id) in [
+            ("my_audience", &*SPIFFE_ID_1),
+            ("other_audience", &*SPIFFE_ID_2),
+        ] {
+            let svid = client
+                .fetch_jwt_svid_for([audience], id)
+                .await
+                .expect("Failed to fetch JWT-SVID");
+            assert_eq!(svid.spiffe_id(), id);
+            let jwt_svid = client
+                .validate_jwt_token(audience, svid.token())
+                .await
+                .expect("Failed to validate JWT token");
+            assert_eq!(jwt_svid.audience(), &[audience]);
+            assert_eq!(jwt_svid.spiffe_id(), id);
+        }
+    }
 
-        let token = client
-            .fetch_jwt_token(&["other_audience"], Some(&*SPIFFE_ID_2))
+    #[tokio::test]
+    #[ignore = "requires running SPIFFE Workload API"]
+    async fn fetch_all_jwt_svids_for_one_id() {
+        let client = get_client().await;
+
+        let svids = client
+            .fetch_all_jwt_svids_for(&["my_audience"], &SPIFFE_ID_2)
             .await
-            .expect("Failed to fetch JWT token");
-        let jwt_svid = client
-            .validate_jwt_token("other_audience", &token)
-            .await
-            .expect("Failed to validate JWT token");
-        assert_eq!(jwt_svid.audience(), &["other_audience"]);
-        assert_eq!(jwt_svid.spiffe_id(), &*SPIFFE_ID_2);
+            .expect("Failed to fetch JWT-SVIDs for one ID");
+
+        svids.first().expect("at least one JWT-SVID");
+        assert!(svids.iter().all(|svid| svid.spiffe_id() == &*SPIFFE_ID_2));
     }
 
     #[tokio::test]
@@ -72,7 +81,7 @@ mod integration_tests_workload_api_client {
         let client = get_client().await;
 
         let svids = client
-            .fetch_all_jwt_svids(&["my_audience"], None)
+            .fetch_all_jwt_svids(&["my_audience"])
             .await
             .expect("Failed to fetch all JWT SVIDs");
 
@@ -97,7 +106,7 @@ mod integration_tests_workload_api_client {
         let client = get_client().await;
 
         let svid = client
-            .fetch_jwt_svid_by_hint(&["my_audience"], None, "myservice2")
+            .fetch_jwt_svid_by_hint(&["my_audience"], "myservice2")
             .await
             .expect("Failed to fetch JWT-SVID by hint");
 
@@ -121,7 +130,7 @@ mod integration_tests_workload_api_client {
             .expect("Failed to unwrap bundle");
 
         let svid = client
-            .fetch_jwt_svid(&["my_audience"], None)
+            .fetch_jwt_svid(&["my_audience"])
             .await
             .expect("Failed to fetch JWT SVID");
         let key_id = svid.key_id();
@@ -421,7 +430,7 @@ mod integration_tests_workload_api_client {
                             .expect("Failed to unwrap bundle");
 
                         let svid = client
-                            .fetch_jwt_svid(&["my_audience"], None)
+                            .fetch_jwt_svid(&["my_audience"])
                             .await
                             .expect("Failed to fetch JWT SVID");
                         let key_id = svid.key_id();

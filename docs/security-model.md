@@ -176,14 +176,16 @@ anchor is outside the protection this library can provide.
   X.509 bundle bytes reject the complete response; `X509Source` then also drops
   the held bundle of that SVID's trust domain (below).
 - Typed JWT-SVID fetches reject the complete response unless every value of
-  every token's `aud` is one of the requested audiences (exact match) and, when
-  a SPIFFE ID is requested, every token's `sub` equals it. A token for a subset
-  of the request is accepted. This deliberately differs from go-spiffe, whose
-  `ParseInsecure` accepts a token that shares any one audience with the
-  request: a token that also names an unrequested audience could be replayed to
-  that receiver. SPIRE returns the requested list, so the stricter rule rejects
-  nothing it sends. They add no expiry check. `fetch_jwt_token` returns the raw
-  token unchecked.
+  every token's `aud` is one of the requested audiences (exact match) and, for
+  the `_for` fetches, every token's `sub` equals the requested SPIFFE ID. A
+  token for a subset of the request is accepted. This deliberately differs from
+  go-spiffe, whose `ParseInsecure` accepts a token that shares any one audience
+  with the request: a token that also names an unrequested audience could be
+  replayed to that receiver. SPIRE returns the requested list, so the stricter
+  rule rejects nothing it sends. They add no expiry check. There is no
+  unchecked raw-token fetch; the bearer token is `JwtSvid::token` on a checked
+  result. spire-api's delegated `fetch_jwt_svids` applies the same audience
+  rule (it takes no SPIFFE ID).
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
   responses do not partially replace SVIDs or bundles. An empty required value

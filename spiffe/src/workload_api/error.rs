@@ -62,9 +62,24 @@ pub enum WorkloadApiError {
         field: &'static str,
     },
 
-    /// A JWT-SVID fetch was called with no audience. The request is not sent.
-    #[error("JWT-SVID audience list is empty")]
+    /// A JWT-SVID fetch was called with no audience, or an empty value in the
+    /// audience list. The request is not sent.
+    #[error("JWT-SVID audience list is empty or contains an empty value")]
     EmptyAudience,
+
+    /// A JWT-SVID fetch was called with more audience values than a JWT-SVID's
+    /// `aud` may hold (`spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT`).
+    /// The request is not sent, since the returned token could not be parsed.
+    #[cfg(feature = "jwt")]
+    #[error(
+        "JWT-SVID audience list has {count} values; at most {max} are supported",
+        max = crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT
+    )]
+    #[non_exhaustive]
+    TooManyAudiences {
+        /// The number of requested audience values.
+        count: usize,
+    },
 
     /// Failed to parse the Workload API endpoint string.
     #[error("invalid workload api endpoint: {0}")]
@@ -151,6 +166,11 @@ impl fmt::Debug for WorkloadApiError {
                 .field("field", field)
                 .finish(),
             Self::EmptyAudience => f.write_str("EmptyAudience"),
+            #[cfg(feature = "jwt")]
+            Self::TooManyAudiences { count } => f
+                .debug_struct("TooManyAudiences")
+                .field("count", count)
+                .finish(),
             Self::Endpoint(inner) => f.debug_tuple("Endpoint").field(inner).finish(),
             Self::NoIdentityIssued => f.write_str("NoIdentityIssued"),
             // The message comes from the Workload API and may contain credentials.

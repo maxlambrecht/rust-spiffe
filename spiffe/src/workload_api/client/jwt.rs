@@ -1,5 +1,6 @@
 use super::normalize_bundle_keys;
 use crate::constants::DEFAULT_SVID;
+use crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT;
 use crate::workload_api::pb::workload::{
     JwtBundlesRequest, JwtBundlesResponse, Jwtsvid, JwtsvidRequest, JwtsvidResponse,
     ValidateJwtsvidRequest, ValidateJwtsvidResponse,
@@ -33,12 +34,129 @@ impl WorkloadApiClient {
         Self::parse_jwt_bundle_set_from_grpc_response(response)
     }
 
-    /// Fetches the first [`JwtSvid`] for the given audience and optional SPIFFE ID.
+    /// Fetches a [`JwtSvid`] for the given audience, for the workload's default identity.
     ///
-    /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// This method parses every entry and returns the first in response order.
-    /// Every value in every token's `aud` must be one of the requested audiences.
-    /// If an ID is supplied, every token's subject must match it.
+    /// The request asks for all identities the workload is entitled to, and this
+    /// method returns the first in response order. To ask for one identity, use
+    /// [`Self::fetch_jwt_svid_for`]. `JwtSource::fetch_jwt_svid` takes the same
+    /// arguments.
+    ///
+    /// Every entry in the response is parsed, and every value in every token's
+    /// `aud` must be one of the requested audiences. The tokens are parsed without
+    /// local signature verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
+    /// returns an invalid or empty response. An audience mismatch returns
+    /// [`WorkloadApiError::InvalidResponseField`].
+    ///
+    /// An empty `audience`, or one with an empty value, returns
+    /// [`WorkloadApiError::EmptyAudience`], and one with more than
+    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
+    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = spiffe::WorkloadApiClient::connect_env().await?;
+    /// let svid = client.fetch_jwt_svid(["service-a"]).await?;
+    /// let bearer = svid.token();
+    /// # let _ = bearer;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn fetch_jwt_svid<I>(&self, audience: I) -> Result<JwtSvid, WorkloadApiError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.fetch_first_jwt_svid(requested_audience(audience)?, None)
+            .await
+    }
+
+    /// Fetches a [`JwtSvid`] for the given audience, for the identity `spiffe_id`.
+    ///
+    /// The request asks for `spiffe_id` only. Every token's subject must match it,
+    /// and every value in every token's `aud` must be one of the requested
+    /// audiences. This method returns the first token in response order.
+    /// `JwtSource::fetch_jwt_svid_for` takes the same arguments. The tokens are
+    /// parsed without local signature verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
+    /// returns an invalid or empty response. A subject or audience mismatch returns
+    /// [`WorkloadApiError::InvalidResponseField`].
+    ///
+    /// An empty `audience`, or one with an empty value, returns
+    /// [`WorkloadApiError::EmptyAudience`], and one with more than
+    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
+    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = spiffe::WorkloadApiClient::connect_env().await?;
+    /// let spiffe_id = "spiffe://example.org/myservice".parse()?;
+    /// let svid = client.fetch_jwt_svid_for(["service-a"], &spiffe_id).await?;
+    /// assert_eq!(svid.spiffe_id(), &spiffe_id);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn fetch_jwt_svid_for<I>(
+        &self,
+        audience: I,
+        spiffe_id: &SpiffeId,
+    ) -> Result<JwtSvid, WorkloadApiError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.fetch_first_jwt_svid(requested_audience(audience)?, Some(spiffe_id))
+            .await
+    }
+
+    /// Fetches all JWT-SVIDs for the given audience, one for each identity the
+    /// workload is entitled to.
+    ///
+    /// Each returned [`JwtSvid`] may include an optional **hint** (via [`JwtSvid::hint`])
+    /// that can be used to disambiguate which SVID to use.
+    ///
+    /// This method returns the full parsed list in response order. Every value in
+    /// every token's `aud` must be one of the requested audiences. To ask for one
+    /// identity, use [`Self::fetch_all_jwt_svids_for`]. The tokens are parsed
+    /// without local signature verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
+    /// returns an invalid or empty response. An audience mismatch returns
+    /// [`WorkloadApiError::InvalidResponseField`].
+    ///
+    /// An empty `audience`, or one with an empty value, returns
+    /// [`WorkloadApiError::EmptyAudience`], and one with more than
+    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
+    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    pub async fn fetch_all_jwt_svids<I>(
+        &self,
+        audience: I,
+    ) -> Result<Vec<JwtSvid>, WorkloadApiError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.fetch_jwt_svid_list(&requested_audience(audience)?, None)
+            .await
+    }
+
+    /// Fetches all JWT-SVIDs for the given audience whose identity is `spiffe_id`.
+    ///
+    /// The request asks for `spiffe_id` only. This method returns the full parsed
+    /// list in response order. Every token's subject must match `spiffe_id`, and
+    /// every value in every token's `aud` must be one of the requested audiences.
     /// The tokens are parsed without local signature verification.
     ///
     /// # Errors
@@ -47,19 +165,73 @@ impl WorkloadApiClient {
     /// returns an invalid or empty response. A subject or audience mismatch returns
     /// [`WorkloadApiError::InvalidResponseField`].
     ///
-    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
-    /// sending a request.
-    pub async fn fetch_jwt_svid<I>(
+    /// An empty `audience`, or one with an empty value, returns
+    /// [`WorkloadApiError::EmptyAudience`], and one with more than
+    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
+    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    pub async fn fetch_all_jwt_svids_for<I>(
         &self,
         audience: I,
-        spiffe_id: Option<&SpiffeId>,
+        spiffe_id: &SpiffeId,
+    ) -> Result<Vec<JwtSvid>, WorkloadApiError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.fetch_jwt_svid_list(&requested_audience(audience)?, Some(spiffe_id))
+            .await
+    }
+
+    /// Fetches the JWT-SVID whose Workload API hint matches `hint`.
+    ///
+    /// Wrapper around [`WorkloadApiClient::fetch_all_jwt_svids`] that selects
+    /// the first parsed [`JwtSvid`] in response order with the requested hint.
+    ///
+    /// The hint is **not** part of the JWT token; it is transport metadata provided by the SPIFFE
+    /// Workload API to help identify a specific SVID when multiple are available.
+    ///
+    /// The result can be for any of the workload's identities: in SPIRE a hint is
+    /// a label an operator sets on a registration entry, and moving it to another
+    /// entry changes the identity this method returns, without an error. To pin
+    /// the identity, use [`Self::fetch_all_jwt_svids_for`] and select by
+    /// [`JwtSvid::hint`], or compare [`JwtSvid::spiffe_id`] with the one you expect.
+    ///
+    /// Every value in every token's `aud` must be one of the requested audiences,
+    /// before hint selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails, the Workload API response is
+    /// invalid (including an audience mismatch), or no JWT-SVID with the requested
+    /// hint is found ([`WorkloadApiError::HintNotFound`]).
+    ///
+    /// An empty `audience`, or one with an empty value, returns
+    /// [`WorkloadApiError::EmptyAudience`], and one with more than
+    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
+    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    pub async fn fetch_jwt_svid_by_hint<I>(
+        &self,
+        audience: I,
+        hint: impl AsRef<str>,
     ) -> Result<JwtSvid, WorkloadApiError>
     where
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        let audience = requested_audience(audience)?;
+        let hint = hint.as_ref();
+        let all = self.fetch_all_jwt_svids(audience).await?;
+        all.into_iter()
+            .find(|s| s.hint() == Some(hint))
+            .ok_or_else(|| WorkloadApiError::HintNotFound(hint.to_owned()))
+    }
 
+    /// The first parsed JWT-SVID in response order. `audience` comes from
+    /// [`requested_audience`]; `JwtSource` passes the same list to its retry.
+    pub(crate) async fn fetch_first_jwt_svid(
+        &self,
+        audience: Vec<String>,
+        spiffe_id: Option<&SpiffeId>,
+    ) -> Result<JwtSvid, WorkloadApiError> {
         #[cfg(test)]
         if let Some(fetch) = &self.jwt_fetch_hook {
             return fetch(audience, spiffe_id.cloned()).await;
@@ -76,125 +248,17 @@ impl WorkloadApiClient {
         selected.ok_or(WorkloadApiError::EmptyResponse)
     }
 
-    /// Fetches all JWT-SVIDs for the given audience and optional SPIFFE ID.
-    ///
-    /// The Workload API can return more than one JWT-SVID. Each returned [`JwtSvid`] may include an
-    /// optional **hint** (via [`JwtSvid::hint`]) that can be used to disambiguate which SVID to use.
-    ///
-    /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// This method returns the full parsed list in response order. Every value in
-    /// every token's `aud` must be one of the requested audiences. If an ID is
-    /// supplied, every token's subject must match it.
-    /// The tokens are parsed without local signature verification.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. A subject or audience mismatch returns
-    /// [`WorkloadApiError::InvalidResponseField`].
-    ///
-    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
-    /// sending a request.
-    pub async fn fetch_all_jwt_svids<I>(
+    async fn fetch_jwt_svid_list(
         &self,
-        audience: I,
+        audience: &[String],
         spiffe_id: Option<&SpiffeId>,
-    ) -> Result<Vec<JwtSvid>, WorkloadApiError>
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
-        let audience = requested_audience(audience)?;
-        let response = self.fetch_jwt(&audience, spiffe_id).await?;
-
+    ) -> Result<Vec<JwtSvid>, WorkloadApiError> {
+        let response = self.fetch_jwt(audience, spiffe_id).await?;
         response
             .svids
             .iter()
-            .map(|entry| Self::parse_jwt_svid_entry(entry, &audience, spiffe_id))
+            .map(|entry| Self::parse_jwt_svid_entry(entry, audience, spiffe_id))
             .collect()
-    }
-
-    /// Fetches the JWT-SVID whose Workload API hint matches `hint`.
-    ///
-    /// Wrapper around [`WorkloadApiClient::fetch_all_jwt_svids`] that selects
-    /// the first parsed [`JwtSvid`] in response order with the requested hint.
-    ///
-    /// The hint is **not** part of the JWT token; it is transport metadata provided by the SPIFFE
-    /// Workload API to help identify a specific SVID when multiple are available.
-    ///
-    /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// Every value in every token's `aud` must be one of the requested audiences, and
-    /// if an ID is supplied, every token's subject must match it, before hint selection.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails, the Workload API response is
-    /// invalid (including an audience mismatch, or a subject mismatch for an explicit
-    /// SPIFFE ID), or no JWT-SVID with the requested hint is found.
-    ///
-    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
-    /// sending a request.
-    pub async fn fetch_jwt_svid_by_hint<I>(
-        &self,
-        audience: I,
-        spiffe_id: Option<&SpiffeId>,
-        hint: impl AsRef<str>,
-    ) -> Result<JwtSvid, WorkloadApiError>
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
-        let hint = hint.as_ref();
-        let all = self.fetch_all_jwt_svids(audience, spiffe_id).await?;
-        all.into_iter()
-            .find(|s| s.hint() == Some(hint))
-            .ok_or_else(|| WorkloadApiError::HintNotFound(hint.to_owned()))
-    }
-
-    /// Fetches the first JWT-SVID token string for the given audience and optional SPIFFE ID.
-    ///
-    /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// The client requires a nonempty response list and nonempty token and
-    /// identity fields on every entry. It then returns the first token verbatim
-    /// as an opaque string. This can include formats rejected by the typed parser.
-    /// The client does not parse the tokens, check their audiences against the
-    /// requested ones or their subjects against a supplied SPIFFE ID, or
-    /// authenticate them.
-    ///
-    /// With no SPIFFE ID, a workload that has several identities gets the first
-    /// JWT-SVID in response order. To require one identity, use
-    /// [`Self::fetch_all_jwt_svids`] and check the length, or pass an ID to
-    /// [`Self::fetch_jwt_svid`], which checks every token's subject and audience.
-    ///
-    /// To authenticate a token, use [`Self::validate_jwt_token`] with a trusted
-    /// Workload API endpoint or `JwtSvid::parse_and_validate` with an offline
-    /// verification backend and trusted bundles.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`WorkloadApiError`] if the request fails or a required response
-    /// field is missing or empty.
-    ///
-    /// An empty `audience` returns [`WorkloadApiError::EmptyAudience`] without
-    /// sending a request.
-    #[cfg(feature = "jwt")]
-    pub async fn fetch_jwt_token<I>(
-        &self,
-        audience: I,
-        spiffe_id: Option<&SpiffeId>,
-    ) -> Result<String, WorkloadApiError>
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
-        let response = self
-            .fetch_jwt(&requested_audience(audience)?, spiffe_id)
-            .await?;
-        response
-            .svids
-            .get(DEFAULT_SVID)
-            .map(|r| r.svid.clone())
-            .ok_or(WorkloadApiError::EmptyResponse)
     }
 
     /// Validates a JWT-SVID token for the given audience and returns the parsed [`JwtSvid`].
@@ -406,9 +470,10 @@ impl WorkloadApiClient {
     }
 }
 
-// Rejects an empty list before the request is sent: it is the caller's error, and
-// no token can be for none of the requested audiences.
-fn requested_audience<I>(audience: I) -> Result<Vec<String>, WorkloadApiError>
+// Rejects, before the request is sent, an audience no fetch can succeed with: no
+// value or an empty one (SPIRE drops empty values and fails on an empty list), or
+// more values than the parser accepts in a token's `aud`. Each is the caller's error.
+pub(crate) fn requested_audience<I>(audience: I) -> Result<Vec<String>, WorkloadApiError>
 where
     I: IntoIterator,
     I::Item: AsRef<str>,
@@ -417,8 +482,13 @@ where
         .into_iter()
         .map(|a| a.as_ref().to_owned())
         .collect();
-    if audience.is_empty() {
+    if audience.is_empty() || audience.iter().any(String::is_empty) {
         return Err(WorkloadApiError::EmptyAudience);
+    }
+    if audience.len() > MAX_JWT_AUDIENCE_COUNT {
+        return Err(WorkloadApiError::TooManyAudiences {
+            count: audience.len(),
+        });
     }
     Ok(audience)
 }

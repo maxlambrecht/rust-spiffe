@@ -58,6 +58,8 @@ struct Responses {
     jwt_bundles: JwtBundlesResponse,
     validation: Option<Result<ValidateJwtsvidResponse, tonic::Status>>,
     jwt_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Each JWT-SVID request the server received, in order.
+    jwt_request_log: std::sync::Arc<std::sync::Mutex<Vec<JwtsvidRequest>>>,
 }
 
 async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
@@ -75,7 +77,17 @@ async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
                     responses
                         .jwt_requests
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    unary::<JwtsvidRequest, _>(req, Ok(responses.jwt)).await
+                    let log = responses.jwt_request_log;
+                    let jwt = responses.jwt;
+                    let handler =
+                        tower::service_fn(move |request: tonic::Request<JwtsvidRequest>| {
+                            log.lock().unwrap().push(request.into_inner());
+                            let jwt = jwt.clone();
+                            async move { Ok::<_, tonic::Status>(tonic::Response::new(jwt)) }
+                        });
+                    tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                        .unary(handler, req)
+                        .await
                 }
                 "/SpiffeWorkloadAPI/FetchJWTBundles" => {
                     streaming::<JwtBundlesRequest, _>(req, responses.jwt_bundles).await
@@ -612,9 +624,45 @@ fn jwt() -> JwtsvidResponse {
     }
 }
 
+/// The SPIFFE ID the `token()` fixture is issued to.
+#[cfg(feature = "jwt")]
+fn token_subject() -> crate::SpiffeId {
+    crate::JwtSvid::parse_insecure(&token())
+        .unwrap()
+        .spiffe_id()
+        .clone()
+}
+
+/// `fetch_jwt_svid` without an ID, `fetch_jwt_svid_for` with one.
+#[cfg(feature = "jwt")]
+async fn fetch_one(
+    client: &WorkloadApiClient,
+    audience: &[&str],
+    id: Option<&crate::SpiffeId>,
+) -> Result<crate::JwtSvid, WorkloadApiError> {
+    match id {
+        None => client.fetch_jwt_svid(audience).await,
+        Some(id) => client.fetch_jwt_svid_for(audience, id).await,
+    }
+}
+
+/// `fetch_all_jwt_svids` without an ID, `fetch_all_jwt_svids_for` with one.
+#[cfg(feature = "jwt")]
+async fn fetch_all(
+    client: &WorkloadApiClient,
+    audience: &[&str],
+    id: Option<&crate::SpiffeId>,
+) -> Result<Vec<crate::JwtSvid>, WorkloadApiError> {
+    match id {
+        None => client.fetch_all_jwt_svids(audience).await,
+        Some(id) => client.fetch_all_jwt_svids_for(audience, id).await,
+    }
+}
+
 #[cfg(feature = "jwt")]
 #[tokio::test]
 async fn jwt_public_methods_reject_every_missing_required_field() {
+    let id = token_subject();
     for second in [false, true] {
         for field in ["JWTSVID.spiffe_id", "JWTSVID.svid"] {
             let mut response = jwt();
@@ -632,13 +680,12 @@ async fn jwt_public_methods_reject_every_missing_required_field() {
                 ..Default::default()
             })
             .await;
-            missing(client.fetch_jwt_svid(["receiver"], None).await, field);
-            missing(client.fetch_all_jwt_svids(["receiver"], None).await, field);
-            missing(client.fetch_jwt_token(["receiver"], None).await, field);
+            for id in [None, Some(&id)] {
+                missing(fetch_one(&client, &["receiver"], id).await, field);
+                missing(fetch_all(&client, &["receiver"], id).await, field);
+            }
             missing(
-                client
-                    .fetch_jwt_svid_by_hint(["receiver"], None, "second")
-                    .await,
+                client.fetch_jwt_svid_by_hint(["receiver"], "second").await,
                 field,
             );
         }
@@ -649,16 +696,19 @@ async fn jwt_public_methods_reject_every_missing_required_field() {
 #[tokio::test]
 async fn jwt_public_methods_reject_empty_required_svid_list() {
     let (client, _server) = client(Responses::default()).await;
+    let id = token_subject();
+    for id in [None, Some(&id)] {
+        missing(
+            fetch_one(&client, &["receiver"], id).await,
+            "JWTSVIDResponse.svids",
+        );
+        missing(
+            fetch_all(&client, &["receiver"], id).await,
+            "JWTSVIDResponse.svids",
+        );
+    }
     missing(
-        client.fetch_jwt_svid(["receiver"], None).await,
-        "JWTSVIDResponse.svids",
-    );
-    missing(
-        client.fetch_all_jwt_svids(["receiver"], None).await,
-        "JWTSVIDResponse.svids",
-    );
-    missing(
-        client.fetch_jwt_token(["receiver"], None).await,
+        client.fetch_jwt_svid_by_hint(["receiver"], "second").await,
         "JWTSVIDResponse.svids",
     );
 }
@@ -680,18 +730,11 @@ async fn jwt_public_methods_preserve_parse_only_selection_and_hints() {
             ..Default::default()
         })
         .await;
-        assert_eq!(
-            client.fetch_jwt_token(["receiver"], None).await.unwrap(),
-            token()
-        );
         let expected = crate::JwtSvid::parse_insecure(&token()).unwrap();
-        assert_eq!(
-            client.fetch_jwt_svid(["receiver"], None).await.unwrap(),
-            expected
-        );
+        assert_eq!(client.fetch_jwt_svid(["receiver"]).await.unwrap(), expected);
         assert_eq!(
             client
-                .fetch_all_jwt_svids(["receiver"], None)
+                .fetch_all_jwt_svids(["receiver"])
                 .await
                 .unwrap()
                 .len(),
@@ -700,7 +743,7 @@ async fn jwt_public_methods_preserve_parse_only_selection_and_hints() {
         if multiple {
             assert_eq!(
                 client
-                    .fetch_jwt_svid_by_hint(["receiver"], None, "second")
+                    .fetch_jwt_svid_by_hint(["receiver"], "second")
                     .await
                     .unwrap()
                     .hint(),
@@ -734,10 +777,7 @@ fn jwt_with_distinct_subjects() -> JwtsvidResponse {
 #[tokio::test]
 async fn jwt_public_methods_select_in_response_order_without_requested_id() {
     let mut response = jwt_with_distinct_subjects();
-    let first_id = crate::JwtSvid::parse_insecure(&response.svids.first().unwrap().svid)
-        .unwrap()
-        .spiffe_id()
-        .clone();
+    let first_id = token_subject();
     let second_id = crate::SpiffeId::new("spiffe://example.org/second").unwrap();
     assert_ne!(first_id, second_id);
 
@@ -748,10 +788,7 @@ async fn jwt_public_methods_select_in_response_order_without_requested_id() {
             ..Default::default()
         })
         .await;
-        let all = client
-            .fetch_all_jwt_svids(["receiver"], None)
-            .await
-            .unwrap();
+        let all = client.fetch_all_jwt_svids(["receiver"]).await.unwrap();
         assert_eq!(
             all.iter()
                 .map(crate::JwtSvid::spiffe_id)
@@ -760,19 +797,15 @@ async fn jwt_public_methods_select_in_response_order_without_requested_id() {
         );
         assert_eq!(
             client
-                .fetch_jwt_svid(["receiver"], None)
+                .fetch_jwt_svid(["receiver"])
                 .await
                 .unwrap()
                 .spiffe_id(),
             expected[0]
         );
         assert_eq!(
-            client.fetch_jwt_token(["receiver"], None).await.unwrap(),
-            response.svids.first().unwrap().svid
-        );
-        assert_eq!(
             client
-                .fetch_jwt_svid_by_hint(["receiver"], None, "second")
+                .fetch_jwt_svid_by_hint(["receiver"], "second")
                 .await
                 .unwrap()
                 .spiffe_id(),
@@ -788,10 +821,7 @@ async fn jwt_public_methods_select_in_response_order_without_requested_id() {
 async fn jwt_typed_methods_accept_matching_subjects_and_preserve_selection() {
     let mut response = jwt();
     let first = response.svids.first_mut().unwrap();
-    let requested = crate::JwtSvid::parse_insecure(&first.svid)
-        .unwrap()
-        .spiffe_id()
-        .clone();
+    let requested = token_subject();
     first.spiffe_id = "spiffe://other.example/metadata".into();
     first.hint = "first".into();
     let mut second = first.clone();
@@ -805,19 +835,18 @@ async fn jwt_typed_methods_accept_matching_subjects_and_preserve_selection() {
         })
         .await;
         let audience = ["receiver"];
-        let id = Some(&requested);
-        let selected = client.fetch_jwt_svid(audience, id).await.unwrap();
-        assert_eq!(selected.spiffe_id(), &requested);
-        assert_eq!(selected.hint(), Some(expected));
-        let all = client.fetch_all_jwt_svids(audience, id).await.unwrap();
-        assert_eq!(all.len(), 2);
-        assert!(all.iter().all(|svid| svid.spiffe_id() == &requested));
-        let hinted = client
-            .fetch_jwt_svid_by_hint(audience, id, "second")
+        let selected = client
+            .fetch_jwt_svid_for(audience, &requested)
             .await
             .unwrap();
-        assert_eq!(hinted.spiffe_id(), &requested);
-        assert_eq!(hinted.hint(), Some("second"));
+        assert_eq!(selected.spiffe_id(), &requested);
+        assert_eq!(selected.hint(), Some(expected));
+        let all = client
+            .fetch_all_jwt_svids_for(audience, &requested)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|svid| svid.spiffe_id() == &requested));
         response.svids.reverse();
     }
 }
@@ -826,10 +855,7 @@ async fn jwt_typed_methods_accept_matching_subjects_and_preserve_selection() {
 #[tokio::test]
 async fn jwt_typed_methods_reject_mismatched_subjects_in_any_position() {
     let mut response = jwt_with_distinct_subjects();
-    let requested = crate::JwtSvid::parse_insecure(&response.svids.first().unwrap().svid)
-        .unwrap()
-        .spiffe_id()
-        .clone();
+    let requested = token_subject();
     response.svids.last_mut().unwrap().spiffe_id = requested.to_string();
     response.svids.reverse();
 
@@ -840,16 +866,10 @@ async fn jwt_typed_methods_reject_mismatched_subjects_in_any_position() {
         })
         .await;
         let audience = ["receiver"];
-        let id = Some(&requested);
-        assert_eq!(
-            client.fetch_jwt_token(audience, id).await.unwrap(),
-            response.svids.first().unwrap().svid
-        );
         let errors = [
-            client.fetch_jwt_svid(audience, id).await.err(),
-            client.fetch_all_jwt_svids(audience, id).await.err(),
+            client.fetch_jwt_svid_for(audience, &requested).await.err(),
             client
-                .fetch_jwt_svid_by_hint(audience, id, "second")
+                .fetch_all_jwt_svids_for(audience, &requested)
                 .await
                 .err(),
         ];
@@ -893,23 +913,19 @@ async fn jwt_typed_methods_accept_requested_audience_subsets() {
         ..Default::default()
     })
     .await;
+    let id = crate::SpiffeId::new("spiffe://example.org/workload").unwrap();
     // The first token has `aud` "receiver"; the second has "ledger" and "receiver".
     // Each is a subset of every request.
     for audience in [
         vec!["ledger", "receiver"],
         vec!["receiver", "payments", "ledger"],
     ] {
-        client.fetch_jwt_svid(&audience, None).await.unwrap();
-        assert_eq!(
-            client
-                .fetch_all_jwt_svids(&audience, None)
-                .await
-                .unwrap()
-                .len(),
-            2
-        );
+        for id in [None, Some(&id)] {
+            fetch_one(&client, &audience, id).await.unwrap();
+            assert_eq!(fetch_all(&client, &audience, id).await.unwrap().len(), 2);
+        }
         client
-            .fetch_jwt_svid_by_hint(&audience, None, "second")
+            .fetch_jwt_svid_by_hint(&audience, "second")
             .await
             .unwrap();
     }
@@ -943,18 +959,9 @@ async fn jwt_typed_methods_reject_unrequested_audience(aud: &str) {
         .await;
         let audience = ["receiver"];
         for id in [None, Some(&id)] {
-            // The raw token fetch stays opaque.
-            assert_eq!(
-                client.fetch_jwt_token(audience, id).await.unwrap(),
-                response.svids.first().unwrap().svid
-            );
             let errors = [
-                client.fetch_jwt_svid(audience, id).await.err(),
-                client.fetch_all_jwt_svids(audience, id).await.err(),
-                client
-                    .fetch_jwt_svid_by_hint(audience, id, "first")
-                    .await
-                    .err(),
+                fetch_one(&client, &audience, id).await.err(),
+                fetch_all(&client, &audience, id).await.map(|_| ()).err(),
             ];
             assert!(
                 errors.iter().all(|error| matches!(
@@ -966,79 +973,309 @@ async fn jwt_typed_methods_reject_unrequested_audience(aud: &str) {
                 "{errors:?}"
             );
         }
+        let error = client.fetch_jwt_svid_by_hint(audience, "first").await.err();
+        assert!(
+            matches!(
+                error,
+                Some(WorkloadApiError::InvalidResponseField {
+                    field: "JWTSVID.svid.aud"
+                })
+            ),
+            "{error:?}"
+        );
         response.svids.reverse();
     }
 }
 
-// An empty audience list is the caller's error: it is rejected before the RPC,
-// for the raw token fetch too.
+/// Requested audiences that are the caller's error: no value, an empty value,
+/// and more values than a JWT-SVID's `aud` may hold.
+#[cfg(feature = "jwt")]
+type AudienceCase = (Vec<String>, fn(&WorkloadApiError) -> bool);
+
+#[cfg(feature = "jwt")]
+fn invalid_audiences() -> Vec<AudienceCase> {
+    let too_many: Vec<String> = (0..=crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT)
+        .map(|i| format!("receiver-{i}"))
+        .collect();
+    vec![
+        (Vec::new(), |e| matches!(e, WorkloadApiError::EmptyAudience)),
+        (vec![String::new()], |e| {
+            matches!(e, WorkloadApiError::EmptyAudience)
+        }),
+        (vec!["receiver".into(), String::new()], |e| {
+            matches!(e, WorkloadApiError::EmptyAudience)
+        }),
+        (too_many, |e| {
+            matches!(e, WorkloadApiError::TooManyAudiences { count: 33, .. })
+        }),
+    ]
+}
+
+// An empty audience list or value, or one with more values than a JWT-SVID's
+// `aud` may hold, is the caller's error: it is rejected before the RPC.
 #[cfg(feature = "jwt")]
 #[tokio::test]
-async fn jwt_fetches_reject_empty_audience_before_the_rpc() {
+async fn jwt_fetches_reject_invalid_audience_before_the_rpc() {
     let responses = Responses {
         jwt: jwt(),
         ..Default::default()
     };
     let requests = std::sync::Arc::clone(&responses.jwt_requests);
     let (client, _server) = client(responses).await;
-    let none = Vec::<String>::new;
-    let errors = [
-        client.fetch_jwt_svid(none(), None).await.err(),
-        client.fetch_all_jwt_svids(none(), None).await.err(),
-        client
-            .fetch_jwt_svid_by_hint(none(), None, "hint")
-            .await
-            .err(),
-        client.fetch_jwt_token(none(), None).await.err(),
-    ];
-    assert!(
-        errors
-            .iter()
-            .all(|error| matches!(error, Some(WorkloadApiError::EmptyAudience))),
-        "{errors:?}"
-    );
+    let id = token_subject();
+    for (audience, expected) in invalid_audiences() {
+        let errors = [
+            client.fetch_jwt_svid(&audience).await.err(),
+            client.fetch_jwt_svid_for(&audience, &id).await.err(),
+            client
+                .fetch_all_jwt_svids(&audience)
+                .await
+                .map(|_| ())
+                .err(),
+            client
+                .fetch_all_jwt_svids_for(&audience, &id)
+                .await
+                .map(|_| ())
+                .err(),
+            client.fetch_jwt_svid_by_hint(&audience, "hint").await.err(),
+        ];
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.as_ref().is_some_and(expected)),
+            "{audience:?}: {errors:?}"
+        );
+    }
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+// The limit is the one the JWT-SVID parser applies to `aud`, so a full list is sent.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn jwt_fetches_send_the_maximum_audience_count() {
+    let responses = Responses {
+        jwt: jwt(),
+        ..Default::default()
+    };
+    let log = std::sync::Arc::clone(&responses.jwt_request_log);
+    let (client, _server) = client(responses).await;
+    let mut audience: Vec<String> = (1..crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT)
+        .map(|i| format!("receiver-{i}"))
+        .collect();
+    audience.push("receiver".into());
+
+    client.fetch_jwt_svid(&audience).await.unwrap();
+
+    let log = std::mem::take(&mut *log.lock().unwrap());
+    let [sent] = log.as_slice() else {
+        panic!("expected one request, got {log:?}");
+    };
+    assert_eq!(sent.audience, audience);
+}
+
+#[cfg(feature = "jwt-source")]
+#[tokio::test]
+async fn jwt_source_rejects_invalid_audience_before_the_rpc() {
+    use crate::jwt_source::JwtSourceError;
+
+    let responses = Responses {
+        jwt: jwt(),
+        ..Default::default()
+    };
+    let requests = std::sync::Arc::clone(&responses.jwt_requests);
+    let (client, _server) = client(responses).await;
+    let source = source_over(client);
+    let id = token_subject();
+
+    for (audience, expected) in invalid_audiences() {
+        let results = [
+            source.fetch_jwt_svid(&audience).await,
+            source.fetch_jwt_svid_for(&audience, &id).await,
+        ];
+        assert!(
+            results.iter().all(|result| match result {
+                Err(JwtSourceError::FetchJwtSvid(error)) => expected(error),
+                _ => false,
+            }),
+            "{audience:?}: {results:?}"
+        );
+    }
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A source whose client factory hands out clones of `client`.
+#[cfg(feature = "jwt-source")]
+fn source_over(client: WorkloadApiClient) -> crate::JwtSource {
+    use crate::jwt_source::{ReconnectConfig, ResourceLimits};
+    use std::sync::Arc;
+
+    crate::JwtSource::new_for_test_with_client_factory(
+        Arc::new(crate::JwtBundleSet::new()),
+        ReconnectConfig::default(),
+        ResourceLimits::default(),
+        None,
+        Arc::new(move || {
+            let client = client.clone();
+            Box::pin(async move { Ok(client) })
+        }),
+    )
+}
+
+// The same call expressions work against `WorkloadApiClient` and `JwtSource`:
+// one without an ID asks for the default identity, `_for` asks for one ID.
+// Every fetch sends the requested audience as given: order and duplicates kept.
+#[cfg(feature = "jwt-source")]
+#[tokio::test]
+async fn jwt_fetch_calls_are_the_same_on_client_and_source() {
+    const AUDIENCE: [&str; 4] = ["zeta", "receiver", "alpha", "receiver"];
+
+    macro_rules! fetch_default_and_for {
+        ($fetcher:ident, $id:ident) => {
+            (
+                $fetcher.fetch_jwt_svid(AUDIENCE).await.unwrap(),
+                $fetcher.fetch_jwt_svid_for(AUDIENCE, &$id).await.unwrap(),
+            )
+        };
+    }
+
+    let mut response = jwt();
+    response.svids.first_mut().unwrap().hint = "hint".into();
+    let responses = Responses {
+        jwt: response,
+        ..Default::default()
+    };
+    let log = std::sync::Arc::clone(&responses.jwt_request_log);
+    let (client, _server) = client(responses).await;
+    let source = source_over(client.clone());
+    let id = token_subject();
+
+    let from_client = fetch_default_and_for!(client, id);
+    let from_source = fetch_default_and_for!(source, id);
+    client.fetch_all_jwt_svids(AUDIENCE).await.unwrap();
+    client.fetch_all_jwt_svids_for(AUDIENCE, &id).await.unwrap();
+    client
+        .fetch_jwt_svid_by_hint(AUDIENCE, "hint")
+        .await
+        .unwrap();
+
+    let expected = crate::JwtSvid::parse_insecure(&token())
+        .unwrap()
+        .with_hint(std::sync::Arc::from("hint"));
+    assert_eq!(from_client, (expected.clone(), expected));
+    assert_eq!(from_source, from_client);
+    let log = std::mem::take(&mut *log.lock().unwrap());
+    assert_eq!(
+        log.iter()
+            .map(|request| request.spiffe_id.as_str())
+            .collect::<Vec<_>>(),
+        // client default and `_for`, source default and `_for`,
+        // `fetch_all_jwt_svids`, `fetch_all_jwt_svids_for`, `fetch_jwt_svid_by_hint`
+        [
+            "",
+            id.to_string().as_str(),
+            "",
+            &id.to_string(),
+            "",
+            &id.to_string(),
+            ""
+        ]
+    );
+    assert!(
+        log.iter().all(|request| request.audience == AUDIENCE),
+        "{log:?}"
+    );
+}
+
+/// Every public JWT-SVID fetch future is `Send` for a `Send` audience, so it can
+/// be passed to `tokio::spawn`. Never called; it only has to compile.
+#[cfg(feature = "jwt-source")]
+#[expect(dead_code, reason = "a compile-time check")]
+fn jwt_fetch_futures_are_send(
+    client: &WorkloadApiClient,
+    source: &crate::JwtSource,
+    id: &crate::SpiffeId,
+) {
+    fn send<T: Send>(_: T) {}
+    let owned = vec!["receiver".to_owned()];
+    let borrowed: &[&str] = &["receiver"];
+    send(client.fetch_jwt_svid(owned.clone()));
+    send(client.fetch_jwt_svid(borrowed));
+    send(client.fetch_jwt_svid_for(owned.clone(), id));
+    send(client.fetch_jwt_svid_for(borrowed, id));
+    send(client.fetch_all_jwt_svids(owned.clone()));
+    send(client.fetch_all_jwt_svids_for(borrowed, id));
+    send(client.fetch_jwt_svid_by_hint(owned.iter().map(String::as_str), "hint"));
+    send(source.fetch_jwt_svid(owned.clone()));
+    send(source.fetch_jwt_svid_for(borrowed, id));
+    #[expect(deprecated, reason = "the deprecated wrapper is still public")]
+    send(source.fetch_jwt_svid_with_id(owned, Some(id)));
+}
+
+#[cfg(feature = "jwt-source")]
+#[tokio::test]
+#[expect(deprecated, reason = "checks the deprecated wrapper still forwards")]
+async fn deprecated_jwt_source_fetch_with_id_forwards_to_the_new_methods() {
+    let responses = Responses {
+        jwt: jwt(),
+        ..Default::default()
+    };
+    let log = std::sync::Arc::clone(&responses.jwt_request_log);
+    let (client, _server) = client(responses).await;
+    let source = source_over(client);
+    let id = token_subject();
+
+    assert_eq!(
+        source
+            .fetch_jwt_svid_with_id(["receiver"], None)
+            .await
+            .unwrap(),
+        source.fetch_jwt_svid(["receiver"]).await.unwrap()
+    );
+    assert_eq!(
+        source
+            .fetch_jwt_svid_with_id(["receiver"], Some(&id))
+            .await
+            .unwrap(),
+        source.fetch_jwt_svid_for(["receiver"], &id).await.unwrap()
+    );
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.spiffe_id.clone())
+            .collect::<Vec<_>>(),
+        [String::new(), String::new(), id.to_string(), id.to_string()]
+    );
 }
 
 #[cfg(feature = "jwt-source")]
 #[tokio::test]
 async fn jwt_source_rejects_unrequested_audience() {
-    use crate::jwt_source::{JwtSourceError, ReconnectConfig, ResourceLimits};
-    use std::sync::{Arc, Mutex};
+    use crate::jwt_source::JwtSourceError;
 
     let (client, _server) = client(Responses {
         jwt: jwt(),
         ..Default::default()
     })
     .await;
-    let client = Arc::new(Mutex::new(Some(client)));
-    let source = crate::JwtSource::new_for_test_with_client_factory(
-        Arc::new(crate::JwtBundleSet::new()),
-        ReconnectConfig::default(),
-        ResourceLimits::default(),
-        None,
-        Arc::new(move || {
-            let client = client
-                .lock()
-                .unwrap()
-                .take()
-                .expect("unexpected client recreation");
-            Box::pin(async move { Ok(client) })
-        }),
-    );
+    let source = source_over(client);
+    let id = token_subject();
 
     // The served token's `aud` is "receiver".
-    let result = source.fetch_jwt_svid(["ledger"]).await;
+    let results = [
+        source.fetch_jwt_svid(["ledger"]).await,
+        source.fetch_jwt_svid_for(["ledger"], &id).await,
+    ];
     assert!(
-        matches!(
+        results.iter().all(|result| matches!(
             result,
             Err(JwtSourceError::FetchJwtSvid(
                 WorkloadApiError::InvalidResponseField {
                     field: "JWTSVID.svid.aud"
                 }
             ))
-        ),
-        "{result:?}"
+        )),
+        "{results:?}"
     );
 }
 
@@ -1086,9 +1323,7 @@ async fn jwt_source_explicit_id_mismatch(retry: bool) {
         }),
     );
 
-    let result = source
-        .fetch_jwt_svid_with_id(["receiver"], Some(&requested))
-        .await;
+    let result = source.fetch_jwt_svid_for(["receiver"], &requested).await;
     assert!(remaining.lock().unwrap().is_empty());
     assert!(matches!(
         result,
@@ -1125,47 +1360,13 @@ async fn jwt_public_svid_methods_reject_malformed_later_token() {
     })
     .await;
     assert!(matches!(
-        client.fetch_jwt_svid(["receiver"], None).await,
+        client.fetch_jwt_svid(["receiver"]).await,
         Err(WorkloadApiError::JwtSvid(_))
     ));
     assert!(matches!(
-        client.fetch_all_jwt_svids(["receiver"], None).await,
+        client.fetch_all_jwt_svids(["receiver"]).await,
         Err(WorkloadApiError::JwtSvid(_))
     ));
-}
-
-#[cfg(feature = "jwt")]
-#[tokio::test]
-async fn raw_jwt_fetch_only_checks_required_fields() {
-    for invalid_first in [true, false] {
-        let mut response = jwt();
-        response.svids.push(response.svids.first().unwrap().clone());
-        let entry = if invalid_first {
-            response.svids.first_mut().unwrap()
-        } else {
-            response.svids.last_mut().unwrap()
-        };
-        entry.svid = "opaque token".into();
-        let expected = response.svids.first().unwrap().svid.clone();
-        let (client, _server) = client(Responses {
-            jwt: response,
-            ..Default::default()
-        })
-        .await;
-
-        let id = crate::SpiffeId::new("spiffe://example.org/workload").unwrap();
-        assert_eq!(
-            client
-                .fetch_jwt_token(["receiver"], Some(&id))
-                .await
-                .unwrap(),
-            expected
-        );
-        assert!(matches!(
-            client.fetch_jwt_svid(["receiver"], None).await,
-            Err(WorkloadApiError::JwtSvid(_))
-        ));
-    }
 }
 
 #[cfg(feature = "jwt")]

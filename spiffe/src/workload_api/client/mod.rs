@@ -27,6 +27,8 @@ pub(crate) use x509::{X509ContextUpdateError, X509_SVID_BUNDLE_FIELD};
 mod header;
 #[cfg(feature = "jwt")]
 mod jwt;
+#[cfg(feature = "jwt-source")]
+pub(crate) use jwt::requested_audience;
 
 #[cfg(test)]
 mod response_tests;

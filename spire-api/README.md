@@ -84,6 +84,13 @@ let jwt_svids = client
     .await?;
 ```
 
+The audience takes any list or iterator of strings, as in `spiffe`. An empty list, an
+empty value in it, or more than `spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT` (32) values
+is rejected before the request is sent. Every value in a returned token's `aud` must be
+one you requested; otherwise the call fails with
+`DelegatedIdentityError::InvalidResponseField`. A response with no JWT-SVID fails with
+`DelegatedIdentityError::MissingRequiredField`. The tokens are parsed, not verified.
+
 ### Fetch trust bundles
 
 ```rust

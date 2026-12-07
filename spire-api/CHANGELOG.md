@@ -7,8 +7,18 @@
 - `DelegatedIdentityError::Transport` no longer includes the status message sent by the SPIRE agent: it formats as `gRPC status {code}`, and `source()` is no longer the `tonic::Status`. Migration: read the message with `GrpcStatusError::message()` from `TransportError::Status`, and treat it as untrusted. Requires `spiffe` 0.20.
 - `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and `UnixPid::get()`; the range is unchanged. Migration: drop any `i32` conversion.
 - `Selector::Generic` is a struct variant. Migration: write `Generic { kind, value }` instead of `Generic((kind, value))`; the selector sent to the agent is unchanged.
+- `DelegatedIdentityClient::fetch_jwt_svids` takes the audience as `impl IntoIterator<Item: AsRef<str>>`, like `spiffe`'s JWT-SVID fetches, instead of `&[T] where T: AsRef<str> + Sync + ToString`. Arrays, slices, `&Vec`s, `Vec`s and iterators of strings all work, so most calls compile unchanged. Migration: drop a turbofish such as `fetch_jwt_svids::<String>(...)`. An argument that relied on deref coercion to a slice, such as `&Arc<[String]>`, `&Arc<Vec<String>>` or `&Cow<[String]>`, no longer compiles: pass `&*x`, `x.iter()` or `x.as_ref()`. A returned token whose `aud` holds a value the caller did not request now fails the call with `DelegatedIdentityError::InvalidResponseField { field: "JWTSVID.token.aud" }` (see Security); before, it was returned. Migration: request every audience the token is meant for.
+- `fetch_jwt_svids` fails with the new `DelegatedIdentityError::MissingRequiredField { field: "FetchJWTSVIDsResponse.svids" }` when the response has no JWT-SVID, as `spiffe` does for the Workload API. Before, it returned `Ok` with an empty list. SPIRE answers `PermissionDenied` instead of an empty response. Migration: none for SPIRE; handle the error where an empty list was handled.
+- `fetch_jwt_svids` rejects more than `spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT` (32) audience values with `InvalidRequest(DelegateAttestationRequestError::TooManyAudiences { count, .. })` before sending the request. Before, SPIRE issued a token whose `aud` `spiffe`'s parser rejects, so the call failed after the request with `JwtSvid(InvalidJson)`. Migration: request at most 32 audiences.
+
+### Added
+
+- `DelegatedIdentityError::MissingRequiredField { field }` and `InvalidResponseField { field }`, which report only the protocol field path, like `spiffe`'s `WorkloadApiError` variants of the same names.
+- `DelegateAttestationRequestError::TooManyAudiences { count, .. }` (non-exhaustive).
 
 ### Security
+
+- `DelegatedIdentityClient::fetch_jwt_svids` rejects the response with `DelegatedIdentityError::InvalidResponseField { field: "JWTSVID.token.aud" }` when a token's `aud` holds a value that was not requested. Before, a token for another audience was returned, and sending it could let the wrong receiver replay it. The rule is the one `spiffe` applies to Workload API fetches: the match is exact, and a token for a subset of the requested audiences is accepted. This is stricter than go-spiffe, which accepts a token that shares any one audience with the request. SPIRE returns the requested list. An empty audience list, or an empty value in it, is still rejected with `InvalidRequest(EmptyAudience)` before the request is sent.
 
 - `DelegatedIdentityError::NotUnicodeEndpointSocket` no longer includes the raw `SPIRE_ADMIN_ENDPOINT_SOCKET` value, which can contain credentials, in `Display` or `Debug`. `Debug` shows `NotUnicodeEndpointSocket(<redacted>)`. The variant and its `OsString` field are unchanged.
 

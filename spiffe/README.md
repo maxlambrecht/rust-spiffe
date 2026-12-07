@@ -251,7 +251,7 @@ let jwt_svid = source.fetch_jwt_svid(&["service-a", "service-b"]).await?;
 
 // Fetch JWT SVID for a specific SPIFFE ID
 let spiffe_id = "spiffe://example.org/my-service".parse()?;
-let jwt_svid = source.fetch_jwt_svid_with_id(&["audience"], Some(&spiffe_id)).await?;
+let jwt_svid = source.fetch_jwt_svid_for(&["audience"], &spiffe_id).await?;
 
 // Bundle for a trust domain
 let trust_domain = TrustDomain::new("example.org")?;
@@ -299,36 +299,52 @@ See the [`JwtSource`](#jwtsource-recommended) section above for more details.
 
 ### Direct Workload API access
 
-For direct access without caching, use the Workload API client:
+For direct access without caching, use the Workload API client. Its JWT-SVID
+fetches take the same arguments as `JwtSource`'s:
 
 ```rust
 use spiffe::{SpiffeId, WorkloadApiClient};
 
 let client = WorkloadApiClient::connect_env().await?;
 
-let spiffe_id = SpiffeId::try_from("spiffe://example.org/my-service")?;
+// The default identity
+let jwt = client.fetch_jwt_svid(&["audience1", "audience2"]).await?;
 
+// A specific SPIFFE ID
+let spiffe_id = SpiffeId::try_from("spiffe://example.org/my-service")?;
 let jwt = client
-    .fetch_jwt_svid(&["audience1", "audience2"], Some(&spiffe_id))
+    .fetch_jwt_svid_for(&["audience1", "audience2"], &spiffe_id)
     .await?;
+
+// The bearer token to send
+let token: &str = jwt.token();
 ```
 
-Omitting the SPIFFE ID asks the agent for JWT-SVIDs for all authorized identities.
-`WorkloadApiClient::fetch_jwt_svid` and `JwtSource::fetch_jwt_svid` return the first
-parsed entry in the agent's response order. That order can change between requests
-independently of the workload's X.509 default identity.
-`fetch_all_jwt_svids` returns the full parsed list in the same order, and
-`fetch_jwt_svid_by_hint` returns the first parsed entry with the requested hint.
-Typed fetches reject the response if any token's `aud` holds a value that was
+| Wanted | `WorkloadApiClient` | `JwtSource` |
+| --- | --- | --- |
+| The default identity | `fetch_jwt_svid(audience)` | `fetch_jwt_svid(audience)` |
+| One SPIFFE ID | `fetch_jwt_svid_for(audience, &id)` | `fetch_jwt_svid_for(audience, &id)` |
+| Every identity | `fetch_all_jwt_svids(audience)` | — |
+| Every SVID for one SPIFFE ID | `fetch_all_jwt_svids_for(audience, &id)` | — |
+| The SVID with a hint | `fetch_jwt_svid_by_hint(audience, hint)` | — |
+
+Without a SPIFFE ID, the request asks the agent for JWT-SVIDs for all authorized
+identities, and `fetch_jwt_svid` returns the first parsed entry in the agent's
+response order. That order can change between requests independently of the
+workload's X.509 default identity. `fetch_all_jwt_svids` returns the full parsed
+list in the same order, and `fetch_jwt_svid_by_hint` returns the first parsed
+entry with the requested hint.
+Every fetch rejects the response if any token's `aud` holds a value that was
 not requested. A token for a subset of the requested audiences is accepted. This
 is stricter than go-spiffe, which accepts a token that shares any one audience
-with the request. With an explicit SPIFFE ID, typed fetches also reject the
-response if any token's subject differs from that ID.
+with the request. The `_for` fetches also reject the response if any token's
+subject differs from the requested ID. An empty audience list, an empty value in
+it, or more than `MAX_JWT_AUDIENCE_COUNT` (32) values is rejected before the
+request is sent.
 
-`fetch_jwt_token` returns the first raw token string after checking required
-response fields. Typed fetches parse the JWT without verifying its signature.
-To authenticate a JWT received from a peer, use `validate_jwt_token` or offline
-verification as described below.
+The fetches parse the JWT without verifying its signature; use `JwtSvid::token`
+for the bearer token to send. To authenticate a JWT received from a peer, use
+`validate_jwt_token` or offline verification as described below.
 
 ### Fetch and watch JWT bundles
 
@@ -372,8 +388,7 @@ rejects. [JWT-SVID §§2–3](https://github.com/spiffe/spiffe/blob/main/standar
 ### 1. Parse a token from a trusted source
 
 Use `JwtSvid::from_workload_api_token` to inspect a token obtained from a trusted
-Workload API endpoint. For opaque acquisition, use
-`WorkloadApiClient::fetch_jwt_token`.
+Workload API endpoint.
 
 ```rust
 use spiffe::JwtSvid;
