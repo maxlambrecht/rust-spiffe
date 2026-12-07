@@ -8,7 +8,7 @@ use spiffe::X509Source;
 use std::sync::Arc;
 
 /// Function type for customizing a `ServerConfig`.
-type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send>;
+type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send + Sync>;
 
 /// Builds a [`rustls::ServerConfig`] backed by a live SPIFFE `X509Source`.
 ///
@@ -244,7 +244,7 @@ impl ServerConfigBuilder {
     #[must_use]
     pub fn config_customizer<F>(mut self, customizer: F) -> Self
     where
-        F: FnOnce(&mut ServerConfig) + Send + 'static,
+        F: FnOnce(&mut ServerConfig) + Send + Sync + 'static,
     {
         self.tls = self.tls.config_customizer(customizer);
         self
@@ -255,7 +255,7 @@ impl ServerConfigBuilder {
     #[must_use]
     pub fn with_config_customizer<F>(self, customizer: F) -> Self
     where
-        F: FnOnce(&mut ServerConfig) + Send + 'static,
+        F: FnOnce(&mut ServerConfig) + Send + Sync + 'static,
     {
         self.config_customizer(customizer)
     }
@@ -391,7 +391,7 @@ impl TlsServerConfigBuilder {
     #[must_use]
     pub fn config_customizer<F>(mut self, customizer: F) -> Self
     where
-        F: FnOnce(&mut ServerConfig) + Send + 'static,
+        F: FnOnce(&mut ServerConfig) + Send + Sync + 'static,
     {
         self.config_customizer = Some(Box::new(customizer));
         self
