@@ -187,6 +187,11 @@ anchor is outside the protection this library can provide.
   (`JwtBundleError::Deserialize`, `JwtSvidError::InvalidAuthorityJwk`) come from
   the agent or the operator, not the token, and keep the JSON parser's message
   in `JsonError` for diagnosis.
+- `JwtSvidError::BundleNotFound` shows the trust domain parsed from the token's
+  `sub` before the signature is checked. It is the one sender-chosen string in a
+  pre-signature error. A trust domain holds only lowercase ASCII letters, digits,
+  `.`, `-` and `_`, at most 255 bytes, so it cannot carry a newline or terminal
+  escape, and it is what an operator needs to see which bundle is missing.
 
 ### TLS peer verification and authorization
 
