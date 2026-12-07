@@ -10,7 +10,9 @@
 //! [`crate::client_cert_verifier`]. Their fields and constructors stay internal.
 
 use crate::authorizer::{Authorizer, PeerContext, PeerRole};
-use crate::error::{CertParseError, Error, InvalidLeafError, Result, VerifierBuilderError};
+use crate::error::{
+    CertParseError, Error, InternalError, InvalidLeafError, Result, VerifierBuilderError,
+};
 use crate::material::MaterialSnapshot;
 use crate::policy::TrustDomainPolicy;
 use crate::prelude::{debug, error};
@@ -865,8 +867,9 @@ impl SpiffeServerCertVerifier {
 
         // Select (or create) the per-key single-flight cell under the outer cache mutex.
         let cell: Arc<ServerBuildCell> = {
-            let mut guard = lock_mutex(&self.cache)
-                .map_err(|()| Error::Internal("server verifier cache mutex poisoned".into()))?;
+            let mut guard = lock_mutex(&self.cache).map_err(|()| {
+                Error::Internal(InternalError::lock_poisoned("server verifier cache"))
+            })?;
 
             if let Some(entry) = guard.iter().find(|e| e.key == cache_key) {
                 Arc::clone(&entry.cell)
@@ -884,8 +887,9 @@ impl SpiffeServerCertVerifier {
         };
 
         loop {
-            let mut guard = lock_mutex(&cell.state)
-                .map_err(|()| Error::Internal("server verifier cache mutex poisoned".into()))?;
+            let mut guard = lock_mutex(&cell.state).map_err(|()| {
+                Error::Internal(InternalError::lock_poisoned("server verifier cache"))
+            })?;
 
             match &*guard {
                 ServerBuildState::Ready(v) => return Ok(v.clone()),
@@ -905,7 +909,7 @@ impl SpiffeServerCertVerifier {
 
                     // Publish success and wake waiters.
                     let mut g = lock_mutex(&cell.state).map_err(|()| {
-                        Error::Internal("server verifier cache mutex poisoned".into())
+                        Error::Internal(InternalError::lock_poisoned("server verifier cache"))
                     })?;
                     let cached = value.clone();
                     *g = ServerBuildState::Ready(value);
@@ -918,7 +922,7 @@ impl SpiffeServerCertVerifier {
                 ServerBuildState::Building => {
                     // Wait for builder to publish Ready or revert to Empty on failure.
                     let g = condvar_wait(&cell.cv, guard).map_err(|()| {
-                        Error::Internal("server verifier cache mutex poisoned".into())
+                        Error::Internal(InternalError::lock_poisoned("server verifier cache"))
                     })?;
                     drop(g);
                 }
@@ -1170,8 +1174,9 @@ impl SpiffeClientCertVerifier {
         let cache_key = (r#gen, td);
 
         let cell: Arc<ClientBuildCell> = {
-            let mut guard = lock_mutex(&self.cache)
-                .map_err(|()| Error::Internal("client verifier cache mutex poisoned".into()))?;
+            let mut guard = lock_mutex(&self.cache).map_err(|()| {
+                Error::Internal(InternalError::lock_poisoned("client verifier cache"))
+            })?;
 
             if let Some(entry) = guard.iter().find(|e| e.key == cache_key) {
                 Arc::clone(&entry.cell)
@@ -1189,8 +1194,9 @@ impl SpiffeClientCertVerifier {
         };
 
         loop {
-            let mut guard = lock_mutex(&cell.state)
-                .map_err(|()| Error::Internal("client verifier cache mutex poisoned".into()))?;
+            let mut guard = lock_mutex(&cell.state).map_err(|()| {
+                Error::Internal(InternalError::lock_poisoned("client verifier cache"))
+            })?;
 
             match &*guard {
                 ClientBuildState::Ready(v) => return Ok(Arc::clone(&v.verifier)),
@@ -1211,7 +1217,7 @@ impl SpiffeClientCertVerifier {
                     let value = ClientVerifierCacheValue { verifier, schemes };
 
                     let mut g = lock_mutex(&cell.state).map_err(|()| {
-                        Error::Internal("client verifier cache mutex poisoned".into())
+                        Error::Internal(InternalError::lock_poisoned("client verifier cache"))
                     })?;
                     let verifier = Arc::clone(&value.verifier);
                     *g = ClientBuildState::Ready(value);
@@ -1223,7 +1229,7 @@ impl SpiffeClientCertVerifier {
 
                 ClientBuildState::Building => {
                     let g = condvar_wait(&cell.cv, guard).map_err(|()| {
-                        Error::Internal("client verifier cache mutex poisoned".into())
+                        Error::Internal(InternalError::lock_poisoned("client verifier cache"))
                     })?;
                     drop(g);
                 }
@@ -2716,7 +2722,7 @@ mod tests {
         impl MaterialProvider for MutableMaterial {
             fn current_material(&self) -> Result<Arc<MaterialSnapshot>> {
                 let material = lock_mutex(&self.0)
-                    .map_err(|()| Error::Internal("test mutex poisoned".into()))?;
+                    .map_err(|()| Error::Internal(InternalError::lock_poisoned("test")))?;
                 Ok(Arc::clone(&material))
             }
         }
@@ -2770,8 +2776,8 @@ mod tests {
 
     impl MaterialProvider for MutableMaterial {
         fn current_material(&self) -> Result<Arc<MaterialSnapshot>> {
-            let material =
-                lock_mutex(&self.0).map_err(|()| Error::Internal("test mutex poisoned".into()))?;
+            let material = lock_mutex(&self.0)
+                .map_err(|()| Error::Internal(InternalError::lock_poisoned("test")))?;
             Ok(Arc::clone(&material))
         }
     }
