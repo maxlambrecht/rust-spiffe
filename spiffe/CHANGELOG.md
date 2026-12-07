@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+Upgrading from 0.19: see the [migration guide](../docs/migration-spiffe-0.20.md).
+
 ### Breaking changes
 
 - Error output and library logs no longer include the status message sent by the Workload API. `GrpcStatusError` formats as `gRPC status {code}` (`Debug` shows `message: <redacted>`), and so do the errors that wrap it: `TransportError::Status`, `WorkloadApiError::Transport`, `X509SourceError` and `JwtSourceError`. `WorkloadApiError::PermissionDenied` formats as `permission denied`. `source()` is no longer the `tonic::Status`; for a status produced locally, it returns that local cause, such as an I/O error. Migration: classify with `GrpcStatusError::code()` as before. Read the agent's text with `GrpcStatusError::message()` or the `PermissionDenied` field, and sanitize it before logging it.

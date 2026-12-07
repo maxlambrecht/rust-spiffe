@@ -2,7 +2,11 @@
 //!
 //! rustls does not call the certificate verifier on a resumed handshake. A resumed
 //! session would therefore outlive the peer's SVID and skip bundle, policy and
-//! authorizer changes made since the session was established.
+//! authorizer changes made since the session was established, for as long as the
+//! peer keeps resuming. Every resumed TLS 1.3 handshake issues new tickets, a TLS 1.2
+//! server with a ticketer issues a new ticket on each resumption, and TLS 1.2
+//! sessions in rustls's default `ServerSessionMemoryCache` have no lifetime, so a
+//! peer that reconnects before its latest ticket expires is never verified again.
 
 use rustls::server::{NoServerSessionStorage, ProducesTickets};
 use rustls::{ClientConfig, ServerConfig};

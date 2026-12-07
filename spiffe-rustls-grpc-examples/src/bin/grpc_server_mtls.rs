@@ -1,7 +1,7 @@
 #![expect(missing_docs, reason = "example")]
-#![cfg_attr(
-    test,
-    allow(unused_crate_dependencies, reason = "dev-dependencies serve the tests")
+#![allow(
+    unused_crate_dependencies,
+    reason = "the example binaries share one dependency list"
 )]
 
 use spiffe::{TrustDomain, X509Source};

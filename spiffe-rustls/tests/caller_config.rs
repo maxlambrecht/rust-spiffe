@@ -12,14 +12,16 @@
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 mod caller_config {
     use futures::{stream, StreamExt as _};
+    use rustls::client::danger::HandshakeSignatureValid;
     use rustls::client::danger::ServerCertVerifier as _;
     use rustls::crypto::CryptoProvider;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
-    use rustls::server::danger::ClientCertVerifier as _;
+    use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+    use rustls::time_provider::TimeProvider;
     use rustls::version::{TLS12, TLS13};
     use rustls::{
-        CertificateError, ClientConfig, HandshakeKind, ServerConfig, SignatureScheme,
-        SupportedProtocolVersion,
+        CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, HandshakeKind,
+        ServerConfig, SignatureScheme, SupportedProtocolVersion,
     };
     use spiffe::{SpiffeId, TrustDomain, X509Source};
     use spiffe_rustls::{
@@ -30,6 +32,7 @@ mod caller_config {
         TrustDomainPolicy,
     };
     use std::io::Cursor;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::{convert::Infallible, future::ready, sync::Arc, time::Duration};
     use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
@@ -178,7 +181,7 @@ mod caller_config {
     /// A server configuration the caller builds, presenting the SVID from fixed files.
     fn server_config(
         provider: &Arc<CryptoProvider>,
-        verifier: Arc<impl rustls::server::danger::ClientCertVerifier + 'static>,
+        verifier: Arc<impl ClientCertVerifier + 'static>,
     ) -> Arc<ServerConfig> {
         let (chain, key) = svid();
         let mut config = ServerConfig::builder_with_provider(Arc::clone(provider))
@@ -622,39 +625,49 @@ mod caller_config {
         (client, server)
     }
 
+    /// Connects once. Returns how the handshake completed and the client leaf the
+    /// server holds for the connection.
+    fn connect(
+        client: &Arc<ClientConfig>,
+        server: &Arc<ServerConfig>,
+    ) -> (HandshakeKind, Option<CertificateDer<'static>>) {
+        let mut client = rustls::ClientConnection::new(
+            Arc::clone(client),
+            "unrelated.invalid".try_into().unwrap(),
+        )
+        .unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
+        // Run past the handshake so TLS 1.3 tickets sent after it reach the client.
+        for _ in 0..32 {
+            let mut bytes = Vec::new();
+            client.write_tls(&mut bytes).unwrap();
+            if !bytes.is_empty() {
+                server.read_tls(&mut Cursor::new(bytes)).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut bytes = Vec::new();
+            server.write_tls(&mut bytes).unwrap();
+            if !bytes.is_empty() {
+                client.read_tls(&mut Cursor::new(bytes)).unwrap();
+                client.process_new_packets().unwrap();
+            }
+            if !client.is_handshaking() && !server.is_handshaking() && !server.wants_write() {
+                break;
+            }
+        }
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+        let client_leaf = server
+            .peer_certificates()
+            .and_then(<[_]>::first)
+            .map(|leaf| leaf.clone().into_owned());
+        (client.handshake_kind().unwrap(), client_leaf)
+    }
+
     /// Connects twice with the same configurations and returns how the second
     /// handshake completed.
     fn second_handshake(client: &Arc<ClientConfig>, server: &Arc<ServerConfig>) -> HandshakeKind {
-        let mut kind = None;
-        for _ in 0..2 {
-            let mut client = rustls::ClientConnection::new(
-                Arc::clone(client),
-                "unrelated.invalid".try_into().unwrap(),
-            )
-            .unwrap();
-            let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
-            // Run past the handshake so TLS 1.3 tickets sent after it reach the client.
-            for _ in 0..32 {
-                let mut bytes = Vec::new();
-                client.write_tls(&mut bytes).unwrap();
-                if !bytes.is_empty() {
-                    server.read_tls(&mut Cursor::new(bytes)).unwrap();
-                    server.process_new_packets().unwrap();
-                }
-                let mut bytes = Vec::new();
-                server.write_tls(&mut bytes).unwrap();
-                if !bytes.is_empty() {
-                    client.read_tls(&mut Cursor::new(bytes)).unwrap();
-                    client.process_new_packets().unwrap();
-                }
-                if !client.is_handshaking() && !server.is_handshaking() && !server.wants_write() {
-                    break;
-                }
-            }
-            assert!(!client.is_handshaking() && !server.is_handshaking());
-            kind = client.handshake_kind();
-        }
-        kind.unwrap()
+        let _first = connect(client, server);
+        connect(client, server).0
     }
 
     #[tokio::test]
@@ -699,6 +712,156 @@ mod caller_config {
                     version.version
                 );
             }
+        }
+
+        source.shutdown().await.unwrap();
+        api.abort();
+    }
+
+    /// A rustls clock that the test moves forward.
+    #[derive(Debug)]
+    struct SteppedClock(AtomicU64);
+
+    impl TimeProvider for SteppedClock {
+        fn current_time(&self) -> Option<UnixTime> {
+            Some(UnixTime::since_unix_epoch(Duration::from_secs(
+                self.0.load(Ordering::SeqCst),
+            )))
+        }
+    }
+
+    /// Counts the client certificates the wrapped SPIFFE verifier checks.
+    #[derive(Debug)]
+    struct CountingClientVerifier {
+        inner: Arc<SpiffeClientCertVerifier>,
+        calls: AtomicUsize,
+    }
+
+    impl ClientCertVerifier for CountingClientVerifier {
+        fn client_auth_mandatory(&self) -> bool {
+            self.inner.client_auth_mandatory()
+        }
+
+        fn root_hint_subjects(&self) -> &[DistinguishedName] {
+            self.inner.root_hint_subjects()
+        }
+
+        fn verify_client_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            now: UnixTime,
+        ) -> Result<ClientCertVerified, rustls::Error> {
+            let _previous = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .verify_client_cert(end_entity, intermediates, now)
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.inner.supported_verify_schemes()
+        }
+    }
+
+    /// Pins why resumption stays disabled: with rustls's session defaults, a client
+    /// that reconnects within each ticket lifetime is never verified again. Every
+    /// resumed TLS 1.3 handshake issues fresh tickets, and TLS 1.2 sessions in the
+    /// default `ServerSessionMemoryCache` (no ticketer) have no lifetime, so the
+    /// session never ages out.
+    #[tokio::test]
+    async fn resumption_left_on_skips_verification_while_the_peer_keeps_reconnecting() {
+        /// Mirrors rustls's lifetime for the TLS 1.3 tickets of its session cache,
+        /// which is private: `stateful_lifetime` in `emit_ticket`, rustls 0.23
+        /// `src/server/tls13.rs`. The TLS 1.3 assertions prove renewal only while
+        /// `STEP * RECONNECTS` exceeds it: if rustls raised the lifetime above that
+        /// span, the first ticket would cover every reconnect without renewal.
+        const TICKET_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+        const STEP: Duration = Duration::from_secs(20 * 60 * 60);
+        const RECONNECTS: u32 = 3;
+        assert!(STEP < TICKET_LIFETIME && STEP * RECONNECTS > TICKET_LIFETIME * 2);
+
+        let (source, api) = source().await;
+        let provider = Arc::new(backend());
+        let server_verifier = server_cert_verifier(source.clone(), authorizer::any())
+            .crypto_provider(Arc::clone(&provider))
+            .build()
+            .unwrap();
+        let client_verifier = client_cert_verifier(source.clone(), authorizer::any())
+            .crypto_provider(Arc::clone(&provider))
+            .build()
+            .unwrap();
+
+        for version in [&TLS12, &TLS13] {
+            let clock = Arc::new(SteppedClock(AtomicU64::new(UnixTime::now().as_secs())));
+            let time: Arc<dyn TimeProvider> = Arc::<SteppedClock>::clone(&clock);
+            let counting = Arc::new(CountingClientVerifier {
+                inner: Arc::clone(&client_verifier),
+                calls: AtomicUsize::new(0),
+            });
+            let client_verifier: Arc<dyn ClientCertVerifier> =
+                Arc::<CountingClientVerifier>::clone(&counting);
+            let server_verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+                Arc::<SpiffeServerCertVerifier>::clone(&server_verifier);
+            // rustls's session defaults on both sides: no resumption helper.
+            let (chain, key) = svid();
+            let client = Arc::new(
+                ClientConfig::builder_with_details(Arc::clone(&provider), Arc::clone(&time))
+                    .with_protocol_versions(&[version])
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(server_verifier)
+                    .with_client_auth_cert(chain.clone(), key.clone_key())
+                    .unwrap(),
+            );
+            let server = Arc::new(
+                ServerConfig::builder_with_details(Arc::clone(&provider), time)
+                    .with_protocol_versions(&[version])
+                    .unwrap()
+                    .with_client_cert_verifier(client_verifier)
+                    .with_single_cert(chain, key)
+                    .unwrap(),
+            );
+
+            let (kind, leaf) = connect(&client, &server);
+            assert_eq!(kind, HandshakeKind::Full, "{:?}", version.version);
+            assert_eq!(leaf.as_ref(), Some(&CertificateDer::from(LEAF)));
+
+            for reconnect in 1..=RECONNECTS {
+                let _previous = clock.0.fetch_add(STEP.as_secs(), Ordering::SeqCst);
+                let (kind, leaf) = connect(&client, &server);
+                let elapsed = STEP * reconnect;
+                assert_eq!(
+                    kind,
+                    HandshakeKind::Resumed,
+                    "{:?} after {elapsed:?}",
+                    version.version
+                );
+                // The server still holds the leaf from the first handshake.
+                assert_eq!(leaf.as_ref(), Some(&CertificateDer::from(LEAF)));
+            }
+            assert_eq!(
+                counting.calls.load(Ordering::SeqCst),
+                1,
+                "{:?}: only the first handshake verified the client",
+                version.version
+            );
         }
 
         source.shutdown().await.unwrap();

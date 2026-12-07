@@ -1,0 +1,440 @@
+# Migration guide: `spiffe-rustls` 0.11 → 0.12
+
+This guide covers the upgrade from `spiffe-rustls` 0.11 to 0.12, and from
+`spiffe-rustls-tokio` 0.7 to 0.8. Both build on `spiffe` 0.20; if you also use `spiffe`
+directly, read the [`spiffe` 0.20 migration guide](migration-spiffe-0.20.md) too.
+
+Most applications need four changes: pass an authorizer to every builder, check which
+crypto backend `rustls` ends up with, decide what happens when the source shuts down,
+and update any code that matches on errors. The [CHANGELOG](../spiffe-rustls/CHANGELOG.md)
+lists every change.
+
+| Crate | From | To |
+| --- | --- | --- |
+| `spiffe` | 0.19 | 0.20 |
+| `spiffe-rustls` | 0.11 | 0.12 |
+| `spiffe-rustls-tokio` | 0.7 | 0.8 |
+| `rustls` | 0.23 | 0.23.29 or later |
+
+---
+
+## 1. Dependencies and the crypto provider
+
+### The default backend is `aws-lc-rs`
+
+0.11 enabled `ring` by default; 0.12 enables `aws-lc-rs`, the backend `rustls` and
+`tokio-rustls` enable by default. Adding `spiffe-rustls` next to a default `rustls` now
+keeps one backend in the build. Building `aws-lc-rs` needs a C compiler; see the
+[aws-lc-rs requirements](https://aws.github.io/aws-lc-rs/requirements/index.html).
+
+```toml
+# 0.11
+spiffe-rustls = "0.11"
+
+# 0.12, keeping the default aws-lc-rs backend
+spiffe-rustls = "0.12"
+
+# 0.12, staying on ring
+spiffe-rustls = { version = "0.12", default-features = false, features = ["ring"] }
+```
+
+**Check whether another crate enables `ring` on `rustls`**, for example your own
+`rustls` dependency, tonic's `tls-ring` or `tonic-rustls`:
+
+```bash
+cargo tree -e features -i rustls
+```
+
+If both `rustls feature "ring"` and `rustls feature "aws_lc_rs"` appear, rustls's own
+`ClientConfig::builder()` and `ServerConfig::builder()` panic at runtime, because rustls
+can't choose a provider. Install a process default at startup, before building any
+rustls configuration:
+
+```rust
+rustls::crypto::ring::default_provider()
+    .install_default()
+    .expect("no process-default crypto provider is installed yet");
+```
+
+[Upgrading from 0.11 with ring](../spiffe-rustls/README.md#upgrading-from-011-with-ring)
+in the README walks through the cases.
+
+### The provider is chosen per configuration
+
+0.11 installed a process-default `CryptoProvider` the first time a builder ran. 0.12
+never installs one. Each `build()` uses, in order:
+
+1. the provider passed to the builder's new `crypto_provider(...)` method;
+2. the process default, `CryptoProvider::get_default()`;
+3. the provider of the single enabled `ring` or `aws-lc-rs` feature of `spiffe-rustls`,
+   for that configuration only.
+
+An application that relied on `spiffe-rustls` to install the process default, for its
+own rustls builders, now has to install it itself, as above.
+
+### The backend features are additive
+
+Enabling both `ring` and `aws-lc-rs` on `spiffe-rustls` used to be a compile error. It
+now compiles, for example when two libraries choose different backends, but there is
+no single fallback: without an explicit or process-default provider, `build()` returns
+the new `Error::AmbiguousCryptoProvider`. Pass `crypto_provider(...)` or install a
+process default.
+
+With neither feature, `spiffe-rustls` links no backend, and `build()` returns
+`Error::NoCryptoProvider` unless you pass or install a provider. Use this for a FIPS
+provider from another crate. A provider that rustls rejects returns
+`Error::CryptoProvider` instead of panicking.
+
+**Libraries** built on `spiffe-rustls` should depend on it with
+`default-features = false` and leave the backend to the application.
+
+### Other dependency changes
+
+* The `parking-lot` feature is removed; drop it from your `features` list.
+* `rustls` 0.23.29 or later is required: `cargo update -p rustls` if your lockfile holds
+  an older 0.23 release.
+
+---
+
+## 2. The authorizer is a required argument
+
+0.11 builders accepted every authenticated SPIFFE ID unless you called `authorize(...)`.
+0.12 takes the authorizer as an argument of `mtls_client`, `mtls_server`, `tls_client`,
+`ClientConfigBuilder::new` and `ServerConfigBuilder::new`. The `authorize` setter is
+removed, so omitting the authorizer doesn't compile.
+
+```rust
+// 0.11
+let config = mtls_client(source)
+    .authorize(authorizer::exact(["spiffe://example.org/api"])?)
+    .build()?;
+
+// 0.12
+let config = mtls_client(source, authorizer::exact(["spiffe://example.org/api"])?)
+    .build()?;
+```
+
+To keep 0.11's behavior where you didn't call `authorize`, pass `authorizer::any()`. It
+accepts every SPIFFE ID that verifies against a bundle the trust-domain policy allows,
+which by default is every trust domain in the source's bundle set. Prefer a narrower one:
+
+| Authorizer | Accepts |
+| --- | --- |
+| `authorizer::exact(ids)?` | exactly these SPIFFE IDs |
+| `authorizer::id_prefix(id)?` (new) | this SPIFFE ID and the IDs under its path, matching whole segments |
+| `authorizer::trust_domains(names)?` | any SPIFFE ID in these trust domains |
+| `authorizer::from_fn(f)` (new) | what a closure over `&PeerContext` accepts |
+| `authorizer::any()` | any authenticated SPIFFE ID |
+
+Related changes:
+
+* The crate-root re-exports `spiffe_rustls::{any, exact, trust_domains}` are removed. Use
+  `spiffe_rustls::authorizer::{any, exact, trust_domains}`.
+* `authorizer::exact`, `id_prefix`, `trust_domains` and the `new` constructors of
+  `Exact`, `IdPrefix` and `TrustDomainAllowList` return
+  `Result<_, AuthorizerConfigError>` instead of `spiffe_rustls::Result<_>`. `?` into a
+  function that returns `spiffe_rustls::Result` or `Box<dyn Error>` compiles unchanged.
+  A pattern such as `Err(Error::AuthorizerConfig(e))` on their result becomes `Err(e)`.
+* `authorizer::exact` and `id_prefix` require the input's conversion error to implement
+  `std::error::Error + Send + Sync + 'static`. `&str`, `String` and `SpiffeId` inputs
+  are unaffected; convert other inputs to `SpiffeId` first.
+* `authorizer::trust_domains` and `TrustDomainAllowList::new` reject an entry that is a
+  SPIFFE ID with a path, such as `spiffe://example.org/api` or `spiffe://example.org/`,
+  instead of reading its trust domain. Pass the bare name, or `TrustDomain::new(id)` for
+  the trust domain of a workload ID. Entries implement the sealed `TrustDomainEntry`
+  trait: `&str`, `&&str`, `String`, `&String`, `TrustDomain` and `&TrustDomain`.
+* The `authorizer::TrustDomains` alias is removed; use `TrustDomainAllowList`.
+
+## 3. Custom authorizers: the `Authorizer` trait
+
+`Authorizer::authorize` receives a `PeerContext` and returns a reason on rejection:
+
+```rust
+// 0.11
+impl Authorizer for ApiOnly {
+    fn authorize(&self, peer: &SpiffeId) -> bool {
+        peer.path().starts_with("/api/")
+    }
+}
+
+// 0.12
+use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext};
+
+impl Authorizer for ApiOnly {
+    fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
+        if peer.spiffe_id().path().starts_with("/api/") {
+            Ok(())
+        } else {
+            Err(AuthorizationError::new("only API workloads are accepted"))
+        }
+    }
+}
+```
+
+`PeerContext` gives the peer's SPIFFE ID, its leaf certificate (`leaf()`, already
+validated against the bundle of the peer's trust domain) and its role (`role()`,
+`PeerRole::Server` or `PeerRole::Client`). `PeerContext::new` builds one to unit-test an
+authorizer; it verifies nothing. The reason appears in error messages and logs, so it
+must not contain secrets.
+
+Closures of type `Fn(&SpiffeId) -> bool` still implement `Authorizer` and compile
+unchanged; they reject with a generic reason.
+
+A rejection is `Error::UnauthorizedSpiffeId`, now a non-exhaustive struct variant:
+
+```rust
+// 0.11
+Error::UnauthorizedSpiffeId(id) => ...
+
+// 0.12
+Error::UnauthorizedSpiffeId { spiffe_id, error, .. } => {
+    eprintln!("{spiffe_id} rejected: {}", error.reason());
+}
+```
+
+## 4. New handshakes fail after the source shuts down
+
+`TerminalSourcePolicy` defaults to `FailClosed`. Once the `X509Source` is shut down or
+fails permanently, new handshakes fail, instead of reusing the last SVID and bundles as
+0.11 did. Established connections are not affected.
+
+To keep 0.11's behavior:
+
+```rust
+use spiffe_rustls::TerminalSourcePolicy;
+
+let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
+    .terminal_source_policy(TerminalSourcePolicy::RetainFinal)
+    .build()?;
+```
+
+`RetainFinal` keeps only the final permitted material, and only while its SVID is
+valid. It doesn't restore withdrawn, pending, expired or unconvertible material.
+
+`TerminalSourcePolicy` is `#[non_exhaustive]`: add a wildcard arm to a `match` on it.
+
+In `spiffe` 0.20, `X509Source::shutdown()` honors the builder's `shutdown_timeout`
+(30 seconds by default) and returns a `Result`, and `shutdown_configured()` is
+deprecated:
+
+```rust
+// 0.11 with spiffe 0.19
+source.shutdown().await;
+
+// 0.12 with spiffe 0.20
+source.shutdown().await?;
+```
+
+Build the source with `.shutdown_timeout(None)` to keep an unbounded wait. See
+[the `spiffe` 0.20 guide](migration-spiffe-0.20.md#shutdown-returns-a-result-and-honors-the-configured-timeout).
+
+The TLS material watcher runs on the Tokio runtime that is current when `build()` is
+called. If that runtime shuts down first, new handshakes fail with a generic rustls
+error; `build_with_status()` and `TlsStatus::current().error()` give the reason. Build
+configurations on a runtime that outlives them.
+
+## 5. `TrustDomainPolicy` constructors
+
+`TrustDomainPolicy` is a struct with constructors instead of an enum, and the crate-root
+re-exports of its variants are removed:
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `TrustDomainPolicy::AnyInBundleSet` (default) | `TrustDomainPolicy::any_in_bundle_set()` (default) |
+| `TrustDomainPolicy::LocalOnly(td)` | `TrustDomainPolicy::only(td)`, or the new `own_trust_domain()` |
+| `TrustDomainPolicy::AllowList(set)` | `TrustDomainPolicy::allow_list(domains)?` |
+
+`own_trust_domain()` follows the trust domain of the workload's own SVID, read from the
+source, so it needs no name and fails closed while the source has no usable SVID. For a
+non-federated deployment, it is usually the policy to use. `allow_list` returns
+`TrustDomainPolicyError` for an invalid name.
+
+`TrustDomainPolicy::allows` is no longer public, because it can't answer for
+`own_trust_domain()`. Compare against the trust domains you built the policy from.
+
+## 6. Errors
+
+### Payloads are opaque types
+
+`Error::CertifiedKey`, `CertParse`, `InvalidLeaf`, `VerifierBuilder` and `Internal`, and
+the trust-domain and SPIFFE ID entry errors, carry error types instead of `String`.
+Patterns such as `Error::InvalidLeaf(_)` compile unchanged. Use `to_string()` for logs;
+to tell failures apart, use `InvalidLeafError::kind()` or `source()`, not the message.
+
+Other changes:
+
+* Removed variants the crate no longer returned: `NoSvid`, `Rustls` (and
+  `From<rustls::Error>`), `EmptyRootStore` and `MultipleSpiffeIds`.
+* `Error::PendingRevision` is non-exhaustive: match
+  `{ source_revision, applied_revision, .. }`.
+* New variants: `NoCryptoProvider`, `AmbiguousCryptoProvider` and `CryptoProvider`.
+* `TlsStatusSnapshot` fields are private: use `source_revision()`, `applied_revision()`,
+  `is_refreshing()`, `is_available()` and `error()`. `TlsStatus::changed()` returns
+  `spiffe_rustls::Result<()>` and reports a closed watcher as `Error::SourceClosed`.
+
+### Rejections map to certificate errors and alerts
+
+The verifiers wrap their `spiffe_rustls::Error` in a `rustls::OtherError`, in one of two
+forms:
+
+| Cause | `spiffe_rustls::Error` | `rustls::Error` | Alert sent to the peer |
+| --- | --- | --- | --- |
+| The peer's certificate is defective | `MissingSpiffeId`, `CertParse`, `InvalidLeaf` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| The peer's identity is not acceptable | `TrustDomainNotAllowed`, `NoBundle` (including after the source drops a trust domain's bundle), `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| This side cannot verify | `SourceClosed`, `PendingRevision`, `MaterialUnavailable`, and any other variant | `Other(_)` | `handshake_failure` |
+
+In 0.11 every `spiffe_rustls` failure, rejections included, was
+`rustls::Error::Other(_)`, and the peer got `handshake_failure`. Code that downcasts a rejection must now look inside
+`InvalidCertificate(CertificateError::Other(_))`:
+
+```rust
+use rustls::{CertificateError, Error as TlsError};
+
+let payload = match &handshake_error {
+    TlsError::InvalidCertificate(CertificateError::Other(other)) => Some(other),
+    TlsError::Other(other) => Some(other),
+    _ => None, // detected by rustls itself, such as an expired certificate
+};
+if let Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, error, .. }) =
+    payload.and_then(|other| other.0.downcast_ref::<spiffe_rustls::Error>())
+{
+    eprintln!("{spiffe_id} rejected: {}", error.reason());
+}
+```
+
+Path validation failures, such as an unknown issuer or an expired certificate, keep the
+`rustls::Error` and alert that rustls gives them. When several candidate paths fail,
+the most specific failure is reported, which can differ from the one 0.11 reported.
+Only the `rustls::Error` variant and the alert are stable: the payload of a
+`CertificateError::Other` that isn't a `spiffe_rustls::Error`, such as a path length
+violation, is a `rustls-webpki` error whose type follows the `rustls-webpki` version.
+
+## 7. Bundle authorities must be able to issue certificates
+
+A bundle authority is a trust anchor only while its validity period covers the handshake
+time, only if its `BasicConstraints` has `cA=true` (a version 1 certificate may omit
+it), and only if its `KeyUsage`, if present, includes `keyCertSign`. In 0.11 the
+authority's own certificate wasn't checked.
+
+* A peer whose chain leads only to an expired, not yet valid or non-CA authority is
+  rejected with `CertificateError::UnknownIssuer`.
+* A bundle with no authority that can ever anchor a path is treated like an empty one:
+  its peers fail with `Error::NoBundle`.
+* If no bundle is usable, `build()` fails with `Error::NoUsableRootStores`, or, after a
+  source update, every new handshake fails, including serving this workload's own SVID.
+
+Before upgrading, rotate workloads onto a current authority before the old one expires,
+and remove retired or non-CA certificates from bundles you manage. SPIRE manages its
+bundles this way already.
+
+### Authority path length
+
+A bundle authority's `pathLenConstraint` applies, as in go-spiffe: an authority with
+`pathLenConstraint` `n` anchors only peer paths with at most `n` intermediates, counting
+every intermediate, self-issued ones included. In 0.11 a rustls trust anchor carried no
+path length, so `leaf <- intermediate <- authority` was accepted under an authority with
+`pathLenConstraint` 0. A peer whose chain is too long is now rejected in both roles with
+`InvalidCertificate(CertificateError::Other(_))` and `certificate_unknown`, unless
+another candidate path fails with a more specific error or another path verifies. An
+authority whose path length can't be read is skipped. Issue SVIDs at a depth the
+authority allows, or reissue the authority with a larger or no `pathLenConstraint`.
+
+### Unsigned bytes in a peer certificate
+
+A peer leaf with unsigned bytes outside its `tbsCertificate` (bytes after its signature,
+a non-minimal length on its outer SEQUENCE or one of its members, or an outer signature
+algorithm that differs from the one inside `tbsCertificate`) fails with
+`Error::CertParse` before path validation. In 0.11 it failed path validation with
+`CertificateError::BadEncoding` or `rustls-webpki`'s algorithm mismatch error. The
+alert is `certificate_unknown`; it was `bad_certificate` for the first two cases.
+
+### An empty bundle from the Workload API drops trust
+
+With `spiffe` 0.20, an `X509Source` that receives an SVID with an empty `bundle` drops
+the bundle of that SVID's trust domain, local or federated, and publishes a new
+revision. Configurations built on it stop trusting that trust domain's previous CA:
+mTLS clients and servers reject each of its peers with `Error::NoBundle`
+(`InvalidCertificate(CertificateError::Other(_))`, alert `certificate_unknown`), and keep
+presenting their SVID, as go-spiffe does. This also holds without federated bundles:
+material without any root store builds when the workload's own trust domain's bundle is
+empty.
+
+`TlsStatus` stays available, `last_rejection()` reports `MissingRequiredField`, and
+`changed()` fires because the revision advances. A valid complete response restores
+trust. SPIRE agents don't send an empty bundle in normal operation; alert on
+`last_rejection()`. Other bundle sets without a usable root still fail with
+`NoUsableRootStores`.
+
+## 8. Configurations you build yourself
+
+0.12 makes the SPIFFE pieces available for rustls configurations you build, for example
+to choose cipher suites or a FIPS provider:
+
+| Function | Builds | Install in a |
+| --- | --- | --- |
+| `server_cert_verifier(source, authorizer)` | `SpiffeServerCertVerifier` | `ClientConfig` |
+| `client_cert_resolver(source)` | `SpiffeClientCertResolver` | `ClientConfig` |
+| `client_cert_verifier(source, authorizer)` | `SpiffeClientCertVerifier` | `ServerConfig` |
+| `server_cert_resolver(source)` | `SpiffeServerCertResolver` | `ServerConfig` |
+
+They use the same checks, rotation, crypto provider and fail-closed behavior as the
+built-in configurations. Your configuration must:
+
+* pass through `disable_client_resumption` or `disable_server_resumption`, after any
+  other change to its session settings. rustls doesn't call the verifier on a resumed
+  handshake, and with rustls's defaults a peer that keeps reconnecting is never verified
+  again;
+* use the same crypto provider as the verifiers and resolvers.
+
+If you used `config_customizer` in 0.11 to replace the verifier or resolver, or to turn
+resumption back on, build your own configuration with these pieces instead. See
+[Verifiers and resolvers for your own configuration](../spiffe-rustls/README.md#verifiers-and-resolvers-for-your-own-configuration).
+
+### Other builder changes
+
+* `with_alpn_protocols` and `with_config_customizer` are renamed to `alpn_protocols` and
+  `config_customizer`. The old names still work, are deprecated, and will be removed in
+  the next breaking release.
+* `config_customizer` requires a `Send + Sync + 'static` closure, because the builders
+  are now `Sync`. For a closure that captures a `Cell`, `RefCell` or `Rc`, compute the
+  value before calling `config_customizer` and move the result in, or use a `Mutex`.
+* New: `tls_client` and `tls_server` for one-way TLS, `peer_spiffe_id` to read the
+  SPIFFE ID of a peer a verifier accepted, and `TlsStatusSnapshot::last_rejection()` and
+  `consecutive_rejections()` for the source's rejected Workload API updates. A rejected
+  update keeps the accepted revision in use, except an SVID with an empty `bundle` (see
+  [An empty bundle from the Workload API drops trust](#an-empty-bundle-from-the-workload-api-drops-trust)).
+
+## 9. `spiffe-rustls-tokio` 0.8
+
+* **Handshake errors.** `TlsAcceptor::accept`, `TlsConnector::connect` and
+  `connect_addr` return `Error::Rustls` when rustls rejects the handshake, including a
+  rejected peer, instead of `Error::Io` with kind `InvalidData`. Transport failures are
+  still `Error::Io`. A rejected peer is
+  `Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::Other(_)))`; see
+  [Rejections map to certificate errors and alerts](#rejections-map-to-certificate-errors-and-alerts).
+* **`connect_addr` argument order.** It takes `(server_name, addr)` instead of
+  `(addr, server_name)`, and `addr` is any `tokio::net::ToSocketAddrs`, such as
+  `"127.0.0.1:8443"`:
+
+  ```rust
+  // 0.7
+  connector.connect_addr("127.0.0.1:8443".parse()?, server_name).await?;
+
+  // 0.8
+  connector.connect_addr(server_name, "127.0.0.1:8443").await?;
+  ```
+
+* **Generic streams.** `accept` and `connect` take any
+  `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over it. Calls
+  that pass a `tokio::net::TcpStream` compile unchanged. If the stream type was inferred
+  from the old parameter, state it, and convert a `std::net::TcpStream` with
+  `tokio::net::TcpStream::from_std` instead of `try_into()`.
+* **Peer identity.** A peer leaf without a subject alternative name extension gives a
+  `PeerIdentity` without a SPIFFE ID instead of `Error::CertParse`. The `spiffe-rustls`
+  verifiers already reject such peers. Call `identity.require_spiffe_id()` to get
+  `Error::MissingSpiffeId` instead.
+* `Error::CertParse` carries the opaque `CertParseError`; patterns such as
+  `Error::CertParse(_)` compile unchanged.
+* `spiffe-rustls-tokio` depends on `spiffe` with only the `x509` feature. If you use
+  `X509Source` without depending on `spiffe-rustls`, enable `spiffe`'s `x509-source`
+  feature yourself.

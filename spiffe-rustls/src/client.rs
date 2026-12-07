@@ -321,13 +321,16 @@ impl ClientConfigBuilder {
     ///
     /// TLS session resumption is **disabled by default**. rustls does not
     /// re-invoke the server certificate verifier on a resumed handshake, so
-    /// resumption would let a session outlive its peer's (deliberately short)
-    /// SVID expiry, and bypass a bundle or authorizer change (e.g.
-    /// defederation, a tightened allow list) until the cached session ages
-    /// out. SPIRE's own TLS server endpoint disables session tickets for the
-    /// same reason. If you understand this trade-off and want resumption for
-    /// its performance benefit, re-enable it via [`Self::config_customizer`]
-    /// by setting `cfg.resumption`.
+    /// with resumption the client would keep accepting a server past its
+    /// (deliberately short) SVID expiry and past any bundle or authorizer
+    /// change (e.g. defederation, a tightened allow list) for as long as it
+    /// keeps resuming. The session does not age out: a server issues new TLS
+    /// 1.3 tickets, and new TLS 1.2 tickets if it has a ticketer, on every
+    /// resumed handshake, so a client that reconnects before its latest ticket
+    /// expires never verifies the server again.
+    /// SPIRE's own TLS server endpoint disables session tickets for the same
+    /// reason. Re-enabling resumption through [`Self::config_customizer`], by
+    /// setting `cfg.resumption`, accepts that exposure.
     ///
     /// # Errors
     ///

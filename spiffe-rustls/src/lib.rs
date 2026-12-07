@@ -12,6 +12,100 @@
 //! via SPIFFE IDs**, while delegating all cryptography and TLS mechanics to
 //! `rustls`.
 //!
+//! ## Quick start
+//!
+//! An mTLS server that accepts clients of its own trust domain, and a client that
+//! accepts only one server SPIFFE ID, over [`tokio-rustls`]. Both read their SVID and
+//! bundles from the SPIFFE Workload API at `SPIFFE_ENDPOINT_SOCKET`.
+//!
+//! ```no_run
+//! use rustls::pki_types::ServerName;
+//! use spiffe::X509Source;
+//! use spiffe_rustls::{authorizer, mtls_client, mtls_server, peer_spiffe_id, TrustDomainPolicy};
+//! use std::error::Error;
+//! use std::sync::Arc;
+//! use tokio::net::{TcpListener, TcpStream};
+//! use tokio_rustls::{TlsAcceptor, TlsConnector};
+//!
+//! type BoxError = Box<dyn Error + Send + Sync>;
+//!
+//! /// Accepts one client from the trust domain `example.org`.
+//! async fn serve(source: X509Source, listener: TcpListener) -> Result<(), BoxError> {
+//!     let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
+//!         .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+//!         .build()?;
+//!     let acceptor = TlsAcceptor::from(Arc::new(config));
+//!
+//!     let (tcp, _) = listener.accept().await?;
+//!     // Fails unless the client's SVID verifies and the authorizer accepts it.
+//!     let tls = acceptor.accept(tcp).await?;
+//!     let client = peer_spiffe_id(tls.get_ref().1.peer_certificates().unwrap_or_default())?;
+//!     println!("accepted {client}");
+//!     Ok(())
+//! }
+//!
+//! /// Connects to the server `spiffe://example.org/api`.
+//! async fn connect(source: X509Source) -> Result<(), BoxError> {
+//!     let config = mtls_client(source, authorizer::exact(["spiffe://example.org/api"])?)
+//!         .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+//!         .build()?;
+//!     let connector = TlsConnector::from(Arc::new(config));
+//!
+//!     let tcp = TcpStream::connect("127.0.0.1:8443").await?;
+//!     // The server is identified by its SPIFFE ID, not by this name.
+//!     let tls = connector.connect(ServerName::try_from("127.0.0.1")?, tcp).await?;
+//!     # drop(tls);
+//!     Ok(())
+//! }
+//!
+//! # async fn example() -> Result<(), BoxError> {
+//! let source = X509Source::new().await?;
+//! // Bind first so the client can connect, then serve in a task of its own: the
+//! // handshake needs both sides running. Clones share one source; keep one to
+//! // shut it down.
+//! let listener = TcpListener::bind("127.0.0.1:8443").await?;
+//! let server = tokio::spawn(serve(source.clone(), listener));
+//! connect(source.clone()).await?;
+//! server.await??;
+//! source.shutdown().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Each new handshake uses the source's current SVID and bundles, so rotation needs no
+//! restart. The configurations work with any rustls 0.23 stack:
+//! [`spiffe-rustls-tokio`] adds an acceptor and connector that return the peer's
+//! SPIFFE ID, and the [integration recipes] cover axum, hyper, reqwest and tonic.
+//!
+//! ## Main types
+//!
+//! * [`mtls_client`], [`mtls_server`], [`tls_client`] and [`tls_server`] start the
+//!   [`ClientConfigBuilder`], [`ServerConfigBuilder`] and [`TlsServerConfigBuilder`],
+//!   which build the rustls configurations.
+//! * [`Authorizer`] decides which peer SPIFFE IDs are accepted. The [`authorizer`]
+//!   module has the common ones; implement the trait, or use [`authorizer::from_fn`],
+//!   for your own rules over a [`PeerContext`].
+//! * [`TrustDomainPolicy`] limits which trust domains' bundles verify peers.
+//! * [`TerminalSourcePolicy`] decides what happens after the source closes, and
+//!   [`TlsStatus`], from `build_with_status`, reports the material in use.
+//! * [`Error`] is returned by the builders and carried in handshake errors; the
+//!   [README] maps each rejection to its rustls error and TLS alert.
+//! * [`server_cert_verifier`], [`client_cert_verifier`], [`server_cert_resolver`] and
+//!   [`client_cert_resolver`] build the SPIFFE pieces alone, for rustls
+//!   configurations you build yourself.
+//! * [Crypto provider](#crypto-provider) explains which `rustls` provider a
+//!   configuration uses, and [Feature flags](#feature-flags) lists the features.
+//!
+//! Upgrading from 0.11? See the [migration guide].
+//!
+//! [`tokio-rustls`]: https://docs.rs/tokio-rustls
+//! [`spiffe-rustls-tokio`]: https://docs.rs/spiffe-rustls-tokio
+//! [integration recipes]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/spiffe-rustls-integrations.md
+//! [README]: https://github.com/maxlambrecht/rust-spiffe/blob/main/spiffe-rustls/README.md#handshake-errors
+//! [migration guide]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/migration-spiffe-rustls-0.12.md
+//!
+//! ## Behavior
+//!
 //! When SPIFFE federation is configured, the crate automatically selects the correct
 //! trust domain bundle based on the peer's SPIFFE ID. Authorization is applied **after**
 //! cryptographic verification succeeds.
@@ -78,7 +172,12 @@
 //! * `ring`: fall back to the `ring` provider. To use it instead of `aws-lc-rs`,
 //!   set `default-features = false, features = ["ring"]`.
 //!
-//! * `logging`, `tracing`: emit diagnostics through `log` or `tracing`.
+//! * `logging`, `tracing`: emit diagnostics through [`log`] or [`tracing`], and
+//!   enable the same feature of `spiffe`. Off by default. With both, `tracing`
+//!   is used. Handshake rejections are not logged; they are returned as errors.
+//!
+//! [`log`]: https://docs.rs/log
+//! [`tracing`]: https://docs.rs/tracing
 //!
 //! The backend features are additive: enabling both compiles, but then the
 //! builders have no single fallback and return [`Error::AmbiguousCryptoProvider`]

@@ -74,7 +74,8 @@ Integration between SPIFFE identities and [`rustls`](https://crates.io/crates/ru
 - Automatic handling of SVID and trust bundle rotation
 - TLS-level peer authorization based on SPIFFE IDs
 
-See the [spiffe-rustls README](./spiffe-rustls/README.md) for configuration and examples.
+See the [spiffe-rustls README](./spiffe-rustls/README.md) for configuration and examples, and the
+[integration recipes](./docs/spiffe-rustls-integrations.md) for axum, hyper, reqwest and tonic.
 
 ---
 
@@ -100,6 +101,10 @@ Most users will interact with one or more of the following:
 - **SPIRE gRPC APIs** → `spire-api`
 - **mTLS with SPIFFE over rustls** → `spiffe-rustls`
 - **Tokio async TLS with SPIFFE** → `spiffe-rustls-tokio`
+
+Upgrading? See the migration guides for [`spiffe` 0.20](./docs/migration-spiffe-0.20.md) and
+[`spiffe-rustls` 0.12 and `spiffe-rustls-tokio` 0.8](./docs/migration-spiffe-rustls-0.12.md), and the
+[`spire-api` CHANGELOG](./spire-api/CHANGELOG.md) for `spire-api` 0.12.
 
 ---
 

@@ -1,7 +1,7 @@
 #![expect(missing_docs, reason = "example")]
-#![cfg_attr(
-    test,
-    allow(unused_crate_dependencies, reason = "dev-dependencies serve the tests")
+#![allow(
+    unused_crate_dependencies,
+    reason = "the example binaries share one dependency list"
 )]
 
 use spiffe::X509Source;
@@ -71,7 +71,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .alpn_protocols([b"h2"])
         .build()?;
 
-    let uri: Uri = "https://example.org:50051".parse()?;
+    // The server is authenticated by its SPIFFE ID, not by a DNS name, so
+    // connect to its address: tonic-rustls uses the URI host as the TLS server
+    // name, and the SPIFFE verifier doesn't match it against the certificate.
+    let uri: Uri = "https://127.0.0.1:50051".parse()?;
 
     let channel: Channel = Endpoint::from(uri)
         .tls_config(client_cfg)?

@@ -7,6 +7,9 @@
 
 Tokio-native async accept/connect helpers for [`spiffe-rustls`](https://crates.io/crates/spiffe-rustls) configs.
 
+> **Upgrading from 0.7?** Read the [`spiffe-rustls` 0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md#9-spiffe-rustls-tokio-08),
+> which covers this crate too.
+
 Integrates `tokio-rustls` with automatic peer SPIFFE ID extraction. Provides `TlsAcceptor` and
 `TlsConnector` that return `(TlsStream, PeerIdentity)` after successful handshakes. Transport-agnostic
 TLS configuration remains in `spiffe-rustls`.

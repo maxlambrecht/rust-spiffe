@@ -7,6 +7,8 @@
 
 Core SPIFFE identity types and Workload API sources.
 
+> **Upgrading from 0.19?** Read the [0.20 migration guide](../docs/migration-spiffe-0.20.md).
+
 This crate provides SPIFFE identity primitives (`SpiffeId`, `TrustDomain`) and clients for the
 SPIFFE Workload API (`X509Source`, `JwtSource`, `WorkloadApiClient`). It handles X.509 and JWT
 SVIDs, trust bundles, and streaming updates. All cryptography and TLS integration are intentionally delegated to other crates.
