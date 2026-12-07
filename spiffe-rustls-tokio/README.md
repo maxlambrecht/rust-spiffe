@@ -210,6 +210,15 @@ peer leaf certificate's URI SAN. The configured TLS verifier determines how
 the peer is authenticated. See the [`PeerIdentity` API documentation](src/identity.rs)
 for extraction outcomes.
 
+## Stability
+
+`spiffe-rustls-tokio` follows SemVer as Cargo applies it: `0.8.x` releases are
+compatible, and breaking changes come in a new `0.y.0` on a published schedule, at most
+one every six months. A compatible release can make previously accepted input fail only
+to fix a vulnerability or to reject input the SPIFFE specifications forbid, and the
+CHANGELOG says what. Deprecated items stay for at least six months. The MSRV is Rust
+1.88. See the [stability and versioning policy](../STABILITY.md).
+
 ## License
 
 Licensed under the Apache License, Version 2.0.

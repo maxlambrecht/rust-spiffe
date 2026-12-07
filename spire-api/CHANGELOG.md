@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+From this release on, the crates follow the [stability and versioning policy](../STABILITY.md).
+
 ### Breaking changes
 
 - `DelegatedIdentityClient::stream_x509_svids` yields `Result<DelegatedX509Svids, DelegatedIdentityError>` instead of `Result<X509Svid, DelegatedIdentityError>`. Each item holds every X.509-SVID of the agent's response, in agent order, and the trust domains the workload federates with. Before, only the first SVID was returned and the others were dropped. An update with no SVID, which SPIRE sends when the workload's last registration entry is deleted, is now `Ok` with `is_empty()` set instead of `Err(EmptyResponse)` (see Security). Migration: replace each previous value with the new snapshot, choose an SVID from `svids()` by SPIFFE ID or hint (`svids().first()` matches the old behavior, but the first entry can change when entries change), and stop serving every SVID when `is_empty()` is `true`.

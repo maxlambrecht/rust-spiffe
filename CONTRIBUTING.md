@@ -10,7 +10,7 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 
 ### Prerequisites
 
-- Rust 1.88 or later (see `rust-version` in `Cargo.toml`)
+- Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version))
 - `make` (for running the test suite)
 - SPIRE agent (for integration tests)
 
@@ -124,6 +124,19 @@ Reviews are done on a best-effort basis. Please allow time for feedback.
 * [ ] Integration tests pass (if applicable)
 * [ ] Documentation updated (if needed)
 * [ ] CHANGELOG updated (if applicable)
+* [ ] Breaking changes called out under the [stability policy](STABILITY.md#beyond-cargos-semver-rules) (if any)
+
+### Compatibility
+
+Changes follow the [stability and versioning policy](STABILITY.md). New APIs and
+features ship in compatible releases. A breaking change waits for the next scheduled
+breaking release; say so in the PR. Where an API is replaced, add the replacement first
+and mark the old item `#[deprecated(since = "<version>", note = "...")]`; it can be
+removed six months later at the earliest. Two kinds of change can ship in a compatible
+release even though they make input fail: a security fix, and rejecting input the
+SPIFFE specifications forbid. List them under `Security` or `Fixed` with what now
+fails. Don't add a public dependency on a pre-1.0 crate outside a breaking release or
+an experimental feature.
 
 ---
 

@@ -838,6 +838,15 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
   set `keyCertSign`, and intermediates already need the minimal encoding.
 * Material updates are atomic; new handshakes use fresh material
 
+## Stability
+
+`spiffe-rustls` follows SemVer as Cargo applies it: `0.12.x` releases are compatible,
+and breaking changes come in a new `0.y.0` on a published schedule, at most one every
+six months. A compatible release can make previously accepted input fail only to fix a
+vulnerability or to reject input the SPIFFE specifications forbid, and the CHANGELOG
+says what. Deprecated items stay for at least six months. The MSRV is Rust 1.88. See the
+[stability and versioning policy](../STABILITY.md).
+
 ## License
 
 Licensed under the Apache License, Version 2.0.
