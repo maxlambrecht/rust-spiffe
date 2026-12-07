@@ -23,11 +23,13 @@
 //! let request = DelegateAttestationRequest::for_selectors(vec![
 //!     selectors::Selector::Unix(selectors::Unix::Uid(selectors::UnixId::new(1000))),
 //! ])?;
-//! let svid = client
-//!     .fetch_x509_svid(request)
-//!     .await?;
-//!
-//! println!("SPIFFE ID: {}", svid.spiffe_id());
+//! let snapshot = client.fetch_x509_svids(request).await?;
+//! for svid in snapshot.svids() {
+//!     println!("SPIFFE ID: {}", svid.spiffe_id());
+//! }
+//! if snapshot.is_empty() {
+//!     println!("the workload has no X.509-SVID");
+//! }
 //! # Ok(())
 //! # }
 //! ```
@@ -117,12 +119,12 @@ pub mod prelude {
     /// Common imports for SPIRE client usage.
     pub use crate::agent::delegated_identity::{
         DelegateAttestationRequest, DelegateAttestationRequestError, DelegatePid,
-        DelegateSelectors, DelegatedIdentityClient, DelegatedIdentityError,
+        DelegateSelectors, DelegatedIdentityClient, DelegatedIdentityError, DelegatedX509Svids,
     };
     pub use crate::selectors;
 }
 
 pub use agent::delegated_identity::{
     DelegateAttestationRequest, DelegateAttestationRequestError, DelegatePid, DelegateSelectors,
-    DelegatedIdentityClient, DelegatedIdentityError,
+    DelegatedIdentityClient, DelegatedIdentityError, DelegatedX509Svids,
 };

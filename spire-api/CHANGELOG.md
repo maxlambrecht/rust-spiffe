@@ -4,6 +4,9 @@
 
 ### Breaking changes
 
+- `DelegatedIdentityClient::stream_x509_svids` yields `Result<DelegatedX509Svids, DelegatedIdentityError>` instead of `Result<X509Svid, DelegatedIdentityError>`. Each item holds every X.509-SVID of the agent's response, in agent order, and the trust domains the workload federates with. Before, only the first SVID was returned and the others were dropped. An update with no SVID, which SPIRE sends when the workload's last registration entry is deleted, is now `Ok` with `is_empty()` set instead of `Err(EmptyResponse)` (see Security). Migration: replace each previous value with the new snapshot, choose an SVID from `svids()` by SPIFFE ID or hint (`svids().first()` matches the old behavior, but the first entry can change when entries change), and stop serving every SVID when `is_empty()` is `true`.
+- `DelegatedIdentityClient::connect`, `connect_to`, `connect_env` and `admin_endpoint_from_env` reject a `tcp:` endpoint with the new `DelegatedIdentityError::NonUnixEndpoint`, before any connection attempt (see Security). Migration: point `SPIRE_ADMIN_ENDPOINT_SOCKET` or the argument at the agent's admin Unix socket. To use another transport deliberately, build a `tonic::transport::Channel` and pass it to `DelegatedIdentityClient::new`, which does not check the transport.
+- A delegated X.509-SVID entry with no `X509SVID` message fails with `DelegatedIdentityError::MissingRequiredField { field: "X509SVIDWithKey.x509_svid" }` instead of `EmptyResponse`. `EmptyResponse` now means that the stream ended before its first response, or, for the deprecated `fetch_x509_svid`, that the response had no SVID. Migration: match `MissingRequiredField` where `EmptyResponse` was matched for a malformed entry.
 - `DelegatedIdentityError::Transport` no longer includes the status message sent by the SPIRE agent: it formats as `gRPC status {code}`, and `source()` is no longer the `tonic::Status`. Migration: read the message with `GrpcStatusError::message()` from `TransportError::Status`, and treat it as untrusted. Requires `spiffe` 0.20.
 - `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and `UnixPid::get()`; the range is unchanged. Migration: drop any `i32` conversion.
 - `Selector::Generic` is a struct variant. Migration: write `Generic { kind, value }` instead of `Generic((kind, value))`; the selector sent to the agent is unchanged.
@@ -13,10 +16,24 @@
 
 ### Added
 
+- `DelegatedX509Svids` (non-exhaustive), the result of a delegated X.509-SVID fetch or stream update: `svids()`, `into_svids()`, `federates_with()` and `is_empty()`. `Debug` prints no private key. It is re-exported at the crate root and in the prelude.
+- `DelegatedIdentityClient::fetch_x509_svids`, which returns a `DelegatedX509Svids`. A workload with no identity returns an empty result, not an error: SPIRE answers with an empty response, not `PermissionDenied`, when no registration entry matches.
+- `federates_with` is parsed into `TrustDomain`s. A value may be a bare trust-domain name or a SPIFFE ID with an empty path, as for X.509 bundle keys. A malformed value, or one that repeats a trust domain, rejects the response with `DelegatedIdentityError::InvalidResponseField { field: "SubscribeToX509SVIDsResponse.federates_with" }`.
+- `DelegatedIdentityError::NonUnixEndpoint`.
 - `DelegatedIdentityError::MissingRequiredField { field }` and `InvalidResponseField { field }`, which report only the protocol field path, like `spiffe`'s `WorkloadApiError` variants of the same names.
 - `DelegateAttestationRequestError::TooManyAudiences { count, .. }` (non-exhaustive).
 
+### Deprecated
+
+Deprecated items still work and are removed at the earliest in the next scheduled breaking release, at least six months from now.
+
+- `DelegatedIdentityClient::fetch_x509_svid`. It forwards to `fetch_x509_svids` and returns the first SVID, or `EmptyResponse` if there is none. Every SVID of the response is now validated, so an invalid later SVID fails the call. Migration: call `fetch_x509_svids` and choose from `svids()`; read `federates_with()` to scope the trust store.
+
 ### Security
+
+- The delegated identity client accepts only a Unix-socket admin endpoint. Before, `connect`, `connect_to` and `connect_env` accepted a `tcp:` endpoint and connected without TLS, so a mistyped or injected `SPIRE_ADMIN_ENDPOINT_SOCKET=tcp://...` sent the request to whatever listened there and received other workloads' X.509-SVID private keys in cleartext. SPIRE serves the admin API only on a Unix socket.
+- A withdrawn delegated identity is no longer reported as an error. When the workload's last registration entry is deleted, SPIRE sends an update with no X.509-SVID and keeps the stream open. `stream_x509_svids` reported it as `Err(EmptyResponse)`, the error for a stream that ended early, so a consumer that logged item errors and kept its last SVID kept serving the withdrawn identity. It is now an `Ok` snapshot with `is_empty()` set.
+- Every X.509-SVID in a delegated response is returned and validated. Before, only the first was parsed and the rest were dropped, so a workload that matched two entries could not use the second, and the one returned could change when the agent reordered entries.
 
 - `DelegatedIdentityClient::fetch_jwt_svids` rejects the response with `DelegatedIdentityError::InvalidResponseField { field: "JWTSVID.token.aud" }` when a token's `aud` holds a value that was not requested. Before, a token for another audience was returned, and sending it could let the wrong receiver replay it. The rule is the one `spiffe` applies to Workload API fetches: the match is exact, and a token for a subset of the requested audiences is accepted. This is stricter than go-spiffe, which accepts a token that shares any one audience with the request. SPIRE returns the requested list. An empty audience list, or an empty value in it, is still rejected with `InvalidRequest(EmptyAudience)` before the request is sent.
 
@@ -24,7 +41,7 @@
 
 ### Documentation
 
-- Documented that `fetch_x509_svid`, `stream_x509_svids`, `fetch_x509_bundles`, and `stream_x509_bundles` drop or do not scope the agent's `federates_with` field: the bundle sets they return cover every trust domain the agent tracks, not just the ones the delegated workload federates with. Do not build a workload's trust store directly from them.
+- Documented that `fetch_x509_bundles` and `stream_x509_bundles` are not scoped to a delegated workload: the bundle sets they return cover every trust domain the agent tracks, not just the ones the workload federates with. Do not build a workload's trust store directly from them; keep only the bundles of the workload's own trust domain and of `DelegatedX509Svids::federates_with()`.
 
 ## [0.11.0] - 2026-10-28
 

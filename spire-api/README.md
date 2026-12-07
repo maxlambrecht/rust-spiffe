@@ -46,7 +46,13 @@ Set the `SPIRE_ADMIN_ENDPOINT_SOCKET` environment variable to the admin socket p
 export SPIRE_ADMIN_ENDPOINT_SOCKET="unix:///tmp/spire-agent/public/admin.sock"
 ```
 
-### Fetch a delegated X.509 SVID
+The endpoint must be a `unix:` socket. `connect_env`, `connect_to` and `connect` reject a
+`tcp:` endpoint with `DelegatedIdentityError::NonUnixEndpoint` before connecting: SPIRE serves
+the admin API only on a Unix socket, and this API returns other workloads' private keys. To use
+another transport deliberately, build a `tonic::transport::Channel` yourself and pass it to
+`DelegatedIdentityClient::new`, which does not check the transport.
+
+### Fetch delegated X.509 SVIDs
 
 Using selector-based attestation:
 
@@ -56,20 +62,34 @@ use spire_api::selectors;
 
 let client = DelegatedIdentityClient::connect_env().await?;
 
-let x509_svid = client
-    .fetch_x509_svid(DelegateAttestationRequest::for_selectors(vec![
+let x509_svids = client
+    .fetch_x509_svids(DelegateAttestationRequest::for_selectors(vec![
         selectors::Selector::Unix(selectors::Unix::Uid(selectors::UnixId::new(1000))),
     ])?)
     .await?;
+
+for svid in x509_svids.svids() {
+    println!("{} (hint {:?})", svid.spiffe_id(), svid.hint());
+}
+println!("federates with {:?}", x509_svids.federates_with());
 ```
 
 Using PID-based attestation (let the agent attest the PID and generate selectors):
 
 ```rust
-let x509_svid = client
-    .fetch_x509_svid(DelegateAttestationRequest::for_pid(1234)?)
+let x509_svids = client
+    .fetch_x509_svids(DelegateAttestationRequest::for_pid(1234)?)
     .await?;
 ```
+
+The result holds every X.509-SVID SPIRE issued to the workload, one per matching registration
+entry, in the order the agent sent them, and the trust domains the workload federates with.
+SPIRE orders the SVIDs by entry ID, so the first one can change when entries change: choose
+by SPIFFE ID or hint, not by position. Every SVID is validated; one invalid SVID or
+`federates_with` value rejects the whole response.
+
+A workload with no identity is not an error: `is_empty()` is `true`. SPIRE answers with an
+empty response, not `PermissionDenied`, when no registration entry matches.
 
 ### Fetch JWT SVIDs
 
@@ -123,12 +143,12 @@ empty authority sets remain supported.
 **Bundle fetches are not scoped to a delegated workload.** `fetch_x509_bundles` and
 `stream_x509_bundles` return every X.509 bundle the agent tracks across all attested
 workloads, not just the trust domains the specific delegated workload federates with.
-SPIRE reports that narrower federation set per-workload in `federates_with`, a field
-this client does not currently expose. Do not build a workload's trust store directly
-from these bundle sets: a peer from a trust domain the agent tracks for some other
-workload would be accepted even if your workload does not federate with it. The same
-applies to `fetch_x509_svid` and `stream_x509_svids`, which also drop `federates_with`
-from the response.
+SPIRE reports that narrower federation set per workload, as `federates_with()` on the
+result of `fetch_x509_svids` and on each `stream_x509_svids` update. Do not build a
+workload's trust store directly from these bundle sets: a peer from a trust domain the
+agent tracks for some other workload would be accepted even if your workload does not
+federate with it. Keep only the bundles of the workload's own trust domain and of its
+`federates_with()` trust domains.
 
 ### Streaming updates
 
@@ -136,6 +156,26 @@ The client also supports streaming methods for continuous updates:
 - `stream_x509_svids(request)` - Stream X.509 SVID updates
 - `stream_x509_bundles()` - Stream X.509 bundle updates
 - `stream_jwt_bundles()` - Stream JWT bundle updates
+
+Each `stream_x509_svids` item is a complete snapshot that replaces the previous one. When
+the workload's last registration entry is deleted, SPIRE sends an update with no SVID and
+keeps the stream open. It arrives as `Ok` with `is_empty()` set, not as an error: stop
+serving every SVID received earlier.
+
+```rust
+use futures::StreamExt as _;
+
+let mut updates = client
+    .stream_x509_svids(DelegateAttestationRequest::for_pid(1234)?)
+    .await?;
+while let Some(update) = updates.next().await {
+    let snapshot = update?;
+    if snapshot.is_empty() {
+        // The workload's identities were withdrawn.
+    }
+    // Replace the identities you serve with `snapshot`.
+}
+```
 
 ---
 

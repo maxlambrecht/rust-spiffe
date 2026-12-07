@@ -204,7 +204,15 @@ anchor is outside the protection this library can provide.
   `MissingRequiredField`; go-spiffe instead installs the response as a
   successful update, for JWT an empty set and for X.509 the response's whole
   bundle set. An empty X.509 `svids` list is
-  rejected and keeps all material, as in go-spiffe. Sources report each
+  rejected and keeps all material, as in go-spiffe. spire-api's delegated
+  X.509 stream is a deliberate exception: SPIRE delivers withdrawal of a
+  delegated workload's identities as a response with no SVID on an open
+  stream, so `stream_x509_svids` yields it as an empty `DelegatedX509Svids`
+  snapshot that replaces the previous one, not as an error. The delegated
+  client's endpoint constructors accept only a Unix socket, since the Agent
+  Admin API returns other workloads' private keys;
+  `DelegatedIdentityClient::new(Channel)` is the only constructor that does not
+  require one. Sources report each
   rejection in their state until the next accepted response. Valid complete X.509
   responses replace trust even when selection fails or the selected SVID is
   expired. Selection and bundles share one authoritative revision; a configured
