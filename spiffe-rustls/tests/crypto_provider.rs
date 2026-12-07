@@ -171,7 +171,8 @@ mod provider {
         assert!(CryptoProvider::get_default().is_none());
 
         // 1. Neither an explicit provider nor a process default: the one enabled
-        //    backend, or `NoCryptoProvider` with none or both backends enabled.
+        //    backend, `NoCryptoProvider` with none and `AmbiguousCryptoProvider`
+        //    with both.
         #[cfg(any(
             all(feature = "ring", not(feature = "aws-lc-rs")),
             all(feature = "aws-lc-rs", not(feature = "ring"))
@@ -224,10 +225,31 @@ mod provider {
             server_cert_resolver(source.clone()).build().map(drop),
             client_cert_resolver(source.clone()).build().map(drop),
         ] {
+            #[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
             assert!(
                 matches!(result, Err(Error::NoCryptoProvider)),
                 "expected Error::NoCryptoProvider, got {result:?}"
             );
+            #[cfg(all(feature = "ring", feature = "aws-lc-rs"))]
+            {
+                assert!(
+                    matches!(result, Err(Error::AmbiguousCryptoProvider)),
+                    "expected Error::AmbiguousCryptoProvider, got {result:?}"
+                );
+                // The message names the cause and the fixes that work when another
+                // crate enabled the second backend: not a feature change.
+                let message = result.unwrap_err().to_string();
+                for expected in ["ring", "aws-lc-rs", "crypto_provider", "install_default"] {
+                    assert!(
+                        message.contains(expected),
+                        "{expected:?} missing: {message}"
+                    );
+                }
+                assert!(
+                    !message.contains("enable"),
+                    "suggests a feature change: {message}"
+                );
+            }
         }
         assert!(
             CryptoProvider::get_default().is_none(),

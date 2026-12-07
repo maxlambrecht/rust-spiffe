@@ -133,13 +133,28 @@ pub enum Error {
     /// A builder uses, in order, the provider passed to its `crypto_provider`
     /// method, the process default (`rustls::crypto::CryptoProvider::get_default`),
     /// then the provider of the single enabled `ring` or `aws-lc-rs` feature. This error
-    /// means none of them is available: neither backend feature is enabled, or both
-    /// are and nothing chose between them.
+    /// means none of them is available because neither backend feature is enabled.
+    /// With both enabled, the error is [`Error::AmbiguousCryptoProvider`].
     #[error(
-        "no rustls crypto provider: pass one to the builder, install a process default, \
-         or enable exactly one of the `ring` and `aws-lc-rs` features"
+        "no rustls crypto provider: pass one to the builder with `crypto_provider(...)`, \
+         install a process default, or enable the `ring` or `aws-lc-rs` feature"
     )]
     NoCryptoProvider,
+
+    /// Both the `ring` and `aws-lc-rs` features are enabled and nothing chose a
+    /// provider.
+    ///
+    /// Feature unification usually causes this: another crate in the dependency
+    /// graph enables the backend the application did not choose. `spiffe-rustls`
+    /// does not pick one. Pass a provider with the builder's `crypto_provider`
+    /// method, or install a process default with
+    /// `rustls::crypto::CryptoProvider::install_default` at startup.
+    #[error(
+        "both the `ring` and `aws-lc-rs` crypto backends are compiled in, usually through \
+         feature unification, and no provider was chosen: pass one with \
+         `crypto_provider(...)` or call `CryptoProvider::install_default()` at startup"
+    )]
+    AmbiguousCryptoProvider,
 
     /// rustls cannot build a configuration with the chosen crypto provider.
     ///

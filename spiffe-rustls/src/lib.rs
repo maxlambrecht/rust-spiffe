@@ -61,10 +61,10 @@
 //! 3. the provider of the single enabled `ring` or `aws-lc-rs` feature, used for that
 //!    configuration only.
 //!
-//! If none is available, `build()` returns [`Error::NoCryptoProvider`]. That
-//! includes both backend features enabled with no explicit or process-default
-//! provider: `spiffe-rustls` does not pick one for you. `spiffe-rustls` never
-//! installs a process-default provider.
+//! If none is available, `build()` returns [`Error::NoCryptoProvider`]. With both
+//! backend features enabled and no explicit or process-default provider, it returns
+//! [`Error::AmbiguousCryptoProvider`]: `spiffe-rustls` does not pick one for you.
+//! `spiffe-rustls` never installs a process-default provider.
 //!
 //! [`CryptoProvider`]: rustls::crypto::CryptoProvider
 //! [`CryptoProvider::get_default`]: rustls::crypto::CryptoProvider::get_default

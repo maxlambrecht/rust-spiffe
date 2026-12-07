@@ -1,4 +1,4 @@
-use crate::error::{Error, Result};
+use crate::error::Result;
 use rustls::crypto::CryptoProvider;
 use std::sync::Arc;
 
@@ -12,8 +12,8 @@ use std::sync::Arc;
 ///
 /// ## Errors
 ///
-/// Returns [`Error::NoCryptoProvider`] when none of these is available, including
-/// when both backend features are enabled and nothing chose a provider.
+/// Returns [`crate::Error::NoCryptoProvider`] when no backend feature is enabled and
+/// [`crate::Error::AmbiguousCryptoProvider`] when both are, if nothing chose a provider.
 pub(crate) fn resolve_provider(
     explicit: Option<Arc<CryptoProvider>>,
 ) -> Result<Arc<CryptoProvider>> {
@@ -23,34 +23,34 @@ pub(crate) fn resolve_provider(
     if let Some(provider) = CryptoProvider::get_default() {
         return Ok(Arc::clone(provider));
     }
-    backend_provider()
-        .map(Arc::new)
-        .ok_or(Error::NoCryptoProvider)
+    backend_provider().map(Arc::new)
 }
 
 /// The provider of the one enabled backend feature.
 ///
-/// `None` with neither or both enabled: feature unification can turn on both
-/// (for example a dependency on the `ring` default next to the application's
+/// Fails with neither or both enabled: feature unification can turn on both (for
+/// example a dependency on the `ring` feature next to the application's
 /// `aws-lc-rs`), and picking one silently would hide that from the application.
 #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
 #[expect(clippy::unnecessary_wraps, reason = "matches the other backend lanes")]
-fn backend_provider() -> Option<CryptoProvider> {
-    Some(rustls::crypto::ring::default_provider())
+fn backend_provider() -> Result<CryptoProvider> {
+    Ok(rustls::crypto::ring::default_provider())
 }
 
 #[cfg(all(feature = "aws-lc-rs", not(feature = "ring")))]
 #[expect(clippy::unnecessary_wraps, reason = "matches the other backend lanes")]
-fn backend_provider() -> Option<CryptoProvider> {
-    Some(rustls::crypto::aws_lc_rs::default_provider())
+fn backend_provider() -> Result<CryptoProvider> {
+    Ok(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-#[cfg(not(any(
-    all(feature = "ring", not(feature = "aws-lc-rs")),
-    all(feature = "aws-lc-rs", not(feature = "ring"))
-)))]
-const fn backend_provider() -> Option<CryptoProvider> {
-    None
+#[cfg(all(feature = "ring", feature = "aws-lc-rs"))]
+const fn backend_provider() -> Result<CryptoProvider> {
+    Err(crate::Error::AmbiguousCryptoProvider)
+}
+
+#[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
+const fn backend_provider() -> Result<CryptoProvider> {
+    Err(crate::Error::NoCryptoProvider)
 }
 
 /// A backend provider for unit tests: `aws-lc-rs` when enabled, else `ring`.
@@ -84,15 +84,20 @@ pub(crate) fn install_test_default() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
 
     /// With no explicit provider and no process default, only a single enabled
-    /// backend is used; none or both is `NoCryptoProvider`. Unit tests in this
+    /// backend is used; none is `NoCryptoProvider`, both `AmbiguousCryptoProvider`. Unit tests in this
     /// crate do not rely on the process default being unset, so this checks the
     /// backend step directly.
     #[test]
     fn backend_step_needs_exactly_one_backend() {
-        let single = cfg!(feature = "ring") != cfg!(feature = "aws-lc-rs");
-        assert_eq!(backend_provider().is_some(), single);
+        let result = backend_provider();
+        match (cfg!(feature = "ring"), cfg!(feature = "aws-lc-rs")) {
+            (true, true) => assert!(matches!(result, Err(Error::AmbiguousCryptoProvider))),
+            (false, false) => assert!(matches!(result, Err(Error::NoCryptoProvider))),
+            _ => drop(result.unwrap()),
+        }
     }
 
     #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
