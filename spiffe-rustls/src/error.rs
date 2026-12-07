@@ -34,6 +34,11 @@ pub enum Error {
     /// certificate, or has a `KeyUsage` without `keyCertSign`. A bundle whose
     /// authorities are only outside their validity period is kept, and its
     /// peers are rejected by path validation instead.
+    ///
+    /// This is also the error for peers of a trust domain whose bundle the source
+    /// dropped (an SVID of that trust domain with an empty `bundle` in a Workload
+    /// API response), whether or not another trust domain still has a bundle. The
+    /// workload's own SVID is still presented.
     #[error(
         "x509 source has no bundle with an authority that can anchor a path for trust domain {0}"
     )]
@@ -141,6 +146,10 @@ pub enum Error {
     /// means every bundle was skipped. The TLS material is then unavailable:
     /// `build()` fails, or, after a source update, every new handshake fails,
     /// including presenting this workload's own SVID.
+    ///
+    /// An empty bundle for the workload's own trust domain, which the source holds
+    /// after dropping it, is not this error: the material still builds, each peer is rejected with
+    /// [`Error::NoBundle`], and the SVID is still presented.
     #[error("no trust domain bundle has an authority that can anchor a path")]
     NoUsableRootStores,
 

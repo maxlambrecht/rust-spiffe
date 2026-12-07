@@ -7,6 +7,7 @@ use crate::bundle::BundleSource;
 use crate::cert::Certificate;
 use crate::prelude::warn;
 use crate::svid::SvidSource;
+use crate::workload_api::client::X509_SVID_BUNDLE_FIELD;
 use crate::workload_api::supervisor_common::{with_initial_deadline, SourceOwner, SupervisorTask};
 use crate::workload_api::x509_context::X509Context;
 use crate::x509_source::types::{ClientFactory, SvidPicker};
@@ -140,9 +141,15 @@ impl X509SourceUpdates {
 ///
 /// `X509Source` performs an initial sync before returning from [`X509Source::new`] or
 /// [`X509SourceBuilder::build`]. Updates are applied atomically and material changes are
-/// signaled via [`X509Source::updated`]. Rejected updates retain the current material and
-/// revision. Read [`X509Source::state`] to see the latest rejection and count since the
-/// last accepted response, including when the material revision stays the same.
+/// signaled via [`X509Source::updated`]. Malformed and over-limit updates are rejected and
+/// retain the current material and revision. A response whose SVID has an empty `bundle` is
+/// also rejected (Workload API §4.5), but drops the held bundle of that SVID's trust domain
+/// (§4.4), federated or local: the source then holds an empty bundle for it, so peers of that
+/// trust domain fail validation until a valid complete response arrives. If that SVID's
+/// SPIFFE ID can't be read, the bundles of all held SVIDs' trust domains are dropped instead.
+/// The rest of the response, including its `federated_bundles`, is not applied. Read [`X509Source::state`] to see the
+/// latest rejection and count since the last accepted response, including when the material
+/// revision stays the same.
 ///
 /// During initial sync, `InvalidArgument` from the client factory or the
 /// material stream RPC fails construction without retry. `Unimplemented`
@@ -175,8 +182,9 @@ pub struct X509Source {
 
 /// One coherent authoritative X.509 observation, including final state after closure.
 ///
-/// The revision changes on accepted material changes, withdrawal, and recovery. Rejection
-/// diagnostics can change at the same revision and clear on any accepted response. Closure
+/// The revision changes on accepted material changes, withdrawal, recovery, and a rejected
+/// empty SVID bundle that drops permitted authorities. Other rejections change only the
+/// diagnostics, at the same revision. Diagnostics clear on any accepted response. Closure
 /// is separate: `context()` and `svid()` describe final permission, while source getters
 /// additionally reject closure. Previously acquired credentials remain caller-owned.
 #[derive(Clone, Debug)]
@@ -205,6 +213,10 @@ impl X509SourceState {
         self.withdrawal.as_ref()
     }
     /// Reason for the latest rejected response since the last accepted response, if any.
+    ///
+    /// Most rejections keep the last accepted material. An empty SVID bundle
+    /// ([`X509UpdateRejection::MissingRequiredField`] for `X509SVID.bundle`) also drops the
+    /// bundle of that SVID's trust domain; see [`X509UpdateRejection`].
     pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
         self.last_rejection
     }
@@ -378,7 +390,8 @@ impl X509Source {
     /// SVIDs or bundle authorities does not notify. The initial sync does not trigger a
     /// notification, and neither do re-deliveries of unchanged material (e.g. on reconnect
     /// after a dropped stream or agent restart). A byte-identical valid response following
-    /// withdrawal restores permission and advances the sequence.
+    /// withdrawal restores permission and advances the sequence. An empty SVID bundle that
+    /// drops permitted authorities also advances it.
     /// Observe rejection diagnostics through [`Self::state`]. Diagnostic changes alone leave
     /// this sequence unchanged.
     ///
@@ -409,6 +422,15 @@ impl X509Source {
     /// - The update supervisor is still running
     /// - The most recently accepted update produced a selectable SVID
     /// - That selected SVID's leaf certificate `notAfter` is still in the future
+    /// - The bundle for that SVID's trust domain has at least one authority
+    ///
+    /// As for `JwtSource::is_healthy`, rejected updates alone do not change the result: a
+    /// malformed or over-limit update keeps the last accepted material. An empty SVID bundle
+    /// for the selected SVID's trust domain drops that bundle, so this method then returns
+    /// `false` until a valid complete response arrives; one for another trust domain doesn't
+    /// change the result. Use
+    /// [`X509SourceState::last_rejection`] and [`X509SourceState::consecutive_rejections`] to
+    /// alert on rejected updates.
     ///
     /// **Note:** This check is inherently racy. Between calling `is_healthy()` and
     /// `svid()`, the source may be shut down or the context may change. Use this
@@ -456,8 +478,14 @@ impl X509Source {
         {
             let snapshot = self.inner.snapshot.load();
             snapshot.withdrawal.is_none()
-                && snapshot.selected.is_some()
                 && snapshot.expiry_unix > now
+                && snapshot.selected.as_ref().is_some_and(|svid| {
+                    snapshot
+                        .ctx
+                        .bundle_set()
+                        .get_ref(svid.spiffe_id().trust_domain())
+                        .is_some_and(|bundle| !bundle.authorities().is_empty())
+                })
         }
     }
 
@@ -904,6 +932,65 @@ impl Inner {
         Ok(ApplyUpdateResult::Applied)
     }
 
+    /// Rejects a response with an empty `X509SVID.bundle` and drops the bundles it was for.
+    ///
+    /// The field is required (Workload API §5.1), so the response is reported as rejected
+    /// (§4.5: report an error and discard the message). Previously received values must not be
+    /// retained after an empty value (§4.4), so the held bundle of each trust domain in
+    /// `trust_domains` (named by the SVIDs whose bundle arrived empty) becomes an empty bundle
+    /// until a valid complete response, whether it is a held SVID's trust domain or only a
+    /// federated one. When the response named none it could be read for (`None`), the trust
+    /// domains of all held SVIDs are cleared instead. The rest of the response is not adopted:
+    /// the held SVIDs and other bundles stay. Dropping permitted authorities advances the
+    /// revision and notifies. A withdrawal stays in place: an empty bundle does not
+    /// reauthorize, and the authorities it hid are dropped without a new revision.
+    ///
+    /// Returns whether held authorities were dropped, permitted or hidden by a withdrawal.
+    pub(super) fn reject_empty_svid_bundle(&self, trust_domains: Option<&[TrustDomain]>) -> bool {
+        let current = self.snapshot.load_full();
+        let mut rejected = current.as_ref().clone();
+        rejected.last_rejection = Some(X509UpdateRejection::MissingRequiredField {
+            field: X509_SVID_BUNDLE_FIELD,
+        });
+        rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
+        let held = current.ctx.bundle_set();
+        let mut bundles = held.as_ref().clone();
+        let mut dropped = false;
+        let held_svid_domains = current
+            .ctx
+            .svids()
+            .iter()
+            .map(|svid| svid.spiffe_id().trust_domain());
+        let targets: Vec<&TrustDomain> = match trust_domains {
+            Some(named) => named.iter().collect(),
+            None => held_svid_domains.collect(),
+        };
+        for trust_domain in targets {
+            if held
+                .get_ref(trust_domain)
+                .is_some_and(|bundle| !bundle.authorities().is_empty())
+            {
+                bundles.add_bundle(X509Bundle::new(trust_domain.clone()));
+                dropped = true;
+            }
+        }
+        if dropped {
+            rejected.ctx = Arc::new(X509Context::new(
+                current.ctx.svids().iter().cloned(),
+                bundles,
+            ));
+        }
+        let notify = dropped && current.withdrawal.is_none();
+        if notify {
+            rejected.revision += 1;
+        }
+        self.snapshot.store(Arc::new(rejected));
+        if notify {
+            self.notify_update();
+        }
+        dropped
+    }
+
     pub(super) fn publish_rejection(&self, reason: X509UpdateRejection) {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
@@ -1047,7 +1134,16 @@ mod tests {
         let cert_bytes = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
         let key_bytes = include_bytes!("../../tests/testdata/svid/x509/1-key.der");
         let svid = Arc::new(X509Svid::parse_from_der(cert_bytes, key_bytes).unwrap());
-        Arc::new(X509Context::new([svid], Arc::new(X509BundleSet::new())))
+        // The Workload API always sends the local bundle with an SVID.
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let bundle = X509Bundle::from_x509_authorities(
+            svid.spiffe_id().trust_domain().clone(),
+            &[authority],
+        )
+        .unwrap();
+        let mut bundle_set = X509BundleSet::new();
+        bundle_set.add_bundle(bundle);
+        Arc::new(X509Context::new([svid], Arc::new(bundle_set)))
     }
 
     struct HintPicker(&'static str);
@@ -2316,6 +2412,144 @@ mod tests {
         assert_eq!(mixed.max_bundles, None);
         assert_eq!(mixed.max_bundle_der_bytes, Some(1024 * 1024));
     }
+    fn authorities(state: &Snapshot, trust_domain: &str) -> usize {
+        let trust_domain = TrustDomain::new(trust_domain).unwrap();
+        state
+            .ctx
+            .bundle_set()
+            .get_ref(&trust_domain)
+            .unwrap()
+            .authorities()
+            .len()
+    }
+
+    fn local_authorities(state: &Snapshot) -> usize {
+        authorities(state, "example.org")
+    }
+
+    /// The test SVID (example.org) with an example.org bundle and a federated other.org one.
+    fn federated_x509_context() -> Arc<X509Context> {
+        let local = test_x509_context();
+        let mut bundles = local.bundle_set().as_ref().clone();
+        let other = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
+        bundles.add_bundle(
+            X509Bundle::from_x509_authorities(TrustDomain::new("other.org").unwrap(), &[other])
+                .unwrap(),
+        );
+        Arc::new(X509Context::new(local.svids().iter().cloned(), bundles))
+    }
+
+    #[test]
+    fn empty_svid_bundle_reports_whether_authorities_were_dropped() {
+        let source = X509Source::new_for_test(
+            test_x509_context(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        assert!(source.inner.reject_empty_svid_bundle(None));
+        assert_eq!(local_authorities(&source.inner.snapshot.load()), 0);
+        // A repeat finds the bundle already empty.
+        assert!(!source.inner.reject_empty_svid_bundle(None));
+        assert_eq!(source.state().revision(), 1);
+        assert_eq!(source.state().consecutive_rejections(), 2);
+    }
+
+    #[test]
+    fn empty_svid_bundle_under_withdrawal_drops_the_hidden_authorities() {
+        let source = X509Source::new_for_test(
+            test_x509_context(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        assert_eq!(local_authorities(&source.inner.snapshot.load()), 1);
+
+        // The hidden authorities are dropped (and reported), but nothing permitted changed,
+        // so the revision stays.
+        assert!(source.inner.reject_empty_svid_bundle(None));
+        let held = source.inner.snapshot.load_full();
+        assert_eq!(local_authorities(&held), 0);
+        assert_eq!(held.revision, 1);
+        assert!(held.withdrawal.is_some());
+        assert_eq!(held.consecutive_rejections, 1);
+    }
+
+    #[test]
+    fn empty_svid_bundle_clears_exactly_the_named_trust_domain() {
+        let other = TrustDomain::new("other.org").unwrap();
+        for (named, local_left, other_left) in [
+            // A federated-only trust domain named by the SVID with the empty bundle.
+            (Some(vec![other]), 1, 0),
+            // A name no bundle is held for clears nothing else.
+            (Some(vec![TrustDomain::new("unknown.org").unwrap()]), 1, 1),
+            // No readable name: every held SVID's trust domain, as a fallback.
+            (None, 0, 1),
+        ] {
+            let source = X509Source::new_for_test(
+                federated_x509_context(),
+                ReconnectConfig::default(),
+                ResourceLimits::default(),
+                None,
+                None,
+            );
+            let dropped = source.inner.reject_empty_svid_bundle(named.as_deref());
+            let held = source.inner.snapshot.load_full();
+            assert_eq!(local_authorities(&held), local_left, "{named:?}");
+            assert_eq!(authorities(&held, "other.org"), other_left, "{named:?}");
+            let changed = local_left == 0 || other_left == 0;
+            assert_eq!(dropped, changed, "{named:?}");
+            assert_eq!(held.revision, u64::from(changed), "{named:?}");
+            assert!(held.last_rejection.is_some());
+        }
+    }
+
+    #[cfg(feature = "x509-verify")]
+    #[test]
+    fn verify_chain_rejects_peers_of_the_emptied_trust_domain() {
+        use crate::svid::x509::{verify_chain, X509SvidError, X509VerifyOptions};
+        let fixture = |name: &str| {
+            let path = format!(
+                "{}/tests/testdata/x509_verify/{name}.der",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+        };
+        let bundle = |trust_domain: &str, names: &[&str]| {
+            let ders: Vec<Vec<u8>> = names.iter().map(|name| fixture(name)).collect();
+            let refs: Vec<&[u8]> = ders.iter().map(Vec::as_slice).collect();
+            X509Bundle::from_x509_authorities(TrustDomain::new(trust_domain).unwrap(), &refs)
+                .unwrap()
+        };
+        let mut bundles = X509BundleSet::new();
+        bundles.add_bundle(bundle("example.org", &["root-a"]));
+        bundles.add_bundle(bundle("other.org", &["root-b"]));
+        let held = test_x509_context();
+        let source = X509Source::new_for_test(
+            Arc::new(X509Context::new(held.svids().iter().cloned(), bundles)),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        // 2030-01-01, inside the fixtures' validity.
+        let options = X509VerifyOptions::new(webpki::ALL_VERIFICATION_ALGS)
+            .time(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
+        let local_peer = [fixture("leaf"), fixture("intermediate-a")];
+        let other_peer = [fixture("leaf-other"), fixture("intermediate-b")];
+        verify_chain(&other_peer, &source, &options).unwrap();
+
+        assert!(source
+            .inner
+            .reject_empty_svid_bundle(Some(&[TrustDomain::new("other.org").unwrap()])));
+        let error = verify_chain(&other_peer, &source, &options).unwrap_err();
+        assert!(matches!(error, X509SvidError::InvalidChain(_)), "{error:?}");
+        verify_chain(&local_peer, &source, &options).unwrap();
+    }
+
     #[test]
     fn picker_failure_publishes_current_trust_without_identity_fallback() {
         let initial = test_x509_context();

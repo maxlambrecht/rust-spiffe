@@ -159,7 +159,8 @@ anchor is outside the protection this library can provide.
 
 - Typed results parse certificate, key, SPIFFE ID, JWT, and bundle data they
   consume through the same types used by direct callers. Missing required local
-  X.509 bundle bytes reject the complete response.
+  X.509 bundle bytes reject the complete response; `X509Source` then also drops
+  the held bundle of that SVID's trust domain (below).
 - Typed JWT-SVID fetches reject the complete response unless every value of
   every token's `aud` is one of the requested audiences (exact match) and, when
   a SPIFFE ID is requested, every token's `sub` equals it. A token for a subset
@@ -171,13 +172,24 @@ anchor is outside the protection this library can provide.
   token unchecked.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
-  responses do not partially replace SVIDs or bundles. A `JwtSource` response
-  with an empty `bundles` map is rejected, as Workload API §4.5 directs for an
-  empty mandatory field, and also drops the held JWT bundles, as
+  responses do not partially replace SVIDs or bundles. An empty required value
+  is rejected, as Workload API §4.5 directs, and also drops the held material it
+  replaces, as
   [Workload API §4.4](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
-  requires for empty values, so JWT validation fails closed until a valid complete
-  response. Sources report each rejection in their state until the next accepted
-  response. Valid complete X.509
+  requires for empty values: a `JwtSource` response with an empty `bundles` map
+  drops the held JWT bundles, and an `X509Source` response whose SVID has an
+  empty `bundle` replaces the held bundle of the trust domain named by that
+  SVID's `spiffe_id` with an empty one, local or federated (all held SVIDs'
+  trust domains if that ID can't be read). The rest of the rejected response is
+  not applied: the held SVIDs stay, and an omitted or empty `federated_bundles`
+  map in it leaves every other bundle at its last accepted value. Validation,
+  and for X.509 TLS peer verification, fails closed for the emptied trust
+  domains until a valid complete response. This crate records
+  `MissingRequiredField`; go-spiffe instead installs the response as a
+  successful update, for JWT an empty set and for X.509 the response's whole
+  bundle set. An empty X.509 `svids` list is
+  rejected and keeps all material, as in go-spiffe. Sources report each
+  rejection in their state until the next accepted response. Valid complete X.509
   responses replace trust even when selection fails or the selected SVID is
   expired. Selection and bundles share one authoritative revision; a configured
   picker never falls back to an old or default identity.

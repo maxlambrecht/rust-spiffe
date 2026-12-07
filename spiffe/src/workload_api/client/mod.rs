@@ -21,6 +21,8 @@
 
 #[cfg(feature = "x509")]
 mod x509;
+#[cfg(feature = "x509-source")]
+pub(crate) use x509::{X509ContextUpdateError, X509_SVID_BUNDLE_FIELD};
 
 mod header;
 #[cfg(feature = "jwt")]

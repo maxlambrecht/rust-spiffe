@@ -108,7 +108,12 @@ impl TlsStatusSnapshot {
     /// [`spiffe::x509_source::X509SourceState::last_rejection`].
     ///
     /// Diagnostic only: a rejected response leaves the accepted revision in use, so
-    /// it does not change [`Self::is_available`].
+    /// it does not change [`Self::is_available`]. The exception is an SVID with an
+    /// empty `bundle`: the source then drops the bundle of that SVID's trust domain and
+    /// publishes a new revision (see [`spiffe::x509_source::X509UpdateRejection`]).
+    /// That material stays available, also without federated bundles: verifiers reject
+    /// each peer of that trust domain with [`Error::NoBundle`], and the SVID is
+    /// still presented.
     pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
         self.last_rejection
     }
@@ -355,8 +360,13 @@ fn build_material(
     );
     let certified_key =
         certified_key_from_chain_and_key(cert_chain, svid.private_key().as_bytes(), crypto)?;
+    let local_trust_domain = svid.spiffe_id().trust_domain().clone();
     let mut roots_by_td = BTreeMap::new();
     for (trust_domain, bundle) in bundle_set.iter() {
+        if bundle.authorities().is_empty() {
+            warn!("The bundle for trust domain {trust_domain} has no authorities; its peers are rejected");
+            continue;
+        }
         let root_certs = certs_from_der_bytes(
             bundle
                 .authorities()
@@ -369,13 +379,20 @@ fn build_material(
             warn!("No authority in the bundle for trust domain {trust_domain} can anchor a path");
         }
     }
-    if roots_by_td.is_empty() {
+    // An empty local bundle is what `X509Source` holds after a response whose SVID had an
+    // empty bundle. It trusts no peer of that trust domain, which the verifiers report per
+    // peer as `NoBundle`, and the SVID can still be presented, as in go-spiffe. Without it,
+    // no roots means no bundle has an authority that can anchor a path.
+    let local_bundle_dropped = bundle_set
+        .get_ref(&local_trust_domain)
+        .is_some_and(|bundle| bundle.authorities().is_empty());
+    if roots_by_td.is_empty() && !local_bundle_dropped {
         return Err(Error::NoUsableRootStores);
     }
     Ok(MaterialSnapshot {
         generation,
         certified_key,
-        local_trust_domain: svid.spiffe_id().trust_domain().clone(),
+        local_trust_domain,
         roots_by_td,
     })
 }
@@ -1026,19 +1043,31 @@ mod tests {
         handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap();
         handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap();
         let td = TrustDomain::new("example.org").unwrap();
-        for empty in [false, true] {
+        let foreign = TrustDomain::new("foreign.example").unwrap();
+        // An empty local bundle (dropped by `X509Source`) still builds material that trusts
+        // no peer. No bundle at all, or only an empty foreign bundle, has no usable roots.
+        for (bundle, usable) in [
+            (Some(spiffe::X509Bundle::new(td.clone())), true),
+            (None, false),
+            (Some(spiffe::X509Bundle::new(foreign.clone())), false),
+        ] {
             {
                 let mut material = src.material.lock().unwrap();
                 material.2 = X509BundleSet::new();
-                if !empty {
-                    material.2.add_bundle(spiffe::X509Bundle::new(td.clone()));
+                if let Some(bundle) = bundle {
+                    material.2.add_bundle(bundle);
                 }
             }
             src.notify_update();
             status.changed().await.unwrap();
-            assert!(
-                matches!(watcher.current(),Err(Error::MaterialUnavailable(cause)) if matches!(cause.as_ref(),Error::NoUsableRootStores))
-            );
+            if usable {
+                let current = watcher.current().unwrap();
+                assert!(current.roots_by_td.is_empty());
+            } else {
+                assert!(
+                    matches!(watcher.current(),Err(Error::MaterialUnavailable(cause)) if matches!(cause.as_ref(),Error::NoUsableRootStores))
+                );
+            }
             handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap_err();
             handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap_err();
         }

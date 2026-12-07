@@ -988,7 +988,14 @@ mod probes {
             assert_eq!(updates.changed().await.unwrap(), 1);
             metric(&mut metrics, "reconnect").await;
             let _previous = tx.send_replace(Ok(malformed));
-            metric(&mut metrics, "error").await;
+            // An empty local bundle is an update rejection on an open stream; the
+            // other missing fields end the stream.
+            let processed = if field == "bundle" {
+                "rejected"
+            } else {
+                "error"
+            };
+            metric(&mut metrics, processed).await;
             assert_eq!(source.state().revision(), 1, "missing {field}");
             assert!(source.state().withdrawal().is_some());
             configs.reject(A, KA);
@@ -1160,6 +1167,186 @@ mod probes {
         assert_eq!(source.bundle_set().unwrap().len(), 1);
         source.shutdown().await;
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn empty_local_bundle_stops_trusting_the_local_ca_until_a_valid_update() {
+        ensure_provider();
+        let initial = response(A, KA, CA, "", true);
+        let (source, tx, _metrics, server) = source(initial.clone(), false).await;
+        let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
+        let mut updates = source.updated();
+        configs.accept(A, KA);
+        configs.accept(FOREIGN, KB);
+
+        // Workload API §4.4: an empty local bundle must not leave the old CA trusted.
+        let mut empty = initial.clone();
+        empty.svids.first_mut().unwrap().bundle = prost::bytes::Bytes::new();
+        let _previous = tx.send_replace(Ok(empty));
+        let revision = tokio::time::timeout(Duration::from_secs(5), updates.changed())
+            .await
+            .expect("dropping the local bundle publishes a revision");
+        assert_eq!(revision.unwrap(), 1);
+        configs.applied(1).await;
+        configs.reject(A, KA);
+        // Federated trust and the local identity come from the last accepted response.
+        configs.accept(FOREIGN, KB);
+        assert!(!source.is_healthy());
+        for status in [&configs.client_status, &configs.server_status] {
+            let current = status.current();
+            assert!(matches!(
+                current.last_rejection(),
+                Some(
+                    spiffe::x509_source::X509UpdateRejection::MissingRequiredField {
+                        field: "X509SVID.bundle",
+                        ..
+                    }
+                )
+            ));
+            assert!(current.is_available());
+        }
+
+        let _previous = tx.send_replace(Ok(initial));
+        assert_eq!(updates.changed().await.unwrap(), 2);
+        configs.applied(2).await;
+        configs.accept(A, KA);
+        assert!(source.is_healthy());
+        source.shutdown().await;
+        server.abort();
+    }
+
+    /// Whether a handshake failed because the verifier holds no bundle for `example.org`.
+    fn rejected_for_no_local_bundle(error: &rustls::Error) -> bool {
+        let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = error
+        else {
+            return false;
+        };
+        matches!(
+            other.0.downcast_ref::<spiffe_rustls::Error>(),
+            Some(spiffe_rustls::Error::NoBundle(trust_domain)) if trust_domain.to_string() == "example.org"
+        )
+    }
+
+    #[tokio::test]
+    async fn empty_local_bundle_without_federation_rejects_each_peer_and_keeps_serving() {
+        use spiffe_rustls::{tls_server, TerminalSourcePolicy};
+
+        ensure_provider();
+        let initial = response(A, KA, CA, "", false);
+        let (source, tx, _metrics, server) = source(initial.clone(), false).await;
+        let mut configs = Configs::new(&source, TerminalSourcePolicy::RetainFinal);
+        let (one_way, mut one_way_status) = tls_server(source.clone()).build_with_status().unwrap();
+        let one_way = Arc::new(one_way);
+        // A plain client that trusts CA and does not present a certificate.
+        let plain_client = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots())
+                .with_no_client_auth(),
+        );
+        let mut updates = source.updated();
+        configs.accept(A, KA);
+        handshake(Arc::clone(&plain_client), Arc::clone(&one_way)).unwrap();
+
+        let mut empty = initial.clone();
+        empty.svids.first_mut().unwrap().bundle = prost::bytes::Bytes::new();
+        let _previous = tx.send_replace(Ok(empty));
+        let revision = tokio::time::timeout(Duration::from_secs(5), updates.changed())
+            .await
+            .expect("dropping the local bundle publishes a revision");
+        assert_eq!(revision.unwrap(), 1);
+        configs.applied(1).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while one_way_status.current().applied_revision() < 1 {
+                one_way_status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("TLS revision acknowledgment");
+
+        // No trust domain has a root left, but the material still builds: each peer is
+        // rejected the same way as with federation, and the SVID is still presented.
+        for status in [
+            &configs.client_status,
+            &configs.server_status,
+            &one_way_status,
+        ] {
+            let current = status.current();
+            assert!(current.is_available(), "{:?}", current.error());
+        }
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            let outbound = handshake(
+                Arc::clone(&configs.client),
+                peer_server_version(A, KA, version),
+            )
+            .unwrap_err();
+            assert!(rejected_for_no_local_bundle(&outbound), "{outbound:?}");
+            let inbound = handshake(
+                peer_client_version(A, KA, version),
+                Arc::clone(&configs.server),
+            )
+            .unwrap_err();
+            assert!(rejected_for_no_local_bundle(&inbound), "{inbound:?}");
+        }
+        let (client_conn, _) = handshake(Arc::clone(&plain_client), Arc::clone(&one_way)).unwrap();
+        assert_eq!(
+            client_conn
+                .peer_certificates()
+                .unwrap()
+                .first()
+                .unwrap()
+                .as_ref(),
+            A
+        );
+        assert!(!source.is_healthy());
+
+        let _previous = tx.send_replace(Ok(initial));
+        assert_eq!(updates.changed().await.unwrap(), 2);
+        configs.applied(2).await;
+        configs.accept(A, KA);
+        source.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_clears_only_the_trust_domain_of_its_svid() {
+        ensure_provider();
+        // Two SVIDs: A in example.org (bundle CA) and FOREIGN in foreign.example (bundle CB).
+        let mut initial = response(A, KA, CA, "", false);
+        initial
+            .svids
+            .extend(response(FOREIGN, KB, CB, "", false).svids);
+        // (FOREIGN's SPIFFE ID readable, peer A accepted)
+        for (readable, local_accepted) in [(true, true), (false, false)] {
+            let (source, tx, _metrics, server) = source(initial.clone(), false).await;
+            let mut configs =
+                Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
+            let mut updates = source.updated();
+            configs.accept(A, KA);
+            configs.accept(FOREIGN, KB);
+
+            let mut empty = initial.clone();
+            let foreign = empty.svids.last_mut().unwrap();
+            foreign.bundle = prost::bytes::Bytes::new();
+            if !readable {
+                // Without a readable ID, every held SVID's trust domain is cleared.
+                foreign.spiffe_id.clear();
+            }
+            let _previous = tx.send_replace(Ok(empty));
+            let revision = tokio::time::timeout(Duration::from_secs(5), updates.changed())
+                .await
+                .expect("dropping a bundle publishes a revision");
+            assert_eq!(revision.unwrap(), 1);
+            configs.applied(1).await;
+            configs.reject(FOREIGN, KB);
+            if local_accepted {
+                configs.accept(A, KA);
+            } else {
+                configs.reject(A, KA);
+            }
+            assert_eq!(source.is_healthy(), local_accepted);
+            source.shutdown().await;
+            server.abort();
+        }
     }
 
     #[tokio::test]

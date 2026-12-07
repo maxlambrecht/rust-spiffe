@@ -202,6 +202,93 @@ impl WorkloadApiClient {
     }
 }
 
+/// Required bundle of each `X509SVID` in an `X509SVIDResponse`.
+pub(crate) const X509_SVID_BUNDLE_FIELD: &str = "X509SVID.bundle";
+
+/// Why an `X509SVIDResponse` was not turned into an [`X509Context`], for `X509Source`.
+///
+/// Direct callers see the [`WorkloadApiError`] this converts into. The source also needs
+/// to know which trust domains an empty `X509SVID.bundle` was for, because the Workload API
+/// forbids keeping their previous bundles (§4.4).
+#[cfg(feature = "x509-source")]
+#[derive(Debug)]
+pub(crate) enum X509ContextUpdateError {
+    /// At least one SVID had an empty `bundle`. Holds the trust domains named by those SVIDs'
+    /// `spiffe_id` fields, or `None` when any of those IDs can't be read.
+    EmptySvidBundle(Option<Vec<crate::TrustDomain>>),
+    /// Any other failure, as direct callers see it.
+    Other(WorkloadApiError),
+}
+
+#[cfg(feature = "x509-source")]
+impl From<WorkloadApiError> for X509ContextUpdateError {
+    fn from(error: WorkloadApiError) -> Self {
+        match error {
+            // Without the response, the trust domain is unknown.
+            WorkloadApiError::MissingRequiredField {
+                field: X509_SVID_BUNDLE_FIELD,
+            } => Self::EmptySvidBundle(None),
+            other => Self::Other(other),
+        }
+    }
+}
+
+#[cfg(feature = "x509-source")]
+impl From<X509ContextUpdateError> for WorkloadApiError {
+    fn from(error: X509ContextUpdateError) -> Self {
+        match error {
+            X509ContextUpdateError::EmptySvidBundle(_) => Self::MissingRequiredField {
+                field: X509_SVID_BUNDLE_FIELD,
+            },
+            X509ContextUpdateError::Other(error) => error,
+        }
+    }
+}
+
+#[cfg(feature = "x509-source")]
+impl WorkloadApiClient {
+    /// Streams X.509 contexts for `X509Source`, naming the trust domains of empty SVID bundles.
+    pub(crate) async fn stream_x509_context_updates(
+        &self,
+    ) -> Result<
+        impl Stream<Item = Result<X509Context, X509ContextUpdateError>> + Send + 'static + use<>,
+        WorkloadApiError,
+    > {
+        let mut client = self.client.clone();
+        let response = client
+            .fetch_x509svid(X509svidRequest::default())
+            .await
+            .map_err(WorkloadApiError::from_status)?;
+        let stream = response.into_inner().map(|message| {
+            message
+                .map_err(|status| WorkloadApiError::from_status(status).into())
+                .and_then(Self::parse_x509_context_update)
+        });
+        Ok(Box::pin(stream))
+    }
+
+    /// Parses a response like [`Self::parse_x509_context_from_grpc_response`], but reports an
+    /// empty `X509SVID.bundle` with the trust domains it was for.
+    pub(crate) fn parse_x509_context_update(
+        response: X509svidResponse,
+    ) -> Result<X509Context, X509ContextUpdateError> {
+        if !response.svids.is_empty() && response.svids.iter().any(|svid| svid.bundle.is_empty()) {
+            let trust_domains = response
+                .svids
+                .iter()
+                .filter(|svid| svid.bundle.is_empty())
+                .map(|svid| {
+                    crate::SpiffeId::new(svid.spiffe_id.as_str())
+                        .ok()
+                        .map(|id| id.trust_domain().clone())
+                })
+                .collect::<Option<Vec<_>>>();
+            return Err(X509ContextUpdateError::EmptySvidBundle(trust_domains));
+        }
+        Self::parse_x509_context_from_grpc_response(response).map_err(X509ContextUpdateError::Other)
+    }
+}
+
 impl WorkloadApiClient {
     fn parse_x509_svid_from_grpc_response(
         response: &X509svidResponse,
@@ -296,7 +383,7 @@ impl WorkloadApiClient {
         // Retain the existing required-bundle check before other entry checks.
         if response.svids.iter().any(|svid| svid.bundle.is_empty()) {
             return Err(WorkloadApiError::MissingRequiredField {
-                field: "X509SVID.bundle",
+                field: X509_SVID_BUNDLE_FIELD,
             });
         }
 
@@ -394,6 +481,43 @@ mod tests {
         let result = WorkloadApiClient::parse_x509_svids_from_grpc_response(&response);
 
         assert_missing_required_local_bundle(&result);
+    }
+
+    #[cfg(feature = "x509-source")]
+    #[test]
+    fn x509_context_update_names_the_trust_domains_of_empty_svid_bundles() {
+        let local_bundle = include_bytes!("../../../tests/testdata/bundle/x509/cert1.der");
+        let mut federated = x509_svid(&[]);
+        federated.spiffe_id = "spiffe://other.org/workload".into();
+        let response = X509svidResponse {
+            svids: vec![x509_svid(local_bundle), federated.clone()],
+            ..X509svidResponse::default()
+        };
+        // Direct callers keep seeing the field error.
+        assert_missing_required_local_bundle(
+            &WorkloadApiClient::parse_x509_context_from_grpc_response(response.clone()),
+        );
+        // The source learns which trust domain's bundle arrived empty.
+        match WorkloadApiClient::parse_x509_context_update(response) {
+            Err(X509ContextUpdateError::EmptySvidBundle(Some(trust_domains))) => {
+                assert_eq!(trust_domains, [TrustDomain::new("other.org").unwrap()]);
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        // An empty bundle whose SPIFFE ID can't be read names no trust domain.
+        for spiffe_id in ["", "not a spiffe id"] {
+            let mut unnamed = federated.clone();
+            unnamed.spiffe_id = spiffe_id.into();
+            let response = X509svidResponse {
+                svids: vec![x509_svid(&[]), unnamed],
+                ..X509svidResponse::default()
+            };
+            assert!(matches!(
+                WorkloadApiClient::parse_x509_context_update(response),
+                Err(X509ContextUpdateError::EmptySvidBundle(None))
+            ));
+        }
     }
 
     #[test]

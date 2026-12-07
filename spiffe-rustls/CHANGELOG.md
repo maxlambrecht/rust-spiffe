@@ -46,7 +46,7 @@
 - `PeerContext`, `PeerRole` and `AuthorizationError`. `PeerContext::new` builds a context to test an authorizer and verifies nothing.
 - `TrustDomainPolicy::own_trust_domain` and `allow_list`.
 - `peer_spiffe_id`, which reads the SPIFFE ID of a peer chain's leaf without verifying it, for connections a `spiffe-rustls` verifier accepted.
-- `TlsStatusSnapshot::last_rejection()` and `consecutive_rejections()`, reporting the source's rejected updates.
+- `TlsStatusSnapshot::last_rejection()` and `consecutive_rejections()`, reporting the source's rejected updates. A rejected update keeps the accepted revision in use, except an SVID with an empty `bundle` (see Security).
 
 ### Fixed
 
@@ -55,6 +55,7 @@
 ### Security
 
 - The SPIFFE verifiers use a bundle authority as a trust anchor only if it may issue certificates at the handshake time, as `spiffe::svid::x509::verify_chain` does: its validity period must cover the handshake time, its `BasicConstraints` must have `cA=true` (only a version 1 certificate may omit it), and its `KeyUsage`, if present, must include `keyCertSign` in minimal DER. This follows go-spiffe, except that go-spiffe also accepts an authority whose `KeyUsage` has no bits set or is not minimally encoded: the X509-SVID specification requires signing certificates to set `keyCertSign`, and intermediates already need the minimal encoding. Before, the authority's own certificate wasn't checked, so a leaf issued under an expired authority, a non-CA certificate or a CA without `keyCertSign` in the bundle was accepted. Other authorities in the bundle still anchor paths. **A deployment with an expired authority still in its bundle now rejects peers whose chains lead only to that authority**, with `CertificateError::UnknownIssuer`. A bundle with no authority that may ever anchor a path is treated like one with no parsable authority: its peers fail with `Error::NoBundle`, and if no bundle is usable the material fails with `Error::NoUsableRootStores`, so `build()` fails, or every new handshake fails after a source update, including serving this workload's own SVID. Migration: rotate workloads onto a current authority before the old one expires, and remove retired or non-CA certificates from static bundles.
+- With `spiffe` 0.20, an `X509Source` that receives an SVID with an empty `bundle` drops the bundle of that SVID's trust domain, local or federated, and publishes a new revision. Configurations built on it stop trusting that trust domain's previous CA: mTLS clients and servers reject each of its peers with `Error::NoBundle` (`InvalidCertificate(CertificateError::Other(_))`, alert `certificate_unknown`), and keep presenting the SVID, as go-spiffe does. This holds without federated bundles too: material without any root store now builds when the workload's own trust domain's bundle is empty, and the verifiers then advertise the crypto provider's signature schemes. `TlsStatus` stays available, `last_rejection()` reports `MissingRequiredField`, and `changed()` fires because the revision advances. A valid complete response restores trust. Other bundle sets without a usable root still fail with `NoUsableRootStores`.
 
 ## [0.11.0] - 2026-10-28
 

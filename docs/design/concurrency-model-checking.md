@@ -38,11 +38,17 @@ the permission (`Inner::apply_update` when it applies an update, and
 that clears a rejection, change only the rejection diagnostics. They do steps
 1 and 3 with the same revision and skip step 4.
 
+`Inner::reject_empty_svid_bundle` records a rejection and drops the held
+bundles of the trust domains whose SVID bundle arrived empty in one `store`. It
+takes all four steps when it drops permitted authorities, and only steps 1 and
+3 when those bundles were already empty or the material is withdrawn; in the
+withdrawn case that `store` also drops the authorities the withdrawal hides.
+
 There is no compare-and-swap. The load-then-store is safe because nothing else
 writes. Readers call `X509Source::state()`, which copies one `load_full` and
 then records whether the source is closed. `JwtSource`
 (`spiffe/src/jwt_source/source.rs`) publishes JWT bundles the same way, with
-one more writer: `Inner::reject_empty_response` records a rejection and drops
+the matching writer: `Inner::reject_empty_response` records a rejection and drops
 the held bundles in one `store`. It takes all four steps when it drops
 permitted bundles, and only steps 1 and 3 when the bundles were already empty
 or withdrawn. Closure is outside this model.
@@ -98,7 +104,7 @@ TLS callback:  observe source (rev)  ◀── compare ──▶  applied Materi
 
 | ID | Invariant | What it depends on |
 | --- | --- | --- |
-| I1 | A revision names exactly one snapshot, and revisions strictly increase | One writer, in program order |
+| I1 | A revision names exactly one permitted material and permission, and revisions strictly increase; diagnostics, and material hidden by a withdrawal, can change within it | One writer, in program order |
 | I2 | Identity, selection, bundles, and permission are published together | One `store` of a finished value |
 | I3 | An observation's revision and material come from the same snapshot | One `load_full` per observation |
 | I4 | Converted material belongs only to the revision it is labelled with | I3, and labelling with the observed revision |
