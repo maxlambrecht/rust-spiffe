@@ -284,9 +284,11 @@ parsed entry in the agent's response order. That order can change between reques
 independently of the workload's X.509 default identity.
 `fetch_all_jwt_svids` returns the full parsed list in the same order, and
 `fetch_jwt_svid_by_hint` returns the first parsed entry with the requested hint.
-Typed fetches reject the response if any token's `aud` contains none of the
-requested audiences, as go-spiffe does. With an explicit SPIFFE ID, they also
-reject it if any token's subject differs from that ID.
+Typed fetches reject the response if any token's `aud` holds a value that was
+not requested. A token for a subset of the requested audiences is accepted. This
+is stricter than go-spiffe, which accepts a token that shares any one audience
+with the request. With an explicit SPIFFE ID, typed fetches also reject the
+response if any token's subject differs from that ID.
 
 `fetch_jwt_token` returns the first raw token string after checking required
 response fields. Typed fetches parse the JWT without verifying its signature.

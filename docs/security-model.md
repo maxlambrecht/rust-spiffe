@@ -136,10 +136,14 @@ anchor is outside the protection this library can provide.
 - Typed results parse certificate, key, SPIFFE ID, JWT, and bundle data they
   consume through the same types used by direct callers. Missing required local
   X.509 bundle bytes reject the complete response.
-- Typed JWT-SVID fetches reject the complete response unless every token's
-  `aud` contains at least one requested audience (exact match, as go-spiffe's
-  `ParseInsecure` checks) and, when a SPIFFE ID is requested, every token's
-  `sub` equals it. They add no expiry check. `fetch_jwt_token` returns the raw
+- Typed JWT-SVID fetches reject the complete response unless every value of
+  every token's `aud` is one of the requested audiences (exact match) and, when
+  a SPIFFE ID is requested, every token's `sub` equals it. A token for a subset
+  of the request is accepted. This deliberately differs from go-spiffe, whose
+  `ParseInsecure` accepts a token that shares any one audience with the
+  request: a token that also names an unrequested audience could be replayed to
+  that receiver. SPIRE returns the requested list, so the stricter rule rejects
+  nothing it sends. They add no expiry check. `fetch_jwt_token` returns the raw
   token unchecked.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit

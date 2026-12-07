@@ -37,7 +37,7 @@ impl WorkloadApiClient {
     ///
     /// If `spiffe_id` is `None`, the request asks for all authorized identities.
     /// This method parses every entry and returns the first in response order.
-    /// Every token's `aud` must contain at least one of the requested audiences.
+    /// Every value in every token's `aud` must be one of the requested audiences.
     /// If an ID is supplied, every token's subject must match it.
     /// The tokens are parsed without local signature verification.
     ///
@@ -79,8 +79,8 @@ impl WorkloadApiClient {
     /// optional **hint** (via [`JwtSvid::hint`]) that can be used to disambiguate which SVID to use.
     ///
     /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// This method returns the full parsed list in response order. Every token's
-    /// `aud` must contain at least one of the requested audiences. If an ID is
+    /// This method returns the full parsed list in response order. Every value in
+    /// every token's `aud` must be one of the requested audiences. If an ID is
     /// supplied, every token's subject must match it.
     /// The tokens are parsed without local signature verification.
     ///
@@ -117,7 +117,7 @@ impl WorkloadApiClient {
     /// Workload API to help identify a specific SVID when multiple are available.
     ///
     /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// Every token's `aud` must contain at least one of the requested audiences, and
+    /// Every value in every token's `aud` must be one of the requested audiences, and
     /// if an ID is supplied, every token's subject must match it, before hint selection.
     ///
     /// # Errors
@@ -256,11 +256,13 @@ impl WorkloadApiClient {
                 field: "JWTSVID.svid.sub",
             });
         }
-        // Like go-spiffe, accept a token for any of the requested audiences.
+        // Every audience must have been requested, so the token cannot also be
+        // replayed to a receiver the caller did not name. Stricter than go-spiffe,
+        // which accepts any overlap.
         if !svid
             .audience()
             .iter()
-            .any(|aud| requested_audience.contains(aud))
+            .all(|aud| requested_audience.contains(aud))
         {
             return Err(WorkloadApiError::InvalidResponseField {
                 field: "JWTSVID.svid.aud",

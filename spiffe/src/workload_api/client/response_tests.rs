@@ -878,10 +878,10 @@ fn jwt_entry_with_claims(claims: &str, hint: &str) -> Jwtsvid {
 
 #[cfg(feature = "jwt")]
 #[tokio::test]
-async fn jwt_typed_methods_accept_any_requested_audience() {
+async fn jwt_typed_methods_accept_requested_audience_subsets() {
     let mut response = jwt();
     response.svids.push(jwt_entry_with_claims(
-        r#"{"sub":"spiffe://example.org/workload","aud":["ledger","receiver"],"exp":4294967295}"#,
+        r#"{"sub":"spiffe://example.org/workload","aud":["ledger","receiver","receiver"],"exp":4294967295}"#,
         "second",
     ));
     let (client, _server) = client(Responses {
@@ -890,7 +890,11 @@ async fn jwt_typed_methods_accept_any_requested_audience() {
     })
     .await;
     // The first token has `aud` "receiver"; the second has "ledger" and "receiver".
-    for audience in [vec!["receiver"], vec!["payments", "receiver"]] {
+    // Each is a subset of every request.
+    for audience in [
+        vec!["ledger", "receiver"],
+        vec!["receiver", "payments", "ledger"],
+    ] {
         client.fetch_jwt_svid(&audience, None).await.unwrap();
         assert_eq!(
             client
@@ -910,10 +914,19 @@ async fn jwt_typed_methods_accept_any_requested_audience() {
 #[cfg(feature = "jwt")]
 #[tokio::test]
 async fn jwt_typed_methods_reject_unrequested_audience_in_any_position() {
+    // No requested value, a case-changed value, or a requested value next to an
+    // unrequested one.
+    for aud in [r#"["ledger","RECEIVER"]"#, r#"["receiver","ledger"]"#] {
+        jwt_typed_methods_reject_unrequested_audience(aud).await;
+    }
+}
+
+#[cfg(feature = "jwt")]
+async fn jwt_typed_methods_reject_unrequested_audience(aud: &str) {
     let mut response = jwt();
     response.svids.first_mut().unwrap().hint = "first".into();
     response.svids.push(jwt_entry_with_claims(
-        r#"{"sub":"spiffe://example.org/workload","aud":["ledger","RECEIVER"],"exp":4294967295}"#,
+        &format!(r#"{{"sub":"spiffe://example.org/workload","aud":{aud},"exp":4294967295}}"#),
         "second",
     ));
     let id = crate::SpiffeId::new("spiffe://example.org/workload").unwrap();
