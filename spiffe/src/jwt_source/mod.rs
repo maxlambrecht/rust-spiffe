@@ -15,10 +15,13 @@
 //! to stop background tasks.
 //!
 //! Permission denial on the monitored bundle RPC withdraws bundles until a valid complete
-//! bundle response reauthorizes it. Temporary transport failures and rejected updates retain
-//! accepted permission. Denial of an independent JWT issuance request only fails that request;
-//! successful issuance cannot reauthorize the bundle stream. [`JwtSource::state`] exposes the
-//! coherent revision, permission, bundle material, and terminal status.
+//! bundle response reauthorizes it. Temporary transport failures and malformed/over-limit
+//! updates retain accepted permission and bundles. A response with an empty `bundles` map is
+//! rejected and drops the held bundles, as the Workload API requires for empty values, so
+//! JWT-SVID validation fails closed until a valid complete response arrives. Denial of an
+//! independent JWT issuance request only fails that request; successful issuance cannot
+//! reauthorize the bundle stream. [`JwtSource::state`] exposes the coherent revision,
+//! permission, bundle material, update rejection, and terminal status.
 //!
 //! # Startup
 //!
@@ -91,6 +94,6 @@ mod types;
 #[cfg(test)]
 pub(crate) use builder::ReconnectConfig;
 pub use builder::{JwtSourceBuilder, ResourceLimits};
-pub use errors::{JwtSourceError, LimitKind, MetricsErrorKind};
+pub use errors::{JwtSourceError, JwtUpdateRejection, LimitKind, MetricsErrorKind};
 pub use metrics::MetricsRecorder;
 pub use source::{JwtSource, JwtSourceState, JwtSourceUpdates};

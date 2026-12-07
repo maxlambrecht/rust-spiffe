@@ -142,6 +142,63 @@ impl fmt::Display for LimitKind {
     }
 }
 
+/// Reason a JWT bundle response was rejected after initial synchronization.
+///
+/// A rejected response keeps the held bundles, with one exception: `MissingRequiredField` for
+/// `JWTBundlesResponse.bundles` (an empty bundle map) also drops them. The Workload API says to
+/// report and discard a response whose mandatory field is empty (§4.5), and forbids keeping
+/// previously received values after an empty one (§4.4). Check
+/// [`JwtSourceState::is_usable`](crate::jwt_source::JwtSourceState::is_usable) to tell the cases
+/// apart.
+///
+/// This diagnostic contains only a reason category, protocol field name, or limit kind.
+///
+/// Struct variants can gain fields, so patterns need `..`:
+///
+/// ```compile_fail,E0638
+/// use spiffe::jwt_source::JwtUpdateRejection;
+///
+/// fn field(rejection: JwtUpdateRejection) -> Option<&'static str> {
+///     match rejection {
+///         JwtUpdateRejection::MissingRequiredField { field } => Some(field),
+///         JwtUpdateRejection::InvalidResponseField { field } => Some(field),
+///         JwtUpdateRejection::ResourceLimitExceeded { kind } => Some(kind.as_str()),
+///         _ => None,
+///     }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[non_exhaustive]
+pub enum JwtUpdateRejection {
+    /// A mandatory response field was missing or empty.
+    #[error("missing required JWT bundle response field: {field}")]
+    #[non_exhaustive]
+    MissingRequiredField {
+        /// Name of the mandatory protocol field.
+        field: &'static str,
+    },
+    /// A response field failed a structure or consistency check.
+    #[error("invalid JWT bundle response field: {field}")]
+    #[non_exhaustive]
+    InvalidResponseField {
+        /// Name of the invalid protocol field.
+        field: &'static str,
+    },
+    /// A JWT bundle could not be parsed.
+    #[error("invalid JWT bundle")]
+    InvalidBundle,
+    /// A bundle trust domain could not be parsed.
+    #[error("invalid JWT bundle trust domain")]
+    InvalidTrustDomain,
+    /// The update exceeded a configured resource limit.
+    #[error("JWT bundle update exceeded resource limit: {kind}")]
+    #[non_exhaustive]
+    ResourceLimitExceeded {
+        /// The configured limit that was exceeded.
+        kind: LimitKind,
+    },
+}
+
 /// Error kinds for structured metrics reporting.
 ///
 /// Use these stable, low-cardinality labels when recording metrics.

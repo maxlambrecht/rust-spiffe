@@ -153,17 +153,34 @@ impl fmt::Display for LimitKind {
 /// Reason an X.509 update was discarded after initial synchronization.
 ///
 /// This diagnostic contains only a reason category, protocol field name, or limit kind.
+///
+/// Struct variants can gain fields, so patterns need `..`:
+///
+/// ```compile_fail,E0638
+/// use spiffe::x509_source::X509UpdateRejection;
+///
+/// fn field(rejection: X509UpdateRejection) -> Option<&'static str> {
+///     match rejection {
+///         X509UpdateRejection::MissingRequiredField { field } => Some(field),
+///         X509UpdateRejection::InvalidResponseField { field } => Some(field),
+///         X509UpdateRejection::ResourceLimitExceeded { kind } => Some(kind.as_str()),
+///         _ => None,
+///     }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum X509UpdateRejection {
     /// A mandatory response field was missing or empty.
     #[error("missing required X.509 response field: {field}")]
+    #[non_exhaustive]
     MissingRequiredField {
         /// Name of the mandatory protocol field.
         field: &'static str,
     },
     /// A response field failed a structure or consistency check.
     #[error("invalid X.509 response field: {field}")]
+    #[non_exhaustive]
     InvalidResponseField {
         /// Name of the invalid protocol field.
         field: &'static str,
@@ -179,6 +196,7 @@ pub enum X509UpdateRejection {
     InvalidTrustDomain,
     /// The update exceeded a configured resource limit.
     #[error("X.509 update exceeded resource limit: {kind}")]
+    #[non_exhaustive]
     ResourceLimitExceeded {
         /// The configured limit that was exceeded.
         kind: LimitKind,

@@ -39,10 +39,7 @@ pub(super) fn validate_limits(
     Ok(())
 }
 
-/// Validates resource limits and records the appropriate metric if a limit is exceeded.
-///
-/// This is the single authoritative function for limit validation and metric recording.
-/// It ensures that limit violations are recorded exactly once with the correct metric kind.
+/// Validates initial bundle set resource limits and records the metric if a limit is exceeded.
 ///
 /// # Arguments
 ///
@@ -55,7 +52,7 @@ pub(super) fn validate_limits(
 /// Returns `Ok(())` if all limits are satisfied, or `Err(JwtSourceError::ResourceLimitExceeded)`
 /// if any limit is exceeded. When a limit is exceeded, the corresponding metric is recorded
 /// (e.g., `LimitMaxBundles`, `LimitMaxBundleJwksBytes`).
-pub(super) fn validate_limits_and_record_metric(
+fn validate_limits_and_record_metric(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,
     metrics: Option<&dyn MetricsRecorder>,
@@ -82,11 +79,12 @@ pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
     }
 }
 
-/// Validates a JWT bundle set for acceptability (limits).
+/// Validates the first JWT bundle set during initial synchronization.
 ///
-/// This is the single authoritative function for bundle set validation used in both
-/// initial sync and steady-state updates. It ensures consistent validation logic
-/// and correct metric recording.
+/// It rejects an empty set and enforces the resource limits, recording the limit metric.
+/// Steady-state updates are admitted elsewhere: `Inner::apply_update` checks limits and
+/// publishes the rejection, and an empty bundle map from the stream goes to
+/// `Inner::reject_empty_response`, which also drops the held bundles.
 pub(super) fn validate_bundle_set(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,
@@ -95,7 +93,7 @@ pub(super) fn validate_bundle_set(
     if bundle_set.is_empty() {
         return Err(JwtSourceError::Source(
             crate::WorkloadApiError::MissingRequiredField {
-                field: "JWTBundlesResponse.bundles",
+                field: super::source::EMPTY_BUNDLES_FIELD,
             },
         ));
     }

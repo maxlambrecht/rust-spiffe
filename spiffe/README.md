@@ -200,6 +200,19 @@ Permission denial on its bundle stream withdraws JWT bundles with the same
 recovery contract. An independently denied JWT issuance request does not withdraw
 bundles or X.509 material, and issuance success cannot restore withdrawn bundles.
 
+Malformed and over-limit bundle updates are rejected and keep the last accepted
+bundles. A response with an empty `bundles` map, which the client reports as
+`MissingRequiredField`, is also rejected, but `JwtSource` drops its held bundles:
+the Workload API says to discard a response with an empty mandatory field and
+forbids keeping previous values after an empty one. This is the one rejection
+that removes trust. go-spiffe ends in the same state, but installs the empty set
+as a successful update with no error or diagnostic; this crate also records
+`MissingRequiredField` as the rejection. Validation against the source then fails
+closed and `is_healthy()` returns `false` until a valid complete response arrives. SPIRE always includes the
+local trust domain's bundle, so it does not send an empty map. As with `X509Source`,
+`source.state().last_rejection()` and `consecutive_rejections()` report rejected
+responses until the next accepted one.
+
 A ready `JwtSource` holds JWT bundles; it does not imply that the workload can be
 issued a JWT-SVID. For example, a SPIRE agent with `allow_unauthenticated_verifiers`
 enabled serves bundles to unregistered workloads, whose `fetch_jwt_svid` then fails.

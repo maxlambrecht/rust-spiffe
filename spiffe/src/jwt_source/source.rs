@@ -1,6 +1,6 @@
 use super::builder::{JwtSourceBuilder, ReconnectConfig, ResourceLimits};
-use super::errors::{JwtSourceError, MetricsErrorKind};
-use super::limits::validate_bundle_set;
+use super::errors::{JwtSourceError, JwtUpdateRejection, MetricsErrorKind};
+use super::limits::{metric_kind_for_limit, validate_limits};
 use super::metrics::MetricsRecorder;
 use super::supervisor::initial_sync_with_retry;
 use super::types::ClientFactory;
@@ -137,8 +137,13 @@ impl JwtSourceUpdates {
 /// Live source of JWT bundles from the SPIFFE Workload API.
 ///
 /// `JwtSource` performs an initial sync before returning from [`JwtSource::new`] or
-/// [`JwtSourceBuilder::build`]. Updates are applied atomically and can be observed via
-/// [`JwtSource::updated`].
+/// [`JwtSourceBuilder::build`]. Updates are applied atomically and material changes are
+/// signaled via [`JwtSource::updated`]. Malformed and over-limit updates are rejected and
+/// retain the current bundles and revision. A response with an empty `bundles` map is
+/// also rejected (Workload API §4.5), but drops the held bundles (§4.4): the source then holds an
+/// empty set, so JWT-SVID validation fails closed until a valid complete response arrives.
+/// Read [`JwtSource::state`] to see the latest rejection and count since the last accepted
+/// response, including when the bundle revision stays the same.
 ///
 /// During initial sync, `InvalidArgument` from the client factory or the
 /// material stream RPC fails construction without retry. `Unimplemented`
@@ -171,11 +176,17 @@ pub struct JwtSource {
 }
 
 /// Coherent JWT bundle permission and revision, independent of JWT issuance RPCs.
+///
+/// The revision changes on accepted material changes, withdrawal, recovery, and a rejected
+/// empty bundle response that drops permitted bundles. Other rejections change only the
+/// diagnostics, at the same revision. Diagnostics clear on any accepted response.
 #[derive(Clone, Debug)]
 pub struct JwtSourceState {
     bundles: Arc<JwtBundleSet>,
     revision: u64,
     withdrawal: Option<Arc<WorkloadApiError>>,
+    last_rejection: Option<JwtUpdateRejection>,
+    consecutive_rejections: u64,
     closed: bool,
 }
 impl JwtSourceState {
@@ -190,6 +201,21 @@ impl JwtSourceState {
     /// Permission error withdrawing the bundle RPC, if any.
     pub const fn withdrawal(&self) -> Option<&Arc<WorkloadApiError>> {
         self.withdrawal.as_ref()
+    }
+    /// Reason for the latest rejected response since the last accepted response, if any.
+    ///
+    /// Most rejections keep the last accepted bundles. An empty bundle map
+    /// ([`JwtUpdateRejection::MissingRequiredField`]) also drops them; see
+    /// [`JwtUpdateRejection`].
+    pub const fn last_rejection(&self) -> Option<JwtUpdateRejection> {
+        self.last_rejection
+    }
+    /// Number of responses rejected since the last accepted response, saturating at `u64::MAX`.
+    ///
+    /// Transport failures and permission withdrawals leave this count unchanged. An accepted
+    /// response resets it to zero, including a re-delivery of unchanged material.
+    pub const fn consecutive_rejections(&self) -> u64 {
+        self.consecutive_rejections
     }
     /// Current permitted bundles, including after terminal closure.
     ///
@@ -212,7 +238,7 @@ impl JwtSourceState {
 }
 
 pub(super) struct Inner {
-    // Atomically replaced JWT bundles, permission, and revision.
+    // Atomically replaced JWT bundles, permission, revision, and rejection.
     snapshot: ArcSwap<JwtSourceState>,
     limits: ResourceLimits,
 
@@ -381,7 +407,9 @@ impl JwtSource {
     /// The initial sync does not trigger a notification, and neither do re-deliveries
     /// of an unchanged bundle set (e.g. on reconnect after a dropped stream or agent
     /// restart). A byte-identical valid response after withdrawal restores permission
-    /// and advances the sequence.
+    /// and advances the sequence. An empty bundle response that drops permitted bundles
+    /// also advances it. Observe rejection diagnostics through [`Self::state`]. Diagnostic
+    /// changes alone leave this sequence unchanged.
     ///
     /// # Examples
     ///
@@ -411,6 +439,12 @@ impl JwtSource {
     /// - The update supervisor is still running
     /// - The cached [`JwtBundleSet`] has at least one bundle with at least one JWT authority
     ///   (see `JwtBundle::jwt_authorities`)
+    ///
+    /// As for `X509Source::is_healthy`, rejected updates alone do not
+    /// change the result: a malformed or over-limit update keeps the last accepted bundles.
+    /// An empty bundle response drops them, so this method then returns `false` until a
+    /// valid complete response arrives. Use [`JwtSourceState::last_rejection`] and
+    /// [`JwtSourceState::consecutive_rejections`] to alert on rejected updates.
     ///
     /// This does not perform network probes, does not validate that your Workload API client
     /// is still connected or responsive, and does not verify client liveness. It reflects
@@ -746,6 +780,8 @@ impl JwtSource {
                 bundles: initial_bundle_set,
                 revision: 0,
                 withdrawal: None,
+                last_rejection: None,
+                consecutive_rejections: 0,
                 closed: false,
             }),
             cached_client: ArcSwap::from(Arc::new(None)),
@@ -897,6 +933,8 @@ impl JwtSource {
                 bundles: initial_bundle_set,
                 revision: 0,
                 withdrawal: None,
+                last_rejection: None,
+                consecutive_rejections: 0,
                 closed: false,
             }),
             cached_client: ArcSwap::from(Arc::new(None)),
@@ -949,6 +987,9 @@ impl Drop for SupervisorTerminationGuard {
     }
 }
 
+/// Mandatory bundle map of `FetchJWTBundles` responses.
+pub(super) const EMPTY_BUNDLES_FIELD: &str = "JWTBundlesResponse.bundles";
+
 /// Outcome of a successfully validated update.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ApplyUpdateResult {
@@ -975,39 +1016,92 @@ impl Inner {
         &self,
         new_bundle_set: Arc<JwtBundleSet>,
     ) -> Result<ApplyUpdateResult, JwtSourceError> {
-        // validate_bundle_set() already records limit-specific metrics.
-        // We only record UpdateRejected here if validation fails, and the supervisor loop
-        // should NOT record it again to avoid double-counting.
-        match self.validate_bundle_set(&new_bundle_set) {
-            Ok(()) => {
-                // The Workload API re-delivers the current bundle set as the first item on
-                // every new stream (initial sync, reconnect after agent restart, dropped
-                // stream, etc.). Skip the store/notify/record when the incoming bundle set is
-                // identical to what we already hold and remains permitted. Withdrawal
-                // recovery is observable even with identical bytes. This also avoids spurious cache invalidation
-                // for consumers who flush JWKS-derived caches on bundle change.
-                let current = self.snapshot.load_full();
-                if current.withdrawal.is_none()
-                    && current.bundles.as_ref() == new_bundle_set.as_ref()
-                {
-                    return Ok(ApplyUpdateResult::Unchanged);
-                }
-                self.snapshot.store(Arc::new(JwtSourceState {
-                    bundles: new_bundle_set,
-                    revision: current.revision + 1,
-                    withdrawal: None,
-                    closed: false,
-                }));
-                self.notify_update();
-                self.record_update();
-                Ok(ApplyUpdateResult::Applied)
+        if let Err(e) = validate_limits(&new_bundle_set, self.limits) {
+            if let JwtSourceError::ResourceLimitExceeded { kind, .. } = &e {
+                self.publish_rejection(JwtUpdateRejection::ResourceLimitExceeded { kind: *kind });
+                self.record_error(metric_kind_for_limit(*kind));
             }
-            Err(e) => {
-                // Record UpdateRejected for any validation failure (limit metrics already recorded in validate_bundle_set).
-                self.record_error(MetricsErrorKind::UpdateRejected);
-                Err(e)
-            }
+            self.record_error(MetricsErrorKind::UpdateRejected);
+            return Err(e);
         }
+        // The client reports an empty map as `MissingRequiredField`, which the supervisor
+        // handles; this keeps any other caller fail-closed in the same way.
+        if new_bundle_set.is_empty() {
+            let _dropped = self.reject_empty_response();
+            self.record_error(MetricsErrorKind::UpdateRejected);
+            return Err(JwtSourceError::Source(
+                WorkloadApiError::MissingRequiredField {
+                    field: EMPTY_BUNDLES_FIELD,
+                },
+            ));
+        }
+        // The Workload API re-delivers the current bundle set as the first item on
+        // every new stream (initial sync, reconnect after agent restart, dropped
+        // stream, etc.). Skip the store/notify/record when the incoming bundle set is
+        // identical to what we already hold and remains permitted. Withdrawal
+        // recovery is observable even with identical bytes. This also avoids spurious cache invalidation
+        // for consumers who flush JWKS-derived caches on bundle change.
+        let current = self.snapshot.load_full();
+        if current.withdrawal.is_none() && current.bundles.as_ref() == new_bundle_set.as_ref() {
+            if current.last_rejection.is_some() {
+                let mut accepted = current.as_ref().clone();
+                accepted.last_rejection = None;
+                accepted.consecutive_rejections = 0;
+                self.snapshot.store(Arc::new(accepted));
+            }
+            return Ok(ApplyUpdateResult::Unchanged);
+        }
+        self.snapshot.store(Arc::new(JwtSourceState {
+            bundles: new_bundle_set,
+            revision: current.revision + 1,
+            withdrawal: None,
+            last_rejection: None,
+            consecutive_rejections: 0,
+            closed: false,
+        }));
+        self.notify_update();
+        self.record_update();
+        Ok(ApplyUpdateResult::Applied)
+    }
+
+    /// Rejects a response with an empty `bundles` map and drops the held bundles.
+    ///
+    /// The field is mandatory (Workload API §6.2.2), so the response is reported as rejected
+    /// (§4.5: report an error and discard the message).
+    /// Previously received values must not be retained after an empty value (§4.4), so the
+    /// source holds an empty set until a valid complete response, as go-spiffe does. Dropping
+    /// permitted bundles advances the revision and notifies. A withdrawal stays in place: an
+    /// empty response does not reauthorize, and the bundles it hid are dropped silently.
+    ///
+    /// Returns whether held bundles were dropped (`false` when the set was already empty).
+    pub(super) fn reject_empty_response(&self) -> bool {
+        let current = self.snapshot.load_full();
+        let mut rejected = current.as_ref().clone();
+        rejected.last_rejection = Some(JwtUpdateRejection::MissingRequiredField {
+            field: EMPTY_BUNDLES_FIELD,
+        });
+        rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
+        let dropped = !current.bundles.is_empty();
+        let notify = dropped && current.withdrawal.is_none();
+        if dropped {
+            rejected.bundles = Arc::new(JwtBundleSet::new());
+        }
+        if notify {
+            rejected.revision += 1;
+        }
+        self.snapshot.store(Arc::new(rejected));
+        if notify {
+            self.notify_update();
+        }
+        dropped
+    }
+
+    pub(super) fn publish_rejection(&self, reason: JwtUpdateRejection) {
+        let current = self.snapshot.load_full();
+        let mut rejected = current.as_ref().clone();
+        rejected.last_rejection = Some(reason);
+        rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
+        self.snapshot.store(Arc::new(rejected));
     }
 
     pub(super) fn withdraw(&self, error: &WorkloadApiError) {
@@ -1032,13 +1126,6 @@ impl Inner {
     pub(super) fn notify_update(&self) {
         let next = self.update_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let _prev = self.update_tx.send_replace(next);
-    }
-
-    pub(super) fn validate_bundle_set(
-        &self,
-        bundle_set: &JwtBundleSet,
-    ) -> Result<(), JwtSourceError> {
-        validate_bundle_set(bundle_set, self.limits, self.metrics.as_deref())
     }
 }
 
@@ -2143,9 +2230,220 @@ mod tests {
             .apply_update(Arc::new(JwtBundleSet::new()))
             .unwrap_err();
         source.bundle_set().unwrap_err();
+        // The empty response still drops the withdrawn bundles, without a new revision.
+        let state = source.state();
+        assert_eq!(state.revision(), 1);
+        assert_eq!(state.consecutive_rejections(), 1);
+        assert!(state.bundles.is_empty());
         source.inner.cancel.cancel();
         assert!(source.state().is_closed());
         source.state().bundle_set().unwrap_err();
+    }
+
+    /// Feeds one stream of items through the supervisor's update loop.
+    async fn run_stream(source: &JwtSource, items: Vec<Result<JwtBundleSet, WorkloadApiError>>) {
+        let mut stream = futures::stream::iter(items);
+        let _result = source
+            .inner
+            .process_stream_updates(&mut stream, &CancellationToken::new(), 0)
+            .await;
+    }
+
+    /// The error the client returns for `JWTBundlesResponse { bundles: {} }`.
+    const fn empty_response() -> WorkloadApiError {
+        WorkloadApiError::MissingRequiredField {
+            field: EMPTY_BUNDLES_FIELD,
+        }
+    }
+
+    const EMPTY_REJECTION: JwtUpdateRejection = JwtUpdateRejection::MissingRequiredField {
+        field: "JWTBundlesResponse.bundles",
+    };
+
+    #[tokio::test]
+    async fn empty_response_drops_bundles_and_same_stream_recovers() {
+        let metrics = Arc::new(TestMetricsRecorder::new());
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            Some(Arc::<TestMetricsRecorder>::clone(&metrics)),
+        );
+        let updates = source.updated();
+
+        run_stream(&source, vec![Err(empty_response()), Err(empty_response())]).await;
+        let state = source.state();
+        assert_eq!(state.last_rejection(), Some(EMPTY_REJECTION));
+        assert_eq!(state.consecutive_rejections(), 2);
+        assert_eq!((state.revision(), updates.last()), (1, 1));
+        assert!(state.bundle_set().unwrap().is_empty());
+        assert!(!state.is_usable());
+        assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 2);
+
+        // The stream stays open after an empty response; a later item on it recovers.
+        run_stream(
+            &source,
+            vec![
+                Err(empty_response()),
+                Ok(create_test_bundle_set().as_ref().clone()),
+            ],
+        )
+        .await;
+        let state = source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!(state.consecutive_rejections(), 0);
+        assert_eq!((state.revision(), updates.last()), (2, 2));
+        assert!(state.is_usable());
+    }
+
+    #[tokio::test]
+    async fn parser_errors_are_classified_and_retain_bundles() {
+        let initial = create_test_bundle_set();
+        let source = JwtSource::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        let bundle_error: WorkloadApiError =
+            JwtBundle::from_jwt_authorities(TrustDomain::new("example.org").unwrap(), b"not json")
+                .unwrap_err()
+                .into();
+        let trust_domain_error: WorkloadApiError =
+            TrustDomain::try_from("Bad Domain").unwrap_err().into();
+        for (count, (error, reason)) in [
+            (bundle_error, JwtUpdateRejection::InvalidBundle),
+            (trust_domain_error, JwtUpdateRejection::InvalidTrustDomain),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            run_stream(&source, vec![Err(error)]).await;
+            let state = source.state();
+            assert_eq!(state.last_rejection(), Some(reason));
+            assert_eq!(state.consecutive_rejections(), count as u64 + 1);
+            assert_eq!(state.revision(), 0);
+            assert!(Arc::ptr_eq(&state.bundle_set().unwrap(), &initial));
+        }
+
+        // A transport error neither counts nor clears the diagnostic.
+        run_stream(&source, vec![Err(WorkloadApiError::EmptyResponse)]).await;
+        let state = source.state();
+        assert_eq!(
+            state.last_rejection(),
+            Some(JwtUpdateRejection::InvalidTrustDomain)
+        );
+        assert_eq!(state.consecutive_rejections(), 2);
+    }
+
+    #[tokio::test]
+    async fn empty_response_then_withdrawal_recovers_on_valid_response() {
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        let updates = source.updated();
+
+        run_stream(
+            &source,
+            vec![
+                Err(empty_response()),
+                Err(WorkloadApiError::NoIdentityIssued),
+            ],
+        )
+        .await;
+        let state = source.state();
+        assert_eq!((state.revision(), updates.last()), (2, 2));
+        assert!(state.withdrawal().is_some());
+        state.bundle_set().unwrap_err();
+        // The rejection survives the withdrawal, as in `X509SourceState`.
+        assert_eq!(state.last_rejection(), Some(EMPTY_REJECTION));
+        assert_eq!(state.consecutive_rejections(), 1);
+
+        run_stream(&source, vec![Ok(create_test_bundle_set().as_ref().clone())]).await;
+        let state = source.state();
+        assert_eq!((state.revision(), updates.last()), (3, 3));
+        assert!(state.withdrawal().is_none());
+        assert_eq!(state.last_rejection(), None);
+        assert!(state.is_usable());
+    }
+
+    #[test]
+    fn empty_response_reports_whether_it_dropped_bundles() {
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        assert!(
+            source.inner.reject_empty_response(),
+            "held bundles are dropped"
+        );
+        assert!(
+            !source.inner.reject_empty_response(),
+            "nothing left to drop"
+        );
+
+        // Under a withdrawal the held bundles are still dropped, without a new revision.
+        assert_eq!(
+            source.inner.apply_update(create_test_bundle_set()).unwrap(),
+            ApplyUpdateResult::Applied
+        );
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        let revision = source.state().revision();
+        assert!(source.inner.reject_empty_response());
+        assert!(!source.inner.reject_empty_response());
+        assert_eq!(source.state().revision(), revision);
+    }
+
+    #[test]
+    fn over_limit_update_retains_bundles_until_an_accepted_update() {
+        let initial = create_test_bundle_set();
+        let source = JwtSource::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits {
+                max_bundles: Some(1),
+                max_bundle_jwks_bytes: None,
+            },
+            None,
+        );
+        let mut oversized = initial.as_ref().clone();
+        let mut other = JwtBundle::new(TrustDomain::new("other.org").unwrap());
+        other.add_jwt_authority(jwk_with_kid("kid-2"));
+        oversized.add_bundle(other);
+
+        for count in [1, 2] {
+            source
+                .inner
+                .apply_update(Arc::new(oversized.clone()))
+                .unwrap_err();
+            let state = source.state();
+            assert_eq!(
+                state.last_rejection(),
+                Some(JwtUpdateRejection::ResourceLimitExceeded {
+                    kind: super::super::errors::LimitKind::MaxBundles,
+                })
+            );
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(state.revision(), 0);
+            assert!(Arc::ptr_eq(&state.bundle_set().unwrap(), &initial));
+        }
+        assert_eq!(source.updated().last(), 0);
+
+        // An unchanged re-delivery is accepted and clears the diagnostic.
+        assert_eq!(
+            source.inner.apply_update(create_test_bundle_set()).unwrap(),
+            ApplyUpdateResult::Unchanged
+        );
+        let state = source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!(state.consecutive_rejections(), 0);
+        assert_eq!(state.revision(), 0);
+        assert_eq!(source.updated().last(), 0);
     }
 }
 
