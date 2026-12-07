@@ -2108,7 +2108,9 @@ name = "spiffe-rustls-grpc-examples"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "futures",
  "prost",
+ "rustls",
  "spiffe",
  "spiffe-rustls",
  "tokio",
@@ -2116,6 +2118,7 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tonic-rustls",
+ "tower",
 ]
 
 [[package]]

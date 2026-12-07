@@ -14,6 +14,9 @@ spiffe = { version = "0.19", path = "../spiffe", features = ["x509-source"] }
 # tonic-rustls enables rustls's `ring` backend, so use ring here too.
 spiffe-rustls = { version = "0.11", path = "../spiffe-rustls", default-features = false, features = ["ring"] }
 
+# The examples pass rustls's ring provider explicitly.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
 # gRPC stack
 tonic = { version = "0.14", features = ["transport"] }
 tonic-rustls = "0.3.0"
@@ -22,6 +25,13 @@ prost = "0.14"
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 env_logger = "0.11.8"
+
+[dev-dependencies]
+# Turns on aws-lc-rs next to ring, as a repository-root build does through
+# feature unification, so the test sees both backends compiled in.
+spiffe-rustls = { version = "0.11", path = "../spiffe-rustls", default-features = false, features = ["aws-lc-rs"] }
+futures = { version = "0.3", default-features = false }
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

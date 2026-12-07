@@ -1,7 +1,12 @@
 #![expect(missing_docs, reason = "example")]
+#![cfg_attr(
+    test,
+    allow(unused_crate_dependencies, reason = "dev-dependencies serve the tests")
+)]
 
 use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
+use std::sync::Arc;
 use tonic::transport::Uri;
 use tonic::Request;
 use tonic_rustls::channel::Channel;
@@ -33,6 +38,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
     let source = X509Source::new().await?;
 
+    // Choose the crypto provider. tonic-rustls enables rustls's `ring`, and a
+    // workspace build can also enable `aws-lc-rs`; with both compiled in,
+    // spiffe-rustls has no single fallback and would return NoCryptoProvider.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+
     // Example 1: Authorization by exact SPIFFE IDs
     // Only accept connections to servers with these specific SPIFFE IDs.
     // Pass string literals directly - exact() will convert them.
@@ -55,6 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // - Trust Domain Policy: only trust certificates from the allowed trust domains
     // - ALPN: HTTP/2 (required for gRPC)
     let client_cfg = mtls_client(source.clone(), authorizer::exact(allowed_server_ids)?)
+        .crypto_provider(provider)
         .trust_domain_policy(trust_domain_policy)
         .alpn_protocols([b"h2"])
         .build()?;
