@@ -1108,7 +1108,10 @@ impl JwtSvid {
 /// JWT tokens with large audience arrays. A typical JWT-SVID has 1-3 audience values.
 /// A limit of 32 is conservative and sufficient for legitimate use cases while preventing
 /// resource exhaustion from adversarial or malformed tokens.
-const MAX_JWT_AUDIENCE_COUNT: usize = 32;
+///
+/// Parsing rejects a token whose `aud` has more values. JWT-SVID fetches reject a
+/// request for more audiences before sending it, since the token could not be parsed.
+pub const MAX_JWT_AUDIENCE_COUNT: usize = 32;
 
 // Deserialize 'aud' claim being either a String or a sequence of strings.
 // Enforces MAX_JWT_AUDIENCE_COUNT during deserialization to prevent DoS attacks.

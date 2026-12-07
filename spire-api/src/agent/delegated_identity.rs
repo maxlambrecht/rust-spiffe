@@ -20,6 +20,7 @@ use crate::pb::spire::api::types::Jwtsvid as ProtoJwtSvid;
 use crate::selectors::Selector;
 
 use spiffe::constants::DEFAULT_SVID;
+use spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT;
 use spiffe::transport::{Endpoint, TransportError};
 use spiffe::{
     JwtBundle, JwtBundleError, JwtBundleSet, JwtSvid, JwtSvidError, SpiffeId, SpiffeIdError,
@@ -91,6 +92,28 @@ pub enum DelegatedIdentityError {
         trust_domain: TrustDomain,
     },
 
+    /// The response omitted a required field, or it is empty.
+    ///
+    /// A `FetchJWTSVIDs` response with no JWT-SVID is reported with the field
+    /// `FetchJWTSVIDsResponse.svids`, as `spiffe` reports an empty Workload API
+    /// JWT-SVID response.
+    #[error("Delegated Identity API response is missing required field: {field}")]
+    MissingRequiredField {
+        /// The protocol field that was absent or empty.
+        field: &'static str,
+    },
+
+    /// A present response field violates a structure or consistency requirement.
+    ///
+    /// Only the field path is reported; response values may contain credentials.
+    /// A JWT-SVID whose `aud` holds a value the caller did not request is reported
+    /// with the field `JWTSVID.token.aud`.
+    #[error("Delegated Identity API response has invalid field: {field}")]
+    InvalidResponseField {
+        /// The malformed protocol field.
+        field: &'static str,
+    },
+
     /// Failed to parse a SPIFFE identifier.
     #[error("SPIFFE ID error: {0}")]
     SpiffeId(#[from] SpiffeIdError),
@@ -125,6 +148,14 @@ impl fmt::Debug for DelegatedIdentityError {
             Self::DuplicateTrustDomain { trust_domain } => f
                 .debug_struct("DuplicateTrustDomain")
                 .field("trust_domain", trust_domain)
+                .finish(),
+            Self::MissingRequiredField { field } => f
+                .debug_struct("MissingRequiredField")
+                .field("field", field)
+                .finish(),
+            Self::InvalidResponseField { field } => f
+                .debug_struct("InvalidResponseField")
+                .field("field", field)
                 .finish(),
             Self::SpiffeId(inner) => f.debug_tuple("SpiffeId").field(inner).finish(),
             Self::InvalidRequest(inner) => f.debug_tuple("InvalidRequest").field(inner).finish(),
@@ -265,6 +296,17 @@ pub enum DelegateAttestationRequestError {
     /// The audience list is empty or contains an empty value.
     #[error("JWT-SVID audience must contain at least one non-empty value")]
     EmptyAudience,
+    /// The audience list has more values than a JWT-SVID's `aud` may hold
+    /// (`spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT`), so the returned token could
+    /// not be parsed.
+    #[error(
+        "JWT-SVID audience list has {count} values; at most {MAX_JWT_AUDIENCE_COUNT} are supported"
+    )]
+    #[non_exhaustive]
+    TooManyAudiences {
+        /// The number of requested audience values.
+        count: usize,
+    },
 }
 
 /// Constructors
@@ -528,27 +570,45 @@ impl DelegatedIdentityClient {
     /// that can be used to disambiguate which SVID to use when multiple identities are
     /// returned. Empty hints from the API are mapped to [`None`].
     ///
+    /// Every value in every token's `aud` must be one of the requested audiences,
+    /// as for `spiffe::WorkloadApiClient`'s JWT-SVID fetches. A token for a subset
+    /// of the request is accepted. The tokens are parsed without local signature
+    /// verification.
+    ///
     /// For a PID request, track the target process until the RPC returns.
     /// If it exits or its PID is reused, discard any in-flight response.
     ///
     /// # Arguments
     ///
-    /// * `audience`  - A non-empty list of non-empty audiences to include in the JWT token.
+    /// * `audience`  - A non-empty list of non-empty audiences to include in the JWT token,
+    ///   in any form `spiffe`'s JWT-SVID fetches take (`["a", "b"]`, `&vec`, an iterator).
     /// * `attest_type` - PID or selectors identifying the workload to attest.
     ///
     /// # Errors
     ///
     /// Returns [`DelegatedIdentityError::InvalidRequest`] containing
     /// [`DelegateAttestationRequestError::EmptyAudience`] if the audience list is
-    /// empty or contains an empty value. This validation occurs before contacting
-    /// the API. Errors also occur if the API request fails or the response cannot
+    /// empty or contains an empty value, or
+    /// [`DelegateAttestationRequestError::TooManyAudiences`] if it has more than
+    /// `spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT` values. This validation occurs
+    /// before contacting the API.
+    ///
+    /// Returns [`DelegatedIdentityError::MissingRequiredField`] if the response has
+    /// no JWT-SVID, and [`DelegatedIdentityError::InvalidResponseField`] with the
+    /// field `JWTSVID.token.aud` if a token's `aud` holds a value that was not
+    /// requested. Errors also occur if the API request fails or a token cannot
     /// be parsed.
-    pub async fn fetch_jwt_svids<T: AsRef<str> + Sync + ToString>(
+    pub async fn fetch_jwt_svids<I>(
         &self,
-        audience: &[T],
+        audience: I,
         attest_type: DelegateAttestationRequest,
-    ) -> Result<Vec<JwtSvid>, DelegatedIdentityError> {
+    ) -> Result<Vec<JwtSvid>, DelegatedIdentityError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
         let request = make_jwtsvid_request(audience, attest_type)?;
+        let requested_audience = request.audience.clone();
 
         let resp = self
             .client
@@ -558,8 +618,13 @@ impl DelegatedIdentityClient {
             .map_err(status_error)?
             .into_inner()
             .svids;
+        if resp.is_empty() {
+            return Err(DelegatedIdentityError::MissingRequiredField {
+                field: "FetchJWTSVIDsResponse.svids",
+            });
+        }
 
-        Self::parse_jwt_svid_from_grpc_response(resp)
+        Self::parse_jwt_svid_from_grpc_response(resp, &requested_audience)
     }
 
     /// Watches the stream of [`JwtBundleSet`] updates.
@@ -666,11 +731,24 @@ impl DelegatedIdentityClient {
 
     fn parse_jwt_svid_from_grpc_response(
         svids: Vec<ProtoJwtSvid>,
+        requested_audience: &[String],
     ) -> Result<Vec<JwtSvid>, DelegatedIdentityError> {
         svids
             .into_iter()
             .map(|r| {
                 let mut svid = JwtSvid::parse_insecure(&r.token)?;
+                // Every audience must have been requested, so the token cannot also
+                // be replayed to a receiver the caller did not name. Same rule as
+                // spiffe's Workload API client; stricter than go-spiffe's overlap.
+                if !svid
+                    .audience()
+                    .iter()
+                    .all(|aud| requested_audience.contains(aud))
+                {
+                    return Err(DelegatedIdentityError::InvalidResponseField {
+                        field: "JWTSVID.token.aud",
+                    });
+                }
                 if !r.hint.is_empty() {
                     svid = svid.with_hint(Arc::<str>::from(r.hint));
                 }
@@ -755,13 +833,25 @@ fn make_x509svid_request(attest_type: DelegateAttestationRequest) -> SubscribeTo
     }
 }
 
-fn make_jwtsvid_request<T: AsRef<str> + ToString>(
-    audience: &[T],
+fn make_jwtsvid_request<I>(
+    audience: I,
     attest_type: DelegateAttestationRequest,
-) -> Result<FetchJwtsviDsRequest, DelegateAttestationRequestError> {
-    let audience: Vec<_> = audience.iter().map(ToString::to_string).collect();
+) -> Result<FetchJwtsviDsRequest, DelegateAttestationRequestError>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    let audience: Vec<String> = audience
+        .into_iter()
+        .map(|a| a.as_ref().to_owned())
+        .collect();
     if audience.is_empty() || audience.iter().any(String::is_empty) {
         return Err(DelegateAttestationRequestError::EmptyAudience);
+    }
+    if audience.len() > MAX_JWT_AUDIENCE_COUNT {
+        return Err(DelegateAttestationRequestError::TooManyAudiences {
+            count: audience.len(),
+        });
     }
 
     Ok(match attest_type {
@@ -827,23 +917,26 @@ mod tests {
 
     #[test]
     fn delegated_jwt_svids_preserve_order_and_hints() {
-        let svids = DelegatedIdentityClient::parse_jwt_svid_from_grpc_response(vec![
-            ProtoJwtSvid {
-                token: JWT_TOKEN.to_owned(),
-                hint: "internal".to_owned(),
-                ..Default::default()
-            },
-            ProtoJwtSvid {
-                token: JWT_TOKEN.to_owned(),
-                hint: "external".to_owned(),
-                ..Default::default()
-            },
-            ProtoJwtSvid {
-                token: JWT_TOKEN.to_owned(),
-                hint: String::new(),
-                ..Default::default()
-            },
-        ])
+        let svids = DelegatedIdentityClient::parse_jwt_svid_from_grpc_response(
+            vec![
+                ProtoJwtSvid {
+                    token: JWT_TOKEN.to_owned(),
+                    hint: "internal".to_owned(),
+                    ..Default::default()
+                },
+                ProtoJwtSvid {
+                    token: JWT_TOKEN.to_owned(),
+                    hint: "external".to_owned(),
+                    ..Default::default()
+                },
+                ProtoJwtSvid {
+                    token: JWT_TOKEN.to_owned(),
+                    hint: String::new(),
+                    ..Default::default()
+                },
+            ],
+            &["aud1".to_owned()],
+        )
         .expect("delegated JWT SVIDs should parse");
 
         assert_eq!(svids.len(), 3);
@@ -856,6 +949,33 @@ mod tests {
             Some("external")
         );
         assert_eq!(svids.get(2).expect("third JWT-SVID").hint(), None);
+    }
+
+    #[test]
+    fn delegated_jwt_svids_reject_an_unrequested_audience() {
+        // JWT_TOKEN's `aud` is "aud1".
+        let err = DelegatedIdentityClient::parse_jwt_svid_from_grpc_response(
+            vec![ProtoJwtSvid {
+                token: JWT_TOKEN.to_owned(),
+                ..Default::default()
+            }],
+            &["receiver".to_owned()],
+        )
+        .expect_err("a token for another audience must be rejected");
+
+        assert!(
+            matches!(
+                err,
+                DelegatedIdentityError::InvalidResponseField {
+                    field: "JWTSVID.token.aud"
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Delegated Identity API response has invalid field: JWTSVID.token.aud"
+        );
     }
 
     #[test]

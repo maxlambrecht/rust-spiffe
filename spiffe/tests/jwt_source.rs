@@ -185,13 +185,13 @@ mod integration_tests_jwt_source {
 
     #[tokio::test]
     #[ignore = "requires running SPIFFE Workload API"]
-    async fn test_fetch_jwt_svid_with_id() {
+    async fn test_fetch_jwt_svid_for() {
         let source = get_source().await;
         let audience = vec!["test-audience".to_string()];
         let svid = source
-            .fetch_jwt_svid_with_id(&audience, Some(&spiffe_id_1()))
+            .fetch_jwt_svid_for(&audience, &spiffe_id_1())
             .await
-            .expect("Failed to get JWT SVID with ID");
+            .expect("Failed to get JWT SVID for ID");
 
         assert_eq!(svid.spiffe_id(), &spiffe_id_1());
         assert!(!svid.token().is_empty(), "JWT token should not be empty");
@@ -580,19 +580,17 @@ mod integration_tests_jwt_source {
 
     #[tokio::test]
     #[ignore = "requires running SPIFFE Workload API"]
-    async fn test_fetch_jwt_svid_with_id_after_shutdown() {
+    async fn test_fetch_jwt_svid_for_after_shutdown() {
         let source = get_source().await;
         source.shutdown().await;
 
         let audience = vec!["test-audience".to_string()];
-        let result = source
-            .fetch_jwt_svid_with_id(&audience, Some(&spiffe_id_1()))
-            .await;
+        let result = source.fetch_jwt_svid_for(&audience, &spiffe_id_1()).await;
 
         // Should fail after shutdown
         assert!(
             result.is_err(),
-            "fetch_jwt_svid_with_id() should fail after shutdown"
+            "fetch_jwt_svid_for() should fail after shutdown"
         );
     }
 }

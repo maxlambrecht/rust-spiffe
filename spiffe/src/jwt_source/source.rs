@@ -8,6 +8,7 @@ use crate::bundle::BundleSource;
 use crate::observability::error_chain;
 use crate::prelude::{debug, warn};
 use crate::transport::{GrpcStatusCode, TransportError};
+use crate::workload_api::client::requested_audience;
 use crate::workload_api::supervisor_common::{with_initial_deadline, SourceOwner, SupervisorTask};
 use crate::workload_api::WorkloadApiClient;
 use crate::{JwtBundle, JwtBundleSet, JwtSvid, SpiffeId, TrustDomain, WorkloadApiError};
@@ -537,18 +538,29 @@ impl JwtSource {
         self.bundle_for_trust_domain(td).ok().flatten()
     }
 
-    /// Fetches a JWT SVID for the given audience.
+    /// Fetches a JWT SVID for the given audience, for the workload's default identity.
     ///
     /// Unlike X.509 SVIDs which are streamed continuously, JWT SVIDs are fetched
     /// on-demand with specific audiences. This method asks the Workload API for
-    /// all authorized identities and returns the first parsed JWT SVID in response order.
+    /// all identities the workload is entitled to and returns the first parsed
+    /// JWT SVID in response order. To ask for one identity, use
+    /// [`Self::fetch_jwt_svid_for`]. [`WorkloadApiClient::fetch_jwt_svid`] takes
+    /// the same arguments.
+    ///
+    /// Every value in every token's `aud` must be one of the requested audiences.
+    /// The tokens are parsed without local signature verification.
+    ///
+    /// This method retries once if the request fails with a transient
+    /// transport or status error. The retry recreates the cached client.
     ///
     /// # Errors
     ///
     /// Returns a [`JwtSourceError`] if:
     /// - the source is closed
-    /// - `audience` is empty
-    /// - the Workload API request fails
+    /// - `audience` is empty, holds an empty value, or has more than
+    ///   [`MAX_JWT_AUDIENCE_COUNT`](crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT) values
+    ///   (no request is sent)
+    /// - the Workload API request fails (after retry)
     /// - no SVID is returned, a token cannot be parsed, or a token's `aud` holds a
     ///   value that was not requested
     ///
@@ -571,29 +583,31 @@ impl JwtSource {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        self.fetch_jwt_svid_with_id(audience, None).await
+        self.fetch_first_jwt_svid(audience, None).await
     }
 
-    /// Fetches a JWT SVID for the given audience and optional SPIFFE ID.
+    /// Fetches a JWT SVID for the given audience, for the identity `spiffe_id`.
     ///
-    /// If `spiffe_id` is `None`, the request asks for all authorized identities.
-    /// This method parses every entry and returns the first in response order.
-    /// If an ID is supplied, every token's subject must match it, including on retry.
+    /// The request asks for `spiffe_id` only. Every token's subject must match it,
+    /// including on retry, and every value in every token's `aud` must be one of
+    /// the requested audiences. This method returns the first token in response
+    /// order. [`WorkloadApiClient::fetch_jwt_svid_for`] takes the same arguments.
     /// The tokens are parsed without local signature verification.
     ///
-    /// This method automatically retries once if the initial request fails with a transient
-    /// transport/status error. On retry, the cached client is recreated to handle transient
-    /// connection issues.
+    /// This method retries once if the request fails with a transient
+    /// transport or status error. The retry recreates the cached client.
     ///
     /// # Errors
     ///
     /// Returns a [`JwtSourceError`] if:
     /// - the source is closed
-    /// - `audience` is empty
+    /// - `audience` is empty, holds an empty value, or has more than
+    ///   [`MAX_JWT_AUDIENCE_COUNT`](crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT) values
+    ///   (no request is sent)
     /// - the Workload API request fails (after retry)
     /// - the response is empty, a token cannot be parsed, a token's `aud` holds a
-    ///   value that was not requested, or a token's subject differs from the
-    ///   requested SPIFFE ID
+    ///   value that was not requested, or a token's subject differs from
+    ///   `spiffe_id`
     ///
     /// # Examples
     ///
@@ -602,12 +616,95 @@ impl JwtSource {
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let source = JwtSource::new().await?;
     ///
-    /// // Fetch for a specific SPIFFE ID
     /// let spiffe_id = "spiffe://example.org/myservice".parse()?;
-    /// let jwt_svid = source.fetch_jwt_svid_with_id(&["service-a"], Some(&spiffe_id)).await?;
+    /// let jwt_svid = source.fetch_jwt_svid_for(&["service-a"], &spiffe_id).await?;
     /// # Ok(())
     /// # }
+    /// ```
+    pub async fn fetch_jwt_svid_for<I>(
+        &self,
+        audience: I,
+        spiffe_id: &SpiffeId,
+    ) -> Result<JwtSvid, JwtSourceError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.fetch_first_jwt_svid(audience, Some(spiffe_id)).await
+    }
+
+    /// Fetches a JWT SVID for the given audience and optional SPIFFE ID.
+    ///
+    /// `None` calls [`Self::fetch_jwt_svid`] and `Some(id)` calls
+    /// [`Self::fetch_jwt_svid_for`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of the method it calls.
+    ///
+    /// # Migration
+    ///
+    /// ```no_run
+    /// # async fn example(
+    /// #     source: &spiffe::JwtSource,
+    /// #     id: &spiffe::SpiffeId,
+    /// # ) -> Result<(), spiffe::JwtSourceError> {
+    /// // Was: source.fetch_jwt_svid_with_id(["service-a"], None)
+    /// let default = source.fetch_jwt_svid(["service-a"]).await?;
+    /// // Was: source.fetch_jwt_svid_with_id(["service-a"], Some(id))
+    /// let for_id = source.fetch_jwt_svid_for(["service-a"], id).await?;
+    /// # let _ = (default, for_id);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Existing calls still build, with a deprecation warning:
+    ///
+    /// ```no_run
+    /// #![allow(deprecated)]
+    /// async fn example(
+    ///     source: &spiffe::JwtSource,
+    ///     id: &spiffe::SpiffeId,
+    /// ) -> Result<(), spiffe::JwtSourceError> {
+    ///     let _ = source.fetch_jwt_svid_with_id(["service-a"], None).await?;
+    ///     let _ = source.fetch_jwt_svid_with_id(["service-a"], Some(id)).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// and fail to build where deprecation warnings are denied:
+    ///
+    /// ```compile_fail
+    /// #![deny(deprecated)]
+    /// async fn example(
+    ///     source: &spiffe::JwtSource,
+    ///     id: &spiffe::SpiffeId,
+    /// ) -> Result<(), spiffe::JwtSourceError> {
+    ///     let _ = source.fetch_jwt_svid_with_id(["service-a"], None).await?;
+    ///     let _ = source.fetch_jwt_svid_with_id(["service-a"], Some(id)).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    #[deprecated(
+        since = "0.20.0",
+        note = "use `fetch_jwt_svid(audience)` for the default identity or `fetch_jwt_svid_for(audience, &spiffe_id)` for one SPIFFE ID"
+    )]
     pub async fn fetch_jwt_svid_with_id<I>(
+        &self,
+        audience: I,
+        spiffe_id: Option<&SpiffeId>,
+    ) -> Result<JwtSvid, JwtSourceError>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        match spiffe_id {
+            None => self.fetch_jwt_svid(audience).await,
+            Some(spiffe_id) => self.fetch_jwt_svid_for(audience, spiffe_id).await,
+        }
+    }
+
+    async fn fetch_first_jwt_svid<I>(
         &self,
         audience: I,
         spiffe_id: Option<&SpiffeId>,
@@ -618,22 +715,23 @@ impl JwtSource {
     {
         self.assert_open()?;
 
-        // Collect audience into Vec to allow reuse on retry
-        let audience_vec: Vec<String> = audience
-            .into_iter()
-            .map(|a| a.as_ref().to_string())
-            .collect();
+        // The caller's error is returned before a client is created. The list is
+        // kept for the retry.
+        let audience = requested_audience(audience).map_err(JwtSourceError::FetchJwtSvid)?;
 
         let client = self.inner.get_or_recreate_client().await?;
 
-        match client.fetch_jwt_svid(&audience_vec, spiffe_id).await {
+        match client
+            .fetch_first_jwt_svid(audience.clone(), spiffe_id)
+            .await
+        {
             Ok(svid) => Ok(svid),
             Err(e) if is_retryable_jwt_fetch_error(&e) => {
                 debug!("JWT-SVID fetch failed with retryable Workload API error; recreating client and retrying once: error={}", error_chain(&e));
                 self.assert_open()?; // Check if closed before retry
                 let new_client = self.inner.recreate_client().await?;
                 new_client
-                    .fetch_jwt_svid(&audience_vec, spiffe_id)
+                    .fetch_first_jwt_svid(audience, spiffe_id)
                     .await
                     .map_err(JwtSourceError::FetchJwtSvid)
             }
@@ -1341,7 +1439,7 @@ mod tests {
         let spiffe_id = SpiffeId::new("spiffe://example.org/service").unwrap();
         let result = test_source
             .source
-            .fetch_jwt_svid_with_id(["aud1"], Some(&spiffe_id))
+            .fetch_jwt_svid_for(["aud1"], &spiffe_id)
             .await;
         (result, test_source)
     }

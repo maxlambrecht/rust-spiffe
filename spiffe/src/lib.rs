@@ -49,7 +49,7 @@
 //! use spiffe::WorkloadApiClient;
 //!
 //! let client = WorkloadApiClient::connect_env().await?;
-//! let _jwt_svid = client.fetch_jwt_svid(&["audience"], None).await?;
+//! let _jwt_svid = client.fetch_jwt_svid(&["audience"]).await?;
 //! # Ok(())
 //! # }
 //! ```
