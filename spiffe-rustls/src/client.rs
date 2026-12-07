@@ -8,7 +8,7 @@ use spiffe::X509Source;
 use std::sync::Arc;
 
 /// Function type for customizing a `ClientConfig`.
-type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send>;
+type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send + Sync>;
 
 /// Builds a [`rustls::ClientConfig`] backed by a live SPIFFE `X509Source`.
 ///
@@ -291,7 +291,7 @@ impl ClientConfigBuilder {
     #[must_use]
     pub fn config_customizer<F>(mut self, customizer: F) -> Self
     where
-        F: FnOnce(&mut ClientConfig) + Send + 'static,
+        F: FnOnce(&mut ClientConfig) + Send + Sync + 'static,
     {
         self.config_customizer = Some(Box::new(customizer));
         self
@@ -302,7 +302,7 @@ impl ClientConfigBuilder {
     #[must_use]
     pub fn with_config_customizer<F>(self, customizer: F) -> Self
     where
-        F: FnOnce(&mut ClientConfig) + Send + 'static,
+        F: FnOnce(&mut ClientConfig) + Send + Sync + 'static,
     {
         self.config_customizer(customizer)
     }
