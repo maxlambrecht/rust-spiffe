@@ -6,8 +6,9 @@ These are public test credentials, derived deterministically from labels in
 Ed25519 keys and signatures produce byte-for-byte reproducible fixtures.
 
 Verification time is **2030-01-01 00:00:00 UTC** (Unix 1893456000). Certificates
-are valid from 2025-01-01 through 2035-01-01, except `leaf-expired.der`, which
-expires in 2029. No test uses wall time or validity sleeps.
+are valid from 2025-01-01 through 2035-01-01, except `leaf-expired.der` and
+`root-expired.der`, which expire on 2029-01-01, and `root-not-yet-valid.der`,
+valid from 2031-01-01. No test uses wall time or validity sleeps.
 
 All leaves use the same key (`leaf.pkcs8`) and normally identify
 `spiffe://example.org/workload`. Every issuer variant named `issuer-*` has the
@@ -17,6 +18,15 @@ any variant, independently of that variant's KU eligibility or higher path.
 | Fixtures                                                      | Property                                                                                          |
 |---------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
 | `root.der`, `root-b.der`                                      | Independent explicit trust anchors                                                                |
+| `root-expired.der`, `root-not-yet-valid.der`                  | `root` subject and key, expired or not yet valid at the verification time                         |
+| `root-not-ca.der`, `root-no-basic-constraints.der`            | `root` subject and key, BC with cA=false, or no BC                                                |
+| `root-malformed-basic-constraints.der`                        | `root` subject and key, BOOLEAN instead of the BC SEQUENCE                                        |
+| `root-digital-signature.der`, `root-missing-ku.der`           | `root` subject and key, KU digitalSignature only, or no KU (eligible)                             |
+| `root-ber-ca.der`                                             | `root` subject and key, cA TRUE encoded as the BER BOOLEAN 0x01                                   |
+| `root-expired-name-constraints.der`                           | `root` subject and key, expired, excludes DNS name blocked.example                                |
+| `root-v1.der`, `root-v2.der`                                  | `root` re-signed as version 1 (eligible) or version 2, without extensions                         |
+| `root-empty-ku.der`, `root-nonminimal-ku.der`                 | `root` subject and key, KU `03 01 00` (no bits) or `03 02 00 06` (non-minimal)                    |
+| `root-pathlen.der`                                            | `root` subject and key, pathLenConstraint=1 (eligible)                                            |
 | `issuer-good.der`                                             | Critical KU: keyCertSign + cRLSign                                                                |
 | `issuer-key-cert-sign.der`                                    | Critical KU: keyCertSign only                                                                     |
 | `issuer-good-noncritical.der`                                 | Noncritical signing-permitted KU                                                                  |
@@ -54,7 +64,10 @@ to `leaf-basic-constraints.der` (including the matching key, issuer, and explici
 serverAuth/clientAuth EKU). The positive control has cA=false.
 
 Tests are in `src/verifier/issuer_key_usage_tests.rs` and its nested
-`leaf_basic_constraints_tests.rs` module. Callback cases exercise
+`leaf_basic_constraints_tests.rs`, `trust_anchor_tests.rs` and
+`verify_chain_parity_tests.rs` modules. Every `root-*` variant has the subject
+and key of `root`, so the issuer variants and `leaf-direct` chain to any of
+them. Callback cases exercise
 both actual SPIFFE verifiers. Protocol cases use those verifiers with fixed
 rustls time providers, mandatory client authentication, disabled resumption,
 and an in-memory record pump. Successful peers complete both sides of the

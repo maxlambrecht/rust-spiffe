@@ -13,7 +13,7 @@ use crate::authorizer::{Authorizer, PeerContext, PeerRole};
 use crate::error::{
     CertParseError, Error, InternalError, InvalidLeafError, Result, VerifierBuilderError,
 };
-use crate::material::MaterialSnapshot;
+use crate::material::{MaterialSnapshot, TrustAnchors};
 use crate::policy::TrustDomainPolicy;
 use crate::prelude::{debug, error};
 use crate::resolve::MaterialWatcher;
@@ -26,6 +26,9 @@ use std::fmt::{self, Debug};
 use std::sync::Arc;
 use x509_parser::extensions::KeyUsage;
 use x509_parser::prelude::FromDer as _;
+
+#[path = "verifier/client_chain.rs"]
+mod client_chain;
 
 use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -305,10 +308,82 @@ fn leaf_constraint_check(
 /// Missing KU remains eligible under RFC 5280 section 6.1.4(n). Parsing failures
 /// and duplicate extensions must never be interpreted as missing KU.
 ///
-/// Keep this function and `key_usage_allows_certificate_signing` in sync with
-/// their counterparts in `spiffe/src/svid/x509/verify.rs` (`x509-verify`), which
-/// applies the same rule in `verify_chain`.
+/// Keep the functions from here to `key_usage_allows_certificate_signing` in
+/// sync with their counterparts in `spiffe/src/svid/x509/verify.rs`
+/// (`x509-verify`), which applies the same rules in `verify_chain`.
 fn issuer_allows_certificate_signing(issuer: &CertificateDer<'_>) -> bool {
+    parse_issuer(issuer).is_some_and(|cert| key_usage_permits_signing(&cert))
+}
+
+/// The validity period of a bundle authority that may anchor a path, or why it
+/// may never anchor one.
+///
+/// A rustls trust anchor is only a subject, a key and name constraints, so the
+/// authority's own certificate is checked here: `BasicConstraints` must be
+/// present with `cA=true`, except in a version 1 certificate, which cannot carry
+/// extensions; a `KeyUsage` must permit certificate signing, by the strict
+/// intermediate rule; and the validity period must cover the handshake time. An
+/// authority that fails to parse may not anchor a path. This is how Go's
+/// `crypto/x509` (used by go-spiffe) checks a root, except that Go treats a
+/// `KeyUsage` with no bits as absent and accepts a non-minimal encoding.
+pub(crate) fn trust_anchor_validity(
+    authority: &CertificateDer<'_>,
+) -> std::result::Result<Validity, IneligibleAuthority> {
+    let cert = parse_issuer(authority).ok_or(IneligibleAuthority::Unparsable)?;
+    if !basic_constraints_permit_signing(&cert) {
+        return Err(IneligibleAuthority::NotCa);
+    }
+    if !key_usage_permits_signing(&cert) {
+        return Err(IneligibleAuthority::NoKeyCertSign);
+    }
+    let validity = cert.validity();
+    Ok(Validity {
+        not_before: validity.not_before.timestamp(),
+        not_after: validity.not_after.timestamp(),
+    })
+}
+
+/// Why a bundle authority can never anchor a path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IneligibleAuthority {
+    /// It does not parse as one DER certificate with DER extension OIDs.
+    Unparsable,
+    /// Its `BasicConstraints` does not permit certificate signing.
+    NotCa,
+    /// Its `KeyUsage` does not permit certificate signing.
+    NoKeyCertSign,
+}
+
+impl fmt::Display for IneligibleAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unparsable => "it cannot be parsed as one DER certificate",
+            Self::NotCa => "its BasicConstraints does not permit certificate signing",
+            Self::NoKeyCertSign => "its KeyUsage does not permit certificate signing",
+        })
+    }
+}
+
+/// A certificate validity period, in Unix seconds, both ends inclusive.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Validity {
+    not_before: i64,
+    not_after: i64,
+}
+
+impl Validity {
+    /// Whether `time` is in the period, compared as webpki compares path
+    /// certificates.
+    pub(crate) fn contains(self, time: UnixTime) -> bool {
+        i64::try_from(time.as_secs())
+            .is_ok_and(|time| self.not_before <= time && time <= self.not_after)
+    }
+}
+
+/// Parses an issuer candidate completely, with DER extension OIDs.
+fn parse_issuer<'a>(
+    issuer: &'a CertificateDer<'_>,
+) -> Option<x509_parser::certificate::X509Certificate<'a>> {
     use x509_parser::nom::Parser as _;
 
     // Only decode the extension envelopes: the deep parser discards inner DER
@@ -317,24 +392,52 @@ fn issuer_allows_certificate_signing(issuer: &CertificateDer<'_>) -> bool {
         .with_deep_parse_extensions(false)
         .parse(issuer.as_ref())
     else {
-        return false;
+        return None;
     };
     if !remaining.is_empty() {
-        return false;
+        return None;
     }
     // OIDs are compared as raw bytes by x509-parser. Validate their DER before
-    // lookup so a nonminimal encoding of the KU OID cannot masquerade as absent.
+    // lookup so a nonminimal encoding of an extension OID cannot masquerade as absent.
     if cert
         .extensions()
         .iter()
         .any(|extension| !extension_oid_is_der(extension.oid.as_bytes()))
     {
-        return false;
+        return None;
     }
+    Some(cert)
+}
 
+fn key_usage_permits_signing(cert: &x509_parser::certificate::X509Certificate<'_>) -> bool {
     match cert.get_extension_unique(&oid_registry::OID_X509_EXT_KEY_USAGE) {
         Ok(None) => true,
         Ok(Some(extension)) => key_usage_allows_certificate_signing(extension.value),
+        Err(_) => false,
+    }
+}
+
+/// Whether `BasicConstraints` permits certificate signing: present with
+/// a DER `cA=true`, or absent from a version 1 certificate. Malformed or
+/// duplicate extensions do not.
+fn basic_constraints_permit_signing(cert: &x509_parser::certificate::X509Certificate<'_>) -> bool {
+    match cert.get_extension_unique(&oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS) {
+        // Version 1 cannot carry extensions, and Go accepts such a root. Go
+        // also accepts version 2, but webpki and rustls cannot use it as an anchor.
+        Ok(None) => cert.version() == x509_parser::x509::X509Version::V1,
+        Ok(Some(extension)) => {
+            // cA must be the DER BOOLEAN TRUE (0xff), the first element of a
+            // short-form SEQUENCE; the parser alone accepts any nonzero byte.
+            let der_ca = matches!(
+                extension.value,
+                [0x30, length, 0x01, 0x01, 0xff, rest @ ..] if usize::from(*length) == rest.len() + 3
+            );
+            der_ca
+                && matches!(
+                    x509_parser::extensions::BasicConstraints::from_der(extension.value),
+                    Ok(([], constraints)) if constraints.ca
+                )
+        }
         Err(_) => false,
     }
 }
@@ -480,7 +583,7 @@ type VerifierCacheKey = (u64, spiffe::TrustDomain);
 #[derive(Clone)]
 struct ServerVerifierCacheValue {
     verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
-    roots: Arc<rustls::RootCertStore>,
+    anchors: Arc<TrustAnchors>,
     supported_algs: rustls::crypto::WebPkiSupportedAlgorithms,
     schemes: Vec<SignatureScheme>,
 }
@@ -554,6 +657,7 @@ struct ServerVerifierCache {
 #[derive(Clone)]
 struct ClientVerifierCacheValue {
     verifier: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+    anchors: Arc<TrustAnchors>,
     schemes: Vec<SignatureScheme>,
 }
 
@@ -607,6 +711,12 @@ impl Drop for ClientBuildGuard<'_> {
     }
 }
 
+/// A cached client verifier and the trust anchors it was built from.
+struct ClientVerifier {
+    verifier: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+    anchors: Arc<TrustAnchors>,
+}
+
 #[derive(Clone)]
 struct ClientVerifierCache {
     key: VerifierCacheKey,
@@ -627,16 +737,16 @@ fn build_server_verifier(
 }
 
 fn build_server_cache_value(
-    roots: Arc<rustls::RootCertStore>,
+    anchors: Arc<TrustAnchors>,
     crypto: &Arc<CryptoProvider>,
 ) -> Result<ServerVerifierCacheValue> {
-    let verifier = build_server_verifier(Arc::clone(&roots), crypto)?;
+    let verifier = build_server_verifier(Arc::clone(anchors.all()), crypto)?;
     let schemes = verifier.supported_verify_schemes();
     let supported_algs = crypto.signature_verification_algorithms;
 
     Ok(ServerVerifierCacheValue {
         verifier,
-        roots,
+        anchors,
         supported_algs,
         schemes,
     })
@@ -686,9 +796,13 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 ///
 /// 1. reads the SPIFFE ID from the leaf's single URI SAN;
 /// 2. applies the [`TrustDomainPolicy`] and selects the bundle of the ID's trust
-///    domain from the current source material, failing if none exists;
+///    domain from the current source material, failing with
+///    [`Error::NoBundle`] if none exists or none of its authorities can ever
+///    anchor a path;
 /// 3. checks the X509-SVID leaf constraints;
-/// 4. validates the chain against that bundle only;
+/// 4. validates the chain against that bundle only, using as trust anchors
+///    the authorities that may issue certificates at the handshake time: valid
+///    then, CA certificates, and with `keyCertSign` if they have a `KeyUsage`;
 /// 5. runs the [`Authorizer`] with [`PeerRole::Server`].
 ///
 /// It does not match the TLS server name against DNS or IP SANs: the SPIFFE ID
@@ -963,6 +1077,7 @@ impl SpiffeServerCertVerifier {
 
 fn verify_server_cert_chain(
     verifier: &ServerVerifierCacheValue,
+    roots: &rustls::RootCertStore,
     end_entity: &CertificateDer<'_>,
     intermediates: &[CertificateDer<'_>],
     now: UnixTime,
@@ -971,7 +1086,7 @@ fn verify_server_cert_chain(
 
     rustls::client::verify_server_cert_signed_by_trust_anchor(
         &cert,
-        &verifier.roots,
+        roots,
         intermediates,
         now,
         verifier.supported_algs.all,
@@ -1023,11 +1138,14 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         // For SPIFFE server authentication, DNS/IP SAN matching is intentionally not part of the
         // identity check. Use rustls's chain-only webpki helper so path validation is explicit and
         // cannot be masked by any future change in rustls name-check error ordering.
-        let ok = verify_server_cert_chain(&verifier, end_entity, intermediates, now)?;
+        // Only the bundle authorities valid at `now` anchor a path.
+        let valid_roots = verifier.anchors.valid_at(trust_domain, now);
+        let roots = valid_roots.as_ref().unwrap_or(verifier.anchors.all());
+        let ok = verify_server_cert_chain(&verifier, roots, end_entity, intermediates, now)?;
         // Preserve original failures (including search budgets), then let rustls
         // search all remaining paths with the same roots, algorithms, and time.
         if let Some(eligible) = eligible_intermediates(intermediates) {
-            verify_server_cert_chain(&verifier, end_entity, &eligible, now)?;
+            verify_server_cert_chain(&verifier, roots, end_entity, &eligible, now)?;
         }
 
         // Step 6: Apply authorization (only after cryptographic verification succeeds)
@@ -1152,11 +1270,9 @@ impl SpiffeClientCertVerifier {
         )
     }
 
-    /// Gets or builds a verifier for the given trust domain.
-    fn get_or_build_inner(
-        &self,
-        trust_domain: &spiffe::TrustDomain,
-    ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
+    /// Gets or builds a verifier for the given trust domain, with the trust
+    /// anchors it was built from.
+    fn get_or_build_inner(&self, trust_domain: &spiffe::TrustDomain) -> Result<ClientVerifier> {
         let snap = self.provider.current_material()?;
         let r#gen = snap.generation;
 
@@ -1199,7 +1315,12 @@ impl SpiffeClientCertVerifier {
             })?;
 
             match &*guard {
-                ClientBuildState::Ready(v) => return Ok(Arc::clone(&v.verifier)),
+                ClientBuildState::Ready(v) => {
+                    return Ok(ClientVerifier {
+                        verifier: Arc::clone(&v.verifier),
+                        anchors: Arc::clone(&v.anchors),
+                    });
+                }
 
                 ClientBuildState::Empty => {
                     // Become the single builder (no race window).
@@ -1211,20 +1332,27 @@ impl SpiffeClientCertVerifier {
                     // (lock-free) build call.
                     let mut build_guard = ClientBuildGuard::new(&cell);
 
-                    let verifier = build_client_verifier(roots, &self.crypto)?;
+                    let verifier = build_client_verifier(Arc::clone(roots.all()), &self.crypto)?;
 
                     let schemes = verifier.supported_verify_schemes();
-                    let value = ClientVerifierCacheValue { verifier, schemes };
+                    let value = ClientVerifierCacheValue {
+                        verifier,
+                        anchors: roots,
+                        schemes,
+                    };
 
                     let mut g = lock_mutex(&cell.state).map_err(|()| {
                         Error::Internal(InternalError::lock_poisoned("client verifier cache"))
                     })?;
-                    let verifier = Arc::clone(&value.verifier);
+                    let built = ClientVerifier {
+                        verifier: Arc::clone(&value.verifier),
+                        anchors: Arc::clone(&value.anchors),
+                    };
                     *g = ClientBuildState::Ready(value);
                     drop(g);
                     build_guard.disarm();
                     cell.cv.notify_all();
-                    return Ok(verifier);
+                    return Ok(built);
                 }
 
                 ClientBuildState::Building => {
@@ -1258,7 +1386,7 @@ impl SpiffeClientCertVerifier {
         }
 
         match self.get_or_build_inner(trust_domain) {
-            Ok(v) => v.supported_verify_schemes(),
+            Ok(v) => v.verifier.supported_verify_schemes(),
             Err(e) => {
                 debug!(
                 "failed to build client verifier for trust domain {trust_domain}: {e}; returning empty schemes (handshake will fail)");
@@ -1311,11 +1439,38 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
             return Err(rustls_error(Error::InvalidLeaf(reason)));
         }
 
-        // Step 5: Verify certificate chain cryptographically
-        let ok = inner.verify_client_cert(end_entity, intermediates, now)?;
-        if let Some(eligible) = eligible_intermediates(intermediates) {
-            inner.verify_client_cert(end_entity, &eligible, now)?;
-        }
+        // Step 5: Verify certificate chain cryptographically. Only the bundle
+        // authorities valid at `now` anchor a path. When some are not, verify
+        // against the others, possibly none, as the server verifier does.
+        let ok = match inner.anchors.valid_at(trust_domain, now) {
+            None => {
+                let ok = inner
+                    .verifier
+                    .verify_client_cert(end_entity, intermediates, now)?;
+                if let Some(eligible) = eligible_intermediates(intermediates) {
+                    inner
+                        .verifier
+                        .verify_client_cert(end_entity, &eligible, now)?;
+                }
+                ok
+            }
+            Some(roots) => {
+                let algorithms = self.crypto.signature_verification_algorithms.all;
+                client_chain::verify_client_cert_chain(
+                    &roots,
+                    algorithms,
+                    end_entity,
+                    intermediates,
+                    now,
+                )?;
+                if let Some(eligible) = eligible_intermediates(intermediates) {
+                    client_chain::verify_client_cert_chain(
+                        &roots, algorithms, end_entity, &eligible, now,
+                    )?;
+                }
+                rustls::server::danger::ClientCertVerified::assertion()
+            }
+        };
 
         // Step 6: Apply authorization (only after cryptographic verification succeeds)
         authorize_peer(
@@ -1341,7 +1496,7 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         let inner = self
             .get_or_build_inner(trust_domain)
             .map_err(rustls_error)?;
-        inner.verify_tls12_signature(message, cert, dss)
+        inner.verifier.verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -1357,7 +1512,7 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         let inner = self
             .get_or_build_inner(trust_domain)
             .map_err(rustls_error)?;
-        inner.verify_tls13_signature(message, cert, dss)
+        inner.verifier.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -1584,20 +1739,20 @@ mod tests {
         CertificateDer::from(fixture_spiffe_leaf_no_digital_signature_der().to_vec())
     }
 
-    fn roots_with_ca() -> Arc<RootCertStore> {
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(CertificateDer::from(fixture_ca_der().to_vec()))
-            .expect("fixture CA must parse");
-        Arc::new(roots)
+    fn roots_with_ca() -> Arc<TrustAnchors> {
+        crate::material::roots_from_certs(
+            &TrustDomain::new("example.org").unwrap(),
+            &[CertificateDer::from(fixture_ca_der().to_vec())],
+        )
+        .expect("fixture CA must parse")
     }
 
-    fn roots_with_pathless_ca() -> Arc<RootCertStore> {
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(CertificateDer::from(fixture_pathless_ca_der().to_vec()))
-            .expect("pathless fixture CA must parse");
-        Arc::new(roots)
+    fn roots_with_pathless_ca() -> Arc<TrustAnchors> {
+        crate::material::roots_from_certs(
+            &TrustDomain::new("example.org").unwrap(),
+            &[CertificateDer::from(fixture_pathless_ca_der().to_vec())],
+        )
+        .expect("pathless fixture CA must parse")
     }
 
     fn fixture_ca_uri_only_der() -> &'static [u8] {
@@ -1607,12 +1762,12 @@ mod tests {
         ))
     }
 
-    fn roots_with_ca_uri_only() -> Arc<RootCertStore> {
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(CertificateDer::from(fixture_ca_uri_only_der().to_vec()))
-            .expect("fixture CA must parse");
-        Arc::new(roots)
+    fn roots_with_ca_uri_only() -> Arc<TrustAnchors> {
+        crate::material::roots_from_certs(
+            &TrustDomain::new("example.org").unwrap(),
+            &[CertificateDer::from(fixture_ca_uri_only_der().to_vec())],
+        )
+        .expect("fixture CA must parse")
     }
 
     fn certified_key_from_fixtures() -> Arc<rustls::sign::CertifiedKey> {
@@ -2120,9 +2275,11 @@ mod tests {
     fn webpki_combined_verifier_reports_name_mismatch_for_valid_uri_only_svid() {
         ensure_provider();
 
-        let verifier =
-            build_server_verifier(roots_with_ca_uri_only(), &crate::crypto::test_provider())
-                .unwrap();
+        let verifier = build_server_verifier(
+            Arc::clone(roots_with_ca_uri_only().all()),
+            &crate::crypto::test_provider(),
+        )
+        .unwrap();
         let err = verifier
             .verify_server_cert(
                 &cert_with_spiffe_uri_only(),
@@ -2785,7 +2942,7 @@ mod tests {
     fn snapshot_with_roots(
         generation: u64,
         td: &TrustDomain,
-        roots: Arc<RootCertStore>,
+        roots: Arc<TrustAnchors>,
     ) -> Arc<MaterialSnapshot> {
         let mut roots_by_td = BTreeMap::new();
         roots_by_td.insert(td.clone(), roots);
@@ -2809,7 +2966,7 @@ mod tests {
         let provider = Arc::new(MutableMaterial(Arc::new(Mutex::new(snapshot_with_roots(
             1,
             &td,
-            Arc::new(RootCertStore::empty()),
+            TrustAnchors::empty(),
         )))));
 
         let verifier = SpiffeServerCertVerifier::for_test(
@@ -2848,7 +3005,7 @@ mod tests {
         let provider = Arc::new(MutableMaterial(Arc::new(Mutex::new(snapshot_with_roots(
             1,
             &td,
-            Arc::new(RootCertStore::empty()),
+            TrustAnchors::empty(),
         )))));
 
         let verifier = Arc::new(SpiffeServerCertVerifier::for_test(

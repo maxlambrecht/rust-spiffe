@@ -12,6 +12,7 @@
 
 ### Changed
 
+- Requires `rustls` 0.23.29 or later, as `spiffe-rustls` does.
 - Depends on `spiffe` with only the `x509` feature, so it no longer pulls in the Workload API client (`tonic`, `prost`, `hyper`, `tower`). If you use `X509Source` without depending on `spiffe-rustls`, enable `spiffe`'s `x509-source` feature yourself.
 
 ## [0.7.0] - 2026-10-28

@@ -1,12 +1,84 @@
 //! `spiffe::svid::x509::verify_chain` and these verifiers accept the same peer chains.
 //!
 //! Both enforce the X509-SVID leaf profile, bundle selection by the leaf's trust
-//! domain and the intermediate `KeyUsage` rule, in separate implementations.
+//! domain, the intermediate `KeyUsage` rule and the bundle authority rule
+//! (validity, `BasicConstraints`, `KeyUsage`), in separate implementations.
 //! With the peer's role as the key purpose and the provider's algorithms, they
-//! must agree on every chain. Which error each reports may differ.
+//! must agree on every chain, and report the same kind of path validation
+//! failure. A rejection before path validation (leaf profile, trust domain,
+//! bundle selection) is compared as such, not by its error.
 
 use super::*;
-use spiffe::svid::x509::{verify_chain, X509KeyPurpose, X509VerifyOptions};
+use spiffe::svid::x509::{
+    verify_chain, X509KeyPurpose, X509SvidError, X509VerificationErrorKind, X509VerifyOptions,
+};
+
+/// What a verification concluded, comparable across the two implementations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Outcome {
+    Accepted,
+    /// Rejected before path validation.
+    Rejected,
+    /// Path validation failed.
+    Path(X509VerificationErrorKind),
+}
+
+fn spiffe_outcome(result: std::result::Result<(), X509SvidError>) -> Outcome {
+    match result {
+        Ok(()) => Outcome::Accepted,
+        Err(X509SvidError::InvalidChain(error)) => Outcome::Path(error.kind()),
+        Err(_) => Outcome::Rejected,
+    }
+}
+
+/// Classifies a verifier result like `X509VerificationError::kind`, from the
+/// `rustls::Error` rustls makes of the `rustls-webpki` error.
+#[expect(
+    deprecated,
+    reason = "rustls still returns UnsupportedSignatureAlgorithm for some keys"
+)]
+fn rustls_outcome(result: std::result::Result<(), rustls::Error>) -> Outcome {
+    use rustls::CertificateError as C;
+    use X509VerificationErrorKind as K;
+
+    let error = match result {
+        Ok(()) => return Outcome::Accepted,
+        Err(rustls::Error::InvalidCertificate(error)) => error,
+        Err(other) => panic!("not a certificate rejection: {other:?}"),
+    };
+    Outcome::Path(match error {
+        C::Expired | C::ExpiredContext { .. } => K::Expired,
+        C::NotValidYet | C::NotValidYetContext { .. } => K::NotYetValid,
+        C::UnknownIssuer => K::UnknownIssuer,
+        C::BadSignature => K::InvalidSignature,
+        C::UnsupportedSignatureAlgorithm
+        | C::UnsupportedSignatureAlgorithmContext { .. }
+        | C::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => {
+            K::UnsupportedSignatureAlgorithm
+        }
+        C::InvalidPurpose | C::InvalidPurposeContext { .. } => K::KeyPurposeNotAllowed,
+        C::Other(other) => {
+            if other.0.downcast_ref::<Error>().is_some() {
+                return Outcome::Rejected;
+            }
+            match other.0.downcast_ref::<webpki::Error>() {
+                Some(webpki::Error::EndEntityUsedAsCa) => K::IssuerNotCa,
+                Some(
+                    webpki::Error::NameConstraintViolation | webpki::Error::UnsupportedNameType,
+                ) => K::NameConstraintViolated,
+                Some(
+                    webpki::Error::PathLenConstraintViolated
+                    | webpki::Error::MaximumPathDepthExceeded,
+                ) => K::PathTooLong,
+                Some(webpki::Error::UnsupportedCriticalExtension) => {
+                    K::UnsupportedCriticalExtension
+                }
+                _ => K::Other,
+            }
+        }
+        _ => K::Other,
+    })
+}
 
 /// A named fixture, so a disagreement names the chain.
 macro_rules! named {
@@ -17,32 +89,38 @@ macro_rules! named {
 
 type Named = (&'static str, CertificateDer<'static>);
 
-fn spiffe_accepts(role: Role, chain: &[CertificateDer<'static>]) -> bool {
+fn spiffe_verifies(
+    role: Role,
+    anchors: &[CertificateDer<'static>],
+    chain: &[CertificateDer<'static>],
+) -> Outcome {
     let purpose = match role {
         Role::Server => X509KeyPurpose::ServerAuth,
         Role::Client => X509KeyPurpose::ClientAuth,
     };
+    let authorities: Vec<&[u8]> = anchors.iter().map(AsRef::as_ref).collect();
     let mut bundles = spiffe::X509BundleSet::new();
     bundles.add_bundle(
-        spiffe::X509Bundle::from_x509_authorities(
-            "example.org".try_into().unwrap(),
-            &[fixture!("root").as_ref()],
-        )
-        .unwrap(),
+        spiffe::X509Bundle::from_x509_authorities("example.org".try_into().unwrap(), &authorities)
+            .unwrap(),
     );
     let provider = crate::crypto::test_provider();
     let time = std::time::UNIX_EPOCH + Duration::from_secs(now().as_secs());
     let options = X509VerifyOptions::new(provider.signature_verification_algorithms.all)
         .time(time)
         .key_purpose(purpose);
-    verify_chain(chain, &bundles, &options).is_ok()
+    spiffe_outcome(verify_chain(chain, &bundles, &options).map(drop))
 }
 
-fn rustls_accepts(role: Role, chain: &[CertificateDer<'static>]) -> bool {
+fn rustls_verifies(
+    role: Role,
+    anchors: &[CertificateDer<'static>],
+    chain: &[CertificateDer<'static>],
+) -> Outcome {
     let (leaf, intermediates) = chain.split_first().unwrap();
-    let material = material(&[fixture!("root")], "example.org");
+    let material = material(anchors, "example.org");
     let policy = TrustDomainPolicy::any_in_bundle_set();
-    match role {
+    rustls_outcome(match role {
         Role::Server => {
             SpiffeServerCertVerifier::for_test(material, crate::authorizer::any(), policy)
                 .verify_server_cert(
@@ -52,14 +130,14 @@ fn rustls_accepts(role: Role, chain: &[CertificateDer<'static>]) -> bool {
                     &[],
                     now(),
                 )
-                .is_ok()
+                .map(drop)
         }
         Role::Client => {
             SpiffeClientCertVerifier::for_test(material, crate::authorizer::any(), policy)
                 .verify_client_cert(leaf, intermediates, now())
-                .is_ok()
+                .map(drop)
         }
-    }
+    })
 }
 
 fn chains() -> Vec<Vec<Named>> {
@@ -154,29 +232,153 @@ fn chains() -> Vec<Vec<Named>> {
     chains
 }
 
-#[test]
-fn verify_chain_agrees_with_the_verifiers() {
+/// Bundles that differ in which authorities may anchor a path. Every `root-*`
+/// variant has the subject and key of `root`.
+fn anchor_sets() -> Vec<Vec<Named>> {
+    let mut sets: Vec<Vec<Named>> = [
+        named!("root-expired"),
+        named!("root-not-yet-valid"),
+        named!("root-not-ca"),
+        named!("root-no-basic-constraints"),
+        named!("root-malformed-basic-constraints"),
+        named!("root-ber-ca"),
+        named!("root-v1"),
+        named!("root-v2"),
+        named!("root-empty-ku"),
+        named!("root-nonminimal-ku"),
+        named!("root-pathlen"),
+        named!("root-digital-signature"),
+        named!("root-missing-ku"),
+        named!("issuer-good"),
+        named!("issuer-digital-signature"),
+        named!("issuer-crl-sign"),
+    ]
+    .into_iter()
+    .map(|anchor| vec![anchor])
+    .collect();
+    sets.push(vec![named!("root-expired"), named!("root")]);
+    sets.push(vec![named!("root"), named!("root-not-ca")]);
+    sets
+}
+
+/// Leaves whose defect the verifiers leave to path validation, so its error
+/// is rustls's, while `verify_chain` rejects them in its leaf profile check. A
+/// malformed `BasicConstraints` keeps the rustls error (see
+/// `leaf_constraint_check`); only acceptance is compared for these.
+const PATH_REPORTED_LEAVES: [&str; 1] = ["leaf-malformed-basic-constraints"];
+
+/// Asserts agreement on every chain under `anchors`, and returns how many
+/// verifications accepted and rejected.
+fn assert_agreement(anchors: &[Named], chains: Vec<Vec<Named>>) -> (usize, usize) {
+    let anchor_names: Vec<&str> = anchors.iter().map(|(name, _)| *name).collect();
+    let anchors: Vec<CertificateDer<'static>> =
+        anchors.iter().map(|(_, der)| der.clone()).collect();
+    // A bundle with no authority that can ever anchor a path is left out of
+    // the TLS material, so the verifiers reject with `NoBundle` before path
+    // validation, while verify_chain validates against no anchors. Both reject;
+    // only acceptance is compared.
+    let usable_bundle =
+        crate::material::roots_from_certs(&"example.org".try_into().unwrap(), &anchors).is_some();
     let (mut accepted, mut rejected) = (0, 0);
-    for chain in chains() {
+    for chain in chains {
         let names: Vec<&str> = chain.iter().map(|(name, _)| *name).collect();
         let ders: Vec<CertificateDer<'static>> = chain.into_iter().map(|(_, der)| der).collect();
         for role in ROLES {
-            let verifier = rustls_accepts(role, &ders);
-            assert_eq!(
-                spiffe_accepts(role, &ders),
-                verifier,
-                "{role:?} {names:?}: the verifier accepted: {verifier}"
-            );
-            if verifier {
+            let verifier = rustls_verifies(role, &anchors, &ders);
+            let spiffe = spiffe_verifies(role, &anchors, &ders);
+            let path_reported = names
+                .first()
+                .is_some_and(|leaf| PATH_REPORTED_LEAVES.contains(leaf));
+            if usable_bundle && !path_reported {
+                assert_eq!(spiffe, verifier, "{role:?} {anchor_names:?} {names:?}");
+            } else {
+                assert_eq!(
+                    spiffe == Outcome::Accepted,
+                    verifier == Outcome::Accepted,
+                    "{role:?} {anchor_names:?} {names:?}: verify_chain {spiffe:?}, the verifier {verifier:?}"
+                );
+            }
+            if verifier == Outcome::Accepted {
                 accepted += 1;
             } else {
                 rejected += 1;
             }
         }
     }
+    (accepted, rejected)
+}
+
+#[test]
+fn verify_chain_agrees_with_the_verifiers() {
+    let (accepted, rejected) = assert_agreement(&[named!("root")], chains());
     // Both outcomes are exercised.
     assert!(
         accepted > 20 && rejected > 20,
         "{accepted} accepted, {rejected} rejected"
     );
+}
+
+#[test]
+fn verify_chain_agrees_with_the_verifiers_on_bundle_authorities() {
+    let chains = || {
+        vec![
+            vec![named!("leaf"), named!("issuer-good")],
+            vec![named!("leaf"), named!("issuer-missing")],
+            vec![named!("leaf"), named!("issuer-digital-signature")],
+            vec![named!("leaf")],
+            vec![named!("leaf-direct")],
+            vec![
+                named!("leaf"),
+                named!("issuer-cross-good"),
+                named!("upper-good"),
+            ],
+        ]
+    };
+    let (mut accepted, mut rejected) = (0, 0);
+    for anchors in anchor_sets() {
+        let (a, r) = assert_agreement(&anchors, chains());
+        accepted += a;
+        rejected += r;
+    }
+    assert!(
+        accepted > 10 && rejected > 10,
+        "{accepted} accepted, {rejected} rejected"
+    );
+}
+
+#[test]
+fn client_chain_errors_match_rustls() {
+    // The helper that verifies client chains against the anchors valid at the
+    // handshake time must report what rustls's client verifier reports for
+    // the same anchors.
+    let provider = crate::crypto::test_provider();
+    let algorithms = provider.signature_verification_algorithms.all;
+    let mut chains = chains();
+    chains.push(vec![("truncated", CertificateDer::from(vec![0x30, 0x00]))]);
+    for anchors in [
+        vec![fixture!("root")],
+        vec![fixture!("root"), fixture!("root-b")],
+    ] {
+        let roots = crate::material::roots_from_certs(&"example.org".try_into().unwrap(), &anchors)
+            .unwrap();
+        let verifier = build_client_verifier(Arc::clone(roots.all()), &provider).unwrap();
+        for chain in &chains {
+            let names: Vec<&str> = chain.iter().map(|(name, _)| *name).collect();
+            let ders: Vec<CertificateDer<'static>> =
+                chain.iter().map(|(_, der)| der.clone()).collect();
+            let (leaf, intermediates) = ders.split_first().unwrap();
+            let helper = client_chain::verify_client_cert_chain(
+                roots.all(),
+                algorithms,
+                leaf,
+                intermediates,
+                now(),
+            );
+            let rustls = verifier
+                .verify_client_cert(leaf, intermediates, now())
+                .map(drop);
+            // `OtherError` never compares equal, so compare the debug output.
+            assert_eq!(format!("{helper:?}"), format!("{rustls:?}"), "{names:?}");
+        }
+    }
 }

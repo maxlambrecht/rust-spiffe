@@ -533,6 +533,134 @@ fn rejects_an_intermediate_with_an_unknown_critical_extension() {
     );
 }
 
+// ---- bundle authorities ----
+
+/// Variants of `root-a`, with its subject and key, that may not anchor a path.
+const INELIGIBLE_AUTHORITIES: [&str; 9] = [
+    "root-a-expired",
+    "root-a-not-yet-valid",
+    "root-a-not-ca",
+    "root-a-no-bc",
+    "root-a-ber-ca",
+    "root-a-no-key-cert-sign",
+    "root-a-empty-ku",
+    "root-a-nonminimal-ku",
+    "root-a-v2",
+];
+
+fn verify_under(
+    authorities: &[&str],
+    names: &[&str],
+    time: u64,
+) -> Result<VerifiedX509Svid, X509SvidError> {
+    let mut set = X509BundleSet::new();
+    set.add_bundle(bundle("example.org", authorities));
+    verify_chain(&chain(names), &set, &options().time(at(time)))
+}
+
+#[test]
+fn does_not_anchor_a_path_at_an_authority_that_cannot_sign() {
+    for authority in INELIGIBLE_AUTHORITIES {
+        for names in [&["leaf", "intermediate-a"][..], &["leaf-direct"]] {
+            match verify_under(&[authority], names, VERIFY_AT) {
+                Err(X509SvidError::InvalidChain(error)) => assert_eq!(
+                    error.kind(),
+                    X509VerificationErrorKind::UnknownIssuer,
+                    "{authority} {names:?}: {error}"
+                ),
+                other => panic!("{authority} {names:?}: expected UnknownIssuer, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn an_authority_that_cannot_sign_does_not_hide_one_that_can() {
+    for authority in INELIGIBLE_AUTHORITIES {
+        for authorities in [[authority, "root-a"], ["root-a", authority]] {
+            let verified = verify_under(&authorities, &["leaf", "intermediate-a"], VERIFY_AT)
+                .unwrap_or_else(|e| panic!("{authorities:?}: {e}"));
+            verified_chain_names(&verified, &["leaf", "intermediate-a", "root-a"]);
+        }
+    }
+}
+
+#[test]
+fn accepts_a_version_1_authority_without_basic_constraints() {
+    // A version 1 certificate cannot carry extensions. Go's crypto/x509 also
+    // accepts one as a root.
+    for names in [&["leaf", "intermediate-a"][..], &["leaf-direct"]] {
+        let verified = verify_under(&["root-a-v1"], names, VERIFY_AT)
+            .unwrap_or_else(|e| panic!("{names:?}: {e}"));
+        verified_chain_names(&verified, &[names, &["root-a-v1"][..]].concat());
+    }
+}
+
+#[test]
+fn only_a_version_1_authority_may_omit_basic_constraints() {
+    // webpki cannot use a version 2 certificate as a trust anchor, so the rule
+    // does not admit one.
+    use super::verify::{trust_anchor_validity, IneligibleAuthority};
+
+    trust_anchor_validity(&fixture("root-a-v1")).unwrap();
+    assert_eq!(
+        trust_anchor_validity(&fixture("root-a-v2")).unwrap_err(),
+        IneligibleAuthority::NotCa
+    );
+    for (authority, reason) in [
+        ("root-a-not-ca", IneligibleAuthority::NotCa),
+        ("root-a-no-bc", IneligibleAuthority::NotCa),
+        ("root-a-ber-ca", IneligibleAuthority::NotCa),
+        (
+            "root-a-no-key-cert-sign",
+            IneligibleAuthority::NoKeyCertSign,
+        ),
+        // Stricter than Go's crypto/x509, which treats an empty KeyUsage as
+        // absent and accepts a non-minimal encoding.
+        ("root-a-empty-ku", IneligibleAuthority::NoKeyCertSign),
+        ("root-a-nonminimal-ku", IneligibleAuthority::NoKeyCertSign),
+    ] {
+        assert_eq!(
+            trust_anchor_validity(&fixture(authority)).unwrap_err(),
+            reason
+        );
+    }
+}
+
+#[test]
+fn accepts_an_authority_with_a_path_length_constraint() {
+    for names in [&["leaf", "intermediate-a"][..], &["leaf-direct"]] {
+        let verified = verify_under(&["root-a-pathlen"], names, VERIFY_AT)
+            .unwrap_or_else(|e| panic!("{names:?}: {e}"));
+        verified_chain_names(&verified, &[names, &["root-a-pathlen"][..]].concat());
+    }
+}
+
+#[test]
+fn accepts_an_authority_without_key_usage() {
+    let verified = verify_under(&["root-a-no-ku"], &["leaf", "intermediate-a"], VERIFY_AT).unwrap();
+    verified_chain_names(&verified, &["leaf", "intermediate-a", "root-a-no-ku"]);
+}
+
+#[test]
+fn checks_authority_validity_at_the_verification_time() {
+    // root-a-expired is valid until 2029-01-01 00:00:00 UTC, and
+    // root-a-not-yet-valid from 2031-01-01 00:00:00 UTC, both inclusive.
+    let (not_after, not_before) = (1_861_920_000, 1_924_992_000);
+    for (authority, valid, invalid) in [
+        ("root-a-expired", not_after, not_after + 1),
+        ("root-a-not-yet-valid", not_before, not_before - 1),
+    ] {
+        let names = ["leaf", "intermediate-a"];
+        let verified = verify_under(&[authority], &names, valid).unwrap();
+        verified_chain_names(&verified, &["leaf", "intermediate-a", authority]);
+        assert_chain_error(
+            verify_under(&[authority], &names, invalid),
+            X509VerificationErrorKind::UnknownIssuer,
+        );
+    }
+}
+
 #[test]
 fn key_purpose_applies_to_intermediates() {
     // The intermediate's EKU allows only clientAuth. webpki applies the purpose

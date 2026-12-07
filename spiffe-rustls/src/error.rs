@@ -27,8 +27,16 @@ pub enum Error {
     #[error("x509 source or TLS material watcher is closed")]
     SourceClosed,
 
-    /// The `X509Source` currently has no bundle for the requested trust domain.
-    #[error("x509 source has no bundle for trust domain {0}")]
+    /// The current TLS material has no bundle for the peer's trust domain.
+    ///
+    /// Either the `X509Source` has no bundle for it, or none of the bundle's
+    /// authorities can ever anchor a path: each one fails to parse, is not a CA
+    /// certificate, or has a `KeyUsage` without `keyCertSign`. A bundle whose
+    /// authorities are only outside their validity period is kept, and its
+    /// peers are rejected by path validation instead.
+    #[error(
+        "x509 source has no bundle with an authority that can anchor a path for trust domain {0}"
+    )]
     NoBundle(spiffe::TrustDomain),
 
     /// The trust domain is not allowed by the trust domain policy.
@@ -126,11 +134,14 @@ pub enum Error {
     #[error("tokio runtime is required but not available in the current context")]
     NoTokioRuntime,
 
-    /// No usable root certificate stores could be built from any trust domain bundle.
+    /// No bundle in the source has an authority that can anchor a path.
     ///
-    /// This occurs when no bundle in the source bundle set contains a root
-    /// certificate that rustls accepts. Bundles without one are skipped and logged.
-    #[error("no usable root certificate stores could be built from any trust domain bundle")]
+    /// Bundles whose authorities all fail to parse, are not CA certificates, or
+    /// have a `KeyUsage` without `keyCertSign` are skipped and logged; this error
+    /// means every bundle was skipped. The TLS material is then unavailable:
+    /// `build()` fails, or, after a source update, every new handshake fails,
+    /// including presenting this workload's own SVID.
+    #[error("no trust domain bundle has an authority that can anchor a path")]
     NoUsableRootStores,
 
     /// No rustls crypto provider is available for the configuration.

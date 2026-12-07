@@ -363,10 +363,10 @@ fn build_material(
                 .iter()
                 .map(spiffe::cert::Certificate::as_bytes),
         );
-        if let Some(roots) = roots_from_certs(&root_certs) {
+        if let Some(roots) = roots_from_certs(trust_domain, &root_certs) {
             roots_by_td.insert(trust_domain.clone(), roots);
         } else {
-            warn!("No usable root certificate in the bundle for trust domain {trust_domain}");
+            warn!("No authority in the bundle for trust domain {trust_domain} can anchor a path");
         }
     }
     if roots_by_td.is_empty() {
@@ -739,8 +739,8 @@ mod tests {
     #[test]
     fn roots_from_bundle_der_builds_store() {
         let certs = certs_from_der_bytes([fixture_ca_der()]);
-        let store = roots_from_certs(&certs).unwrap();
-        assert!(!store.is_empty());
+        let store = roots_from_certs(&TrustDomain::new("example.org").unwrap(), &certs).unwrap();
+        assert!(!store.all().is_empty());
     }
 
     #[test]

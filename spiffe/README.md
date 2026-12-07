@@ -116,7 +116,7 @@ while let Some(update) = stream.next().await {
 
 With the `x509-verify` feature, `svid::x509::verify_chain` authenticates a
 certificate chain a peer presented, for example in your own rustls verifier or
-another TLS stack. It is the counterpart of go-spiffe's `x509svid.Verify`. It
+another TLS stack. It is the counterpart of go-spiffe's `x509svid.ParseAndVerify`. It
 validates the leaf as an X509-SVID leaf (exactly one URI SAN, no CA or signing
 usage, `digitalSignature` set), takes only the bundle of the leaf's trust
 domain from a `BundleSource` such as `X509Source` or `X509BundleSet`, and
