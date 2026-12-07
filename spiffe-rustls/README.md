@@ -512,21 +512,51 @@ every SVID private key, including rotated ones. The builder uses, in order:
 
 If none is available, `build()` returns `Error::NoCryptoProvider`. With both of its `ring`
 and `aws-lc-rs` features enabled and no explicit or process-default provider, it returns
-`Error::AmbiguousCryptoProvider`: `spiffe-rustls` does not pick one for you. `spiffe-rustls` never installs a process-default provider, so the
-application decides whether and when one is installed.
+`Error::AmbiguousCryptoProvider`: `spiffe-rustls` does not pick one for you. `spiffe-rustls`
+never installs a process-default provider, so the application decides whether and when one
+is installed.
 
-Before 0.12, `spiffe-rustls` installed a process default the first time a builder ran. If
-your application relied on that and enables both rustls's `ring` and `aws_lc_rs` features
-anywhere in its dependency graph, its other rustls configurations will now panic at
-`ClientConfig::builder()`, and `spiffe-rustls` builders return `Error::NoCryptoProvider`,
-because neither can choose between them. Install a provider at startup, before building any
-rustls configuration:
+Step 3 depends only on `spiffe-rustls`'s own `ring` and `aws-lc-rs` features. A backend
+that another crate enables on `rustls` directly (your own `rustls` dependency, tonic's
+`tls-ring`, or `tonic-rustls`, which always enables ring) is invisible to it: with default
+features, `spiffe-rustls` uses aws-lc-rs even when rustls also has ring.
+
+### Upgrading from 0.11 with ring
+
+0.11 enabled `ring` by default; 0.12 enables `aws-lc-rs`. If anything in your dependency
+graph enables rustls's `ring` feature and you upgrade without changing features, `rustls`
+gets both backends:
+
+* your application's own `rustls::ClientConfig::builder()` and `ServerConfig::builder()`
+  panic at runtime, because rustls can't choose a provider from its features;
+* `spiffe-rustls` uses aws-lc-rs for its configurations unless a provider is passed to the
+  builder or installed as the process default.
+
+Check which backends `rustls` has:
+
+```bash
+cargo tree -e features -i rustls
+```
+
+If both `rustls feature "ring"` and `rustls feature "aws_lc_rs"` appear, fix it in one of
+two ways:
+
+* stay on ring with `spiffe-rustls = { version = "0.12", default-features = false,
+  features = ["ring"] }`, so `spiffe-rustls` no longer adds aws-lc-rs;
+* or install a process default at startup, before building any rustls configuration. Both
+  your own rustls builders and `spiffe-rustls` then use it:
 
 ```rust
-rustls::crypto::aws_lc_rs::default_provider()
+rustls::crypto::ring::default_provider()
     .install_default()
     .expect("no process-default crypto provider is installed yet");
 ```
+
+Before 0.12, `spiffe-rustls` also installed a process default the first time a builder ran.
+An application that relied on that while both backends were enabled needs the same
+`install_default()` call.
+
+### Choosing a provider per configuration
 
 ```rust
 use spiffe_rustls::{authorizer, mtls_client};
@@ -567,14 +597,27 @@ aws-lc-rs = ["rustls/aws_lc_rs"]
   [Crypto provider](#crypto-provider). No `ring` or `aws-lc-rs` code is then linked
   through `spiffe-rustls`.
 
+**Libraries** built on `spiffe-rustls` should depend on it with `default-features = false`
+and leave the backend to the application, as rustls asks of libraries. If you want, expose
+your own `ring` and `aws-lc-rs` features that forward to `spiffe-rustls/ring` and
+`spiffe-rustls/aws-lc-rs`. A library that keeps the default compiles aws-lc-rs into every
+application that uses it, including ring-only ones, which then get both backends.
+
 The features are additive: enabling both compiles, for example when two crates in the
 dependency graph choose different backends. With both enabled there is no single fallback,
 so pass a provider to the builder or install a process default; otherwise `build()` returns
-`Error::AmbiguousCryptoProvider`. A backend feature only sets the fallback; an explicit provider or
-a process default takes precedence.
+`Error::AmbiguousCryptoProvider`. A backend feature only sets the fallback; an explicit
+provider or a process default takes precedence.
 
 Building `aws-lc-rs` needs a C compiler; see the
 [aws-lc-rs requirements](https://aws.github.io/aws-lc-rs/requirements/index.html).
+
+**FIPS:** keep the default `aws-lc-rs` feature and enable rustls's `fips` feature in your
+application, for example `rustls = { version = "0.23", features = ["fips"] }`. The aws-lc-rs
+provider, and so the `spiffe-rustls` fallback, then runs in FIPS mode; building it also
+needs CMake and Go. `ClientConfig::fips()` and `ServerConfig::fips()` report whether a built
+configuration uses FIPS-approved cryptography. For a FIPS provider from another crate,
+disable default features and pass it with `crypto_provider(...)`.
 
 Example (ring):
 
@@ -638,6 +681,13 @@ See the [`spiffe-rustls-tokio` README](../spiffe-rustls-tokio/README.md) for det
 
 gRPC examples live in a **separate crate** (`spiffe-rustls-grpc-examples`) to avoid pulling
 gRPC/protobuf dependencies into the library.
+
+`tonic-rustls` 0.3 always enables rustls's `ring` backend. Use
+`spiffe-rustls = { version = "0.12", default-features = false, features = ["ring"] }` next to
+it, as the example crate does, so `rustls` keeps a single backend; otherwise see
+[Upgrading from 0.11 with ring](#upgrading-from-011-with-ring). The examples also pass the
+ring provider with `crypto_provider(...)`, so they keep working when another crate in the
+build enables aws-lc-rs.
 
 ```bash
 cargo run -p spiffe-rustls-grpc-examples --bin grpc_server_mtls
