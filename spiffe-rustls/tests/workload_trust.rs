@@ -1087,9 +1087,6 @@ mod probes {
             assert_eq!(current.consecutive_rejections(), 0);
         }
 
-        let expected = spiffe::x509_source::X509UpdateRejection::ResourceLimitExceeded {
-            kind: spiffe::x509_source::LimitKind::MaxBundles,
-        };
         for (count, over_limit) in [
             (1, response(B, KB, CB, "", true)),
             (2, response(A, KA, CA, "", true)),
@@ -1098,7 +1095,15 @@ mod probes {
             metric(&mut metrics, "rejected").await;
             for status in [&configs.client_status, &configs.server_status] {
                 let current = status.current();
-                assert_eq!(current.last_rejection(), Some(expected));
+                assert!(matches!(
+                    current.last_rejection(),
+                    Some(
+                        spiffe::x509_source::X509UpdateRejection::ResourceLimitExceeded {
+                            kind: spiffe::x509_source::LimitKind::MaxBundles,
+                            ..
+                        }
+                    )
+                ));
                 assert_eq!(current.consecutive_rejections(), count);
                 // Reported, not enforced: the accepted revision stays usable.
                 assert_eq!(current.source_revision(), 0);
@@ -1547,16 +1552,23 @@ mod probes {
             .await
             .unwrap();
         let mut updates = source.updated();
+        // An empty bundle map is rejected and drops the held bundles (Workload API §4.4).
         let _previous = tx.send_replace(Ok(JwtBundlesResponse::default()));
-        metric(&mut metrics, "error").await;
-        assert_eq!(source.state().revision(), 0);
-        assert_eq!(source.bundle_set().unwrap().len(), 2);
-        let _previous = tx.send_replace(Err(tonic::Status::permission_denied("withdrawn")));
         assert_eq!(updates.changed().await.unwrap(), 1);
+        metric(&mut metrics, "error").await;
+        assert_eq!(source.state().revision(), 1);
+        assert!(source.bundle_set().unwrap().is_empty());
+        assert!(matches!(
+            source.state().last_rejection(),
+            Some(spiffe::jwt_source::JwtUpdateRejection::MissingRequiredField { .. })
+        ));
+        assert!(!source.is_healthy());
+        let _previous = tx.send_replace(Err(tonic::Status::permission_denied("withdrawn")));
+        assert_eq!(updates.changed().await.unwrap(), 2);
         metric(&mut metrics, "reconnect").await;
         let _previous = tx.send_replace(Ok(JwtBundlesResponse::default()));
         metric(&mut metrics, "error").await;
-        assert_eq!(source.state().revision(), 1);
+        assert_eq!(source.state().revision(), 2);
         assert!(source.state().withdrawal().is_some());
         let ambiguous = JwtBundlesResponse {
             bundles: HashMap::from([
@@ -1567,26 +1579,26 @@ mod probes {
         let _previous = tx.send_replace(Ok(ambiguous.clone()));
         wait_for_event(&mut events, &MockEvent::Response(ambiguous.clone())).await;
         metric(&mut metrics, "error").await;
-        assert_eq!(source.state().revision(), 1);
+        assert_eq!(source.state().revision(), 2);
         assert!(matches!(
             source.bundle_set(),
             Err(spiffe::jwt_source::JwtSourceError::Withdrawn(_))
         ));
 
         let _previous = tx.send_replace(Ok(initial.clone()));
-        assert_eq!(updates.changed().await.unwrap(), 2);
+        assert_eq!(updates.changed().await.unwrap(), 3);
         metric(&mut metrics, "update").await;
         let accepted = source.bundle_set().unwrap();
         assert_eq!(accepted.len(), 2);
         let _previous = tx.send_replace(Ok(ambiguous));
         metric(&mut metrics, "error").await;
-        assert_eq!(source.state().revision(), 2);
+        assert_eq!(source.state().revision(), 3);
         assert_eq!(source.bundle_set().unwrap(), accepted);
 
         let mut removed = initial;
         removed.bundles.remove("spiffe://foreign.example");
         let _previous = tx.send_replace(Ok(removed));
-        assert_eq!(updates.changed().await.unwrap(), 3);
+        assert_eq!(updates.changed().await.unwrap(), 4);
         assert_eq!(source.bundle_set().unwrap().len(), 1);
         assert!(source.bundle_set().unwrap().get(&foreign).is_none());
         let empty_authorities = JwtBundlesResponse {
@@ -1596,7 +1608,7 @@ mod probes {
             )]),
         };
         let _previous = tx.send_replace(Ok(empty_authorities));
-        assert_eq!(updates.changed().await.unwrap(), 4);
+        assert_eq!(updates.changed().await.unwrap(), 5);
         assert_eq!(source.bundle_set().unwrap().len(), 1);
         assert!(!source.is_healthy());
         assert!(source.state().withdrawal().is_none());

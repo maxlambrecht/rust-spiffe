@@ -20,11 +20,13 @@ not mirror.
 ### Source snapshots
 
 `X509Source` (`spiffe/src/x509_source/source.rs`) stores one immutable
-`X509SourceState`: the X.509 context, the selected SVID, the withdrawal, and a
-`u64` revision. The cell is `Inner::snapshot: ArcSwap<X509SourceState>`.
+`X509SourceState`: the X.509 context, the selected SVID, the withdrawal, the
+latest update rejection and its count, and a `u64` revision. The cell is
+`Inner::snapshot: ArcSwap<X509SourceState>`.
 
-One supervisor task is the only writer. `Inner::apply_update` and
-`Inner::withdraw` both do the same four steps:
+One supervisor task is the only writer. A write that changes the material or
+the permission (`Inner::apply_update` when it applies an update, and
+`Inner::withdraw`) does these four steps:
 
 1. `load_full` the current state.
 2. Build the next state with `revision + 1`.
@@ -32,10 +34,18 @@ One supervisor task is the only writer. `Inner::apply_update` and
 4. `notify_update`: a `Relaxed` `fetch_add` on `update_seq`, then
    `update_tx.send_replace(seq)` on `tokio::sync::watch`.
 
+`Inner::publish_rejection`, and `apply_update` for an unchanged re-delivery
+that clears a rejection, change only the rejection diagnostics. They do steps
+1 and 3 with the same revision and skip step 4.
+
 There is no compare-and-swap. The load-then-store is safe because nothing else
 writes. Readers call `X509Source::state()`, which copies one `load_full` and
-then records whether the source is closed. `JwtSource` publishes JWT bundles
-the same way. Closure is outside this model.
+then records whether the source is closed. `JwtSource`
+(`spiffe/src/jwt_source/source.rs`) publishes JWT bundles the same way, with
+one more writer: `Inner::reject_empty_response` records a rejection and drops
+the held bundles in one `store`. It takes all four steps when it drops
+permitted bundles, and only steps 1 and 3 when the bundles were already empty
+or withdrawn. Closure is outside this model.
 
 ### MaterialWatcher
 

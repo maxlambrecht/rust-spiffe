@@ -168,7 +168,13 @@ anchor is outside the protection this library can provide.
   token unchecked.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
-  responses do not partially replace SVIDs or bundles. Valid complete X.509
+  responses do not partially replace SVIDs or bundles. A `JwtSource` response
+  with an empty `bundles` map is rejected, as Workload API §4.5 directs for an
+  empty mandatory field, and also drops the held JWT bundles, as
+  [Workload API §4.4](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
+  requires for empty values, so JWT validation fails closed until a valid complete
+  response. Sources report each rejection in their state until the next accepted
+  response. Valid complete X.509
   responses replace trust even when selection fails or the selected SVID is
   expired. Selection and bundles share one authoritative revision; a configured
   picker never falls back to an old or default identity.

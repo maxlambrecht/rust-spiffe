@@ -1,8 +1,8 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
-use super::errors::{JwtSourceError, MetricsErrorKind};
+use super::errors::{JwtSourceError, JwtUpdateRejection, MetricsErrorKind};
 use super::limits::validate_bundle_set;
 use super::metrics::MetricsRecorder;
-use super::source::{ApplyUpdateResult, Inner};
+use super::source::{ApplyUpdateResult, Inner, EMPTY_BUNDLES_FIELD};
 use super::types::ClientFactory;
 use crate::bundle::jwt::JwtBundleSet;
 use crate::observability::error_chain;
@@ -335,8 +335,24 @@ const fn stream_error_kind(error: &WorkloadApiError) -> MetricsErrorKind {
     }
 }
 
+/// Classifies response parser errors from `stream_jwt_bundles` without retaining payload data.
+const fn response_rejection(error: &WorkloadApiError) -> Option<JwtUpdateRejection> {
+    let reason = match error {
+        WorkloadApiError::MissingRequiredField { field } => {
+            JwtUpdateRejection::MissingRequiredField { field }
+        }
+        WorkloadApiError::InvalidResponseField { field } => {
+            JwtUpdateRejection::InvalidResponseField { field }
+        }
+        WorkloadApiError::JwtBundle(_) => JwtUpdateRejection::InvalidBundle,
+        WorkloadApiError::SpiffeId(_) => JwtUpdateRejection::InvalidTrustDomain,
+        _ => return None,
+    };
+    Some(reason)
+}
+
 /// Result of processing a stream of updates.
-struct StreamResult {
+pub(super) struct StreamResult {
     /// Whether the cancellation token was triggered.
     cancelled: bool,
     /// Whether at least one valid item was received from the stream.
@@ -460,7 +476,7 @@ impl Inner {
     }
 
     /// Processes stream updates until the stream ends, errors, or cancellation is requested.
-    async fn process_stream_updates(
+    pub(super) async fn process_stream_updates(
         &self,
         stream: &mut (impl futures::Stream<Item = Result<JwtBundleSet, WorkloadApiError>>
                   + Unpin
@@ -525,16 +541,32 @@ impl Inner {
                     }
                 }
                 Some(Err(WorkloadApiError::MissingRequiredField {
-                    field: "JWTBundlesResponse.bundles",
+                    field: EMPTY_BUNDLES_FIELD,
                 })) => {
-                    // This update used to reach admission as an empty bundle set.
-                    // Preserve its recoverable rejection, metric and stream policy.
-                    if update_rejection_tracker.record_error(ErrorKey::UpdateRejected) {
-                        warn!("Rejected JWT bundle update: missing JWTBundlesResponse.bundles");
+                    // An empty bundle map is rejected but drops the held bundles; the stream
+                    // stays open, as for other rejected updates. A drop is always logged: it
+                    // needs a nonempty set first, so it can't repeat without an accepted update.
+                    let dropped = self.reject_empty_response();
+                    let should_warn =
+                        update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
+                    match (dropped, should_warn) {
+                        (true, _) => {
+                            warn!(
+                                "Rejected JWT bundle update: missing JWTBundlesResponse.bundles; \
+                                 dropped the held JWT bundles"
+                            );
+                        }
+                        (false, true) => {
+                            warn!("Rejected JWT bundle update: missing JWTBundlesResponse.bundles");
+                        }
+                        (false, false) => {}
                     }
                     self.record_error(MetricsErrorKind::UpdateRejected);
                 }
                 Some(Err(e)) => {
+                    if let Some(reason) = response_rejection(&e) {
+                        self.publish_rejection(reason);
+                    }
                     self.withdraw(&e);
                     warn!(
                         "Workload API stream error; reconnecting: id={supervisor_id}, error={}",
@@ -618,5 +650,154 @@ mod tests {
             1,
             "must not retry client creation after an INVALID_ARGUMENT response"
         );
+    }
+
+    struct ErrorEvents(tokio::sync::mpsc::UnboundedSender<MetricsErrorKind>);
+
+    impl MetricsRecorder for ErrorEvents {
+        fn record_update(&self) {}
+        fn record_reconnect(&self) {}
+        fn record_error(&self, kind: MetricsErrorKind) {
+            let _sent = self.0.send(kind);
+        }
+    }
+
+    /// Builds a source against scripted responses, opening one RPC per added permit.
+    async fn gated_source(
+        steps: Vec<crate::workload_api::startup_test_support::Step>,
+    ) -> (
+        crate::JwtSource,
+        Arc<tokio::sync::Semaphore>,
+        tokio::sync::mpsc::UnboundedReceiver<MetricsErrorKind>,
+        crate::workload_api::startup_test_support::Server,
+    ) {
+        use crate::workload_api::startup_test_support::{server, watchdog};
+
+        let server = server(steps).await;
+        let calls = Arc::new(tokio::sync::Semaphore::new(1));
+        let factory: ClientFactory = {
+            let calls = Arc::clone(&calls);
+            let endpoint = server.endpoint.clone();
+            Arc::new(move || {
+                let calls = Arc::clone(&calls);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    calls.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            crate::JwtSource::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+        (source, calls, errors, server)
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_response_drops_bundles_and_is_reported_until_accepted() {
+        use crate::jwt_source::JwtUpdateRejection;
+        use crate::workload_api::startup_test_support::{watchdog, Step};
+        use crate::{BundleSource as _, TrustDomain};
+        use tonic::Code::Unavailable;
+
+        // `Step::Malformed` answers with `JWTBundlesResponse { bundles: {} }`, then EOF.
+        let (source, calls, mut errors, _server) = gated_source(vec![
+            Step::Valid,
+            Step::Malformed,
+            Step::Malformed,
+            Step::ValidThenTrailers(Unavailable),
+        ])
+        .await;
+        let trust_domain = TrustDomain::new("example.org").unwrap();
+        let initial = source.state();
+        assert_eq!(initial.last_rejection(), None);
+        assert_eq!(initial.consecutive_rejections(), 0);
+        let held = source.bundle_for_trust_domain(&trust_domain).unwrap();
+        assert!(held.is_some());
+        let updates = source.updated();
+        let rejection = JwtUpdateRejection::MissingRequiredField {
+            field: "JWTBundlesResponse.bundles",
+        };
+
+        // Workload API §4.4: the empty map must not leave the previous bundles in use.
+        for count in [1, 2] {
+            calls.add_permits(1);
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::UpdateRejected)
+            );
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::StreamEnded)
+            );
+            let state = source.state();
+            assert_eq!(state.last_rejection(), Some(rejection));
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(
+                state.revision(),
+                1,
+                "only the first empty response drops material"
+            );
+            assert_eq!(updates.last(), 1);
+            assert!(state.withdrawal().is_none());
+            assert!(state.bundle_set().unwrap().is_empty());
+            assert!(!state.is_usable());
+            assert_eq!(source.bundle_for_trust_domain(&trust_domain).unwrap(), None);
+            assert!(!source.is_healthy());
+        }
+
+        calls.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::StreamError)
+        );
+        let state = source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!(state.consecutive_rejections(), 0);
+        assert_eq!(state.revision(), 2);
+        assert_eq!(source.bundle_for_trust_domain(&trust_domain).unwrap(), held);
+        assert!(source.is_healthy());
+        source.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn malformed_bundle_response_is_reported_and_retains_bundles() {
+        use crate::jwt_source::JwtUpdateRejection;
+        use crate::workload_api::startup_test_support::{watchdog, Step};
+
+        // The second stream re-delivers the held set, then sends a path-bearing bundle key.
+        let (source, calls, mut errors, _server) =
+            gated_source(vec![Step::Valid, Step::ValidThenBundleKeyWithPath]).await;
+        let initial = source.state().bundle_set().unwrap();
+        let updates = source.updated();
+
+        calls.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::StreamError)
+        );
+        let state = source.state();
+        assert_eq!(
+            state.last_rejection(),
+            Some(JwtUpdateRejection::InvalidResponseField {
+                field: "JWTBundlesResponse.bundles",
+            })
+        );
+        assert_eq!(state.consecutive_rejections(), 1);
+        assert_eq!(state.revision(), 0);
+        assert_eq!(updates.last(), 0);
+        assert!(Arc::ptr_eq(&state.bundle_set().unwrap(), &initial));
+        assert!(
+            source.is_healthy(),
+            "a rejection alone does not affect health"
+        );
+        source.shutdown().await;
     }
 }
