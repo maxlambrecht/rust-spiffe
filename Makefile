@@ -79,7 +79,7 @@ help:
 	@echo "Docs / examples:"
 	@echo "  make doc-test       Run doctests explicitly"
 	@echo "  make doc-check      Build published-crate docs with warnings denied"
-	@echo "  make examples       Build examples"
+	@echo "  make examples       Build examples (and run the gRPC example test)"
 	@echo ""
 	@echo "CI targets:"
 	@echo "  make ci             Full validation suite (all lanes + integration + msrv + audit)"
@@ -528,9 +528,14 @@ msrv:
 # -----------------------------------------------------------------------------
 # Examples
 # -----------------------------------------------------------------------------
+# The gRPC examples are built in a workspace build (default members), where
+# feature unification gives rustls both crypto backends, and their test runs a
+# binary with both backends compiled in.
 examples:
 	$(info ==> Build examples)
 	$(CARGO) build $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --examples
+	$(CARGO) build $(LOCKED)
+	$(CARGO) test $(LOCKED) -p spiffe-rustls-grpc-examples
 
 # -----------------------------------------------------------------------------
 # Dependency checks
