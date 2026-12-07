@@ -853,6 +853,18 @@ fn jwt_json_errors_omit_token_text() {
             assert_redacted(&error, "claim-value-canary");
         }
     }
+
+    // The signature segment is decoded by the verification backend, whose error
+    // is formatted through `InvalidToken` before the signature is checked.
+    let signed = fixture.token(N + 600, None);
+    let unsigned = signed.rsplit_once('.').unwrap().0;
+    for signature in ["\u{1b}[31mforged-canary", "canary"] {
+        let error = fixture
+            .validate(&format!("{unsigned}.{signature}"), 0)
+            .unwrap_err();
+        assert!(matches!(error, JwtSvidError::InvalidToken(_)), "{error:?}");
+        assert_redacted(&error, "canary");
+    }
 }
 
 // RFC 7519 §7.2: the JOSE header and the claim set must be JSON objects.
