@@ -1708,19 +1708,26 @@ mod tests {
 
     #[test]
     fn parse_insecure_rejects_invalid_json() {
-        let token = mk_token(
-            r#"{"alg":"ES256","kid":"k1"}"#,
-            r#"{"sub":,"aud":"aud1","exp":4294967295}"#, // invalid JSON
-        );
+        let claims = r#"{"sub":,"aud":"aud1","exp":4294967295}"#; // invalid JSON
+        let token = mk_token(r#"{"alg":"ES256","kid":"k1"}"#, claims);
 
         let err = JwtSvid::parse_insecure(&token).unwrap_err();
         let JwtSvidError::InvalidJson(error) = err else {
             panic!("invalid claims JSON should return a JSON error");
         };
 
+        // The kind is this crate's; the exact position is the JSON parser's.
         assert_eq!(error.kind(), JwtSvidJsonErrorKind::Syntax);
-        assert_eq!((error.line(), error.column()), (1, 8));
-        assert_eq!(error.to_string(), "invalid JSON syntax at line 1 column 8");
+        assert_eq!(error.line(), 1);
+        assert!(error.column() <= claims.len(), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "invalid JSON syntax at line {} column {}",
+                error.line(),
+                error.column()
+            )
+        );
         assert!(std::error::Error::source(&error).is_none());
     }
 
@@ -1746,16 +1753,14 @@ mod tests {
 
     #[test]
     fn parse_insecure_json_error_kinds() {
-        for (claims, kind, column) in [
+        for (claims, kind) in [
             (
                 r#"{"sub":"spiffe://example.org/service","aud":"aud1","exp":"x"}"#,
                 JwtSvidJsonErrorKind::Data,
-                60,
             ),
             (
                 r#"{"sub":"spiffe://example.org/service","aud":"aud1""#,
                 JwtSvidJsonErrorKind::Eof,
-                50,
             ),
         ] {
             let token = mk_token(r#"{"alg":"ES256","kid":"k1"}"#, claims);
@@ -1763,10 +1768,8 @@ mod tests {
             let JwtSvidError::InvalidJson(error) = err else {
                 panic!("expected a JSON error, got {err:?}");
             };
-            assert_eq!(
-                (error.kind(), error.line(), error.column()),
-                (kind, 1, column)
-            );
+            assert_eq!((error.kind(), error.line()), (kind, 1));
+            assert!(error.column() <= claims.len(), "{error:?}");
         }
     }
 
