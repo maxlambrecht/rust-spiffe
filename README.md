@@ -108,6 +108,18 @@ Upgrading? See the migration guides for [`spiffe` 0.20](./docs/migration-spiffe-
 
 ---
 
+## Stability and Versioning
+
+The four crates follow SemVer as Cargo applies it. Compatible releases carry fixes and
+new features. A compatible release can make previously accepted input fail only to fix a
+vulnerability or to reject input the SPIFFE specifications forbid, and the CHANGELOG
+says what. Breaking changes come in scheduled releases, at most one every six months,
+announced at least six weeks ahead in a pinned `breaking-release` issue. Deprecated
+items stay for at least six months. The MSRV is Rust 1.88. [STABILITY.md](STABILITY.md)
+has the details, including the two exceptions to the schedule.
+
+---
+
 ## Contributing
 
 Contributions are welcome. Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.

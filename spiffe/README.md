@@ -478,6 +478,9 @@ If you need to validate **untrusted JWTs** locally (for example, tokens received
 over the network), enable offline JWT verification with an explicit cryptographic
 backend.
 
+The JWT-SVID verification backend is chosen by `spiffe`'s `jwt-verify-*` features;
+`jsonwebtoken`, its version and its process-default provider are internal.
+
 #### Using the pure-Rust backend (portable, recommended)
 
 ```toml
@@ -831,7 +834,7 @@ Provides:
 
 The Broker Endpoint requires mutual TLS, so the generated client has no plaintext `connect` and the caller builds the gRPC channel. The channel must also check the provider's SPIFFE ID.
 
-`broker-api` is experimental and may change in a semver-incompatible release. While `spiffe` remains pre-1.0, breaking changes require a minor version bump; patch releases remain compatible.
+`broker-api` is experimental: it does not break in compatible releases, but it may change in any scheduled breaking release without a deprecation period. See the [stability and versioning policy](../STABILITY.md#experimental-features).
 
 #### `broker-api-server`
 
@@ -921,6 +924,16 @@ This project runs `cargo audit` in CI. The RustCrypto JWT backend uses the
 in 0.10.0. The lockfile scan excludes this advisory under the workspace's
 documented exception. `cargo deny`, which checks the graph with all workspace
 features enabled, ignores the same advisory. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) · [Audit configuration](../.cargo/audit.toml) · [cargo-deny configuration](../deny.toml)
+
+## Stability
+
+`spiffe` follows SemVer as Cargo applies it: `0.20.x` releases are compatible, and
+breaking changes come in a new `0.y.0` on a published schedule, at most one every six
+months. A compatible release can make previously accepted input fail only to fix a
+vulnerability or to reject input the SPIFFE specifications forbid, and the CHANGELOG
+says what. Deprecated items stay for at least six months. Experimental features such as
+`broker-api` may change in any scheduled breaking release without a deprecation period.
+The MSRV is Rust 1.88. See the [stability and versioning policy](../STABILITY.md).
 
 ## License
 

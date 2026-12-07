@@ -4,6 +4,8 @@
 
 Upgrading from 0.7: see the [`spiffe-rustls` 0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md#9-spiffe-rustls-tokio-08).
 
+From this release on, the crates follow the [stability and versioning policy](../STABILITY.md).
+
 ### Breaking changes
 
 - `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, for example a failed peer verification or authorization, instead of `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`. With `spiffe-rustls` 0.12, a rejected peer is `Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::Other(_)))`; see the `spiffe-rustls` changelog.
