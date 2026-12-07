@@ -122,7 +122,7 @@ async fn issuer_constraints_survive_failed_conversion_trust_rotation_and_reautho
     check_path(&configs, &[issuer!("issuer-good")], false);
     check_path(&configs, &[issuer!("issuer-digital-signature")], false);
     check_path(&configs, &[issuer!("issuer-untrusted")], true);
-    source.shutdown().await;
+    source.shutdown().await.unwrap();
     configs.terminated().await;
     check_path(&configs, &[issuer!("issuer-good")], false);
     check_path(&configs, &[issuer!("issuer-untrusted")], true);

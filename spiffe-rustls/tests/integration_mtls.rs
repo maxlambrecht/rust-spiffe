@@ -138,7 +138,7 @@ async fn run_case(
         }
     }
 
-    source.shutdown().await;
+    source.shutdown().await.expect("shutdown X.509 source");
     Ok(())
 }
 

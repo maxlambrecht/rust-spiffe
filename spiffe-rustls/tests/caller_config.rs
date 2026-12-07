@@ -331,7 +331,7 @@ mod caller_config {
         assert_eq!(client_id, SpiffeId::new(SERVICE).unwrap());
         assert!(CryptoProvider::get_default().is_none());
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -357,7 +357,7 @@ mod caller_config {
             .unwrap();
         }
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -416,7 +416,7 @@ mod caller_config {
         )
         .expect_err("the handshake must fail");
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -445,7 +445,7 @@ mod caller_config {
             "{result:?}"
         );
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -484,7 +484,7 @@ mod caller_config {
         .expect_err("the client verifier must use its provider's algorithms");
         assert!(CryptoProvider::get_default().is_none());
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -512,7 +512,7 @@ mod caller_config {
             .unwrap();
         assert!(status.current().is_available());
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while status.current().is_available() {
                 let _changed: Result<(), Error> = status.changed().await;
@@ -588,7 +588,7 @@ mod caller_config {
             .unwrap();
         assert_eq!(format!("{resolver:?}"), "SpiffeServerCertResolver");
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -701,7 +701,7 @@ mod caller_config {
             }
         }
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -792,7 +792,7 @@ mod caller_config {
         assert_eq!(server_leaf.as_ref(), LEAF);
         assert!(CryptoProvider::get_default().is_none());
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -829,7 +829,7 @@ mod caller_config {
             )
         );
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         api.abort();
     }
 
@@ -861,7 +861,7 @@ mod caller_config {
         let (retained_client, _) = public_client(&source, &provider, retain, retain);
         let (retained_server, _) = public_server(&source, &provider, retain, retain);
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         let mut closing: Vec<TlsStatus> = [
             built_in_client_status,
             built_in_server_status,

@@ -3,7 +3,8 @@
 async fn joined_shutdown(source: &Source, task: &tokio::task::AbortHandle) {
     tokio::time::timeout(Duration::from_secs(2), source.shutdown())
         .await
-        .expect("graceful shutdown must abandon pending setup");
+        .expect("graceful shutdown must abandon pending setup")
+        .unwrap();
     assert!(
         task.is_finished(),
         "shutdown return must observe actual termination"
@@ -106,8 +107,8 @@ async fn last_public_drop_releases_task_but_remaining_clone_prevents_cleanup() {
 
 #[tokio::test]
 async fn cancelled_and_dormant_shutdown_waiters_retain_join_ownership() {
-    for entry in 0..4 {
-        let (source, release, destroyed) = controlled(if entry == 3 {
+    for entry in 0..3 {
+        let (source, release, destroyed) = controlled(if entry == 2 {
             None
         } else {
             Some(Duration::from_secs(60))
@@ -115,17 +116,16 @@ async fn cancelled_and_dormant_shutdown_waiters_retain_join_ownership() {
         let task = observer(&source);
         let mut first = Box::pin(async {
             match entry {
-                0 => source.shutdown().await,
                 1 => source
                     .shutdown_with_timeout(Duration::from_secs(60))
                     .await
                     .unwrap(),
-                _ => source.shutdown_configured().await.unwrap(),
+                _ => source.shutdown().await.unwrap(),
             }
         });
         assert!(poll_once(first.as_mut()).await.is_pending());
         assert!(source.inner.cancel.is_cancelled());
-        let mut second = Box::pin(source.shutdown_configured());
+        let mut second = Box::pin(source.shutdown());
         assert!(
             poll_once(second.as_mut()).await.is_pending(),
             "concurrent request is not completion"
@@ -141,9 +141,9 @@ async fn cancelled_and_dormant_shutdown_waiters_retain_join_ownership() {
         // observes completion without polling or dropping that dormant waiter.
         release.send(()).unwrap();
         finished(&task).await;
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         assert!(task.is_finished());
-        retry.await;
+        retry.await.unwrap();
         destroyed.await.unwrap();
         source.shutdown_with_timeout(Duration::ZERO).await.unwrap();
     }
@@ -168,10 +168,10 @@ async fn interrupted_timeout_abort_is_not_completion() {
     assert!(poll_once(retry.as_mut()).await.is_pending());
     longer.await.unwrap();
     assert!(task.is_finished());
-    retry.await;
+    retry.await.unwrap();
     destroyed.await.unwrap();
     assert!(release.send(()).is_err());
-    source.shutdown_configured().await.unwrap();
+    source.shutdown().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -211,7 +211,7 @@ async fn retry_backoff_cancels_and_panic_preserves_completion_policy() {
         if panic_after_release {
             finished(&task).await;
         }
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(task.is_finished());
         assert!(matches!(source.bundle_set(), Err(SourceError::Closed)));
         assert!(matches!(
@@ -239,7 +239,7 @@ async fn pre_first_poll_abort_closes_getters_and_subscribers() {
         updates.wait_for(|_| true).await,
         Err(SourceError::Closed)
     ));
-    source.shutdown().await;
+    source.shutdown().await.unwrap();
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn runtime_teardown_before_first_poll_preserves_final_permission() {
             source.updated().wait_for(|_| true).await,
             Err(SourceError::Closed)
         ));
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
     });
 }
 
@@ -293,7 +293,7 @@ async fn final_public_drop_during_owned_clone_shutdown_releases_inner() {
     let weak = Arc::downgrade(&source.inner);
     let owned = source.clone();
     let mut shutdown = Box::pin(async move {
-        owned.shutdown().await;
+        owned.shutdown().await.unwrap();
     });
     assert!(poll_once(shutdown.as_mut()).await.is_pending());
     drop(source);
@@ -398,7 +398,7 @@ async fn cancellation_before_setup_and_between_phases_does_not_retry_or_record_e
             source.inner.cancel.cancel();
         }
         finished(&task).await;
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert_eq!(
             calls.load(Ordering::SeqCst),
             if before_first_poll { 1 } else { 2 }
@@ -444,7 +444,7 @@ async fn withdrawal_and_recovery_remain_authoritative_after_join() {
         }
         let expected = source.state();
         let task = observer(&source);
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(task.is_finished());
         let final_state = source.state();
         assert!(final_state.is_closed());
@@ -506,8 +506,54 @@ fn synchronous_callback_must_return_before_abort_join_completes() {
         release_tx.send(()).unwrap();
         assert!(matches!(timed.await, Err(SourceError::ShutdownTimeout)));
         assert!(task.is_finished());
-        concurrent.await;
+        concurrent.await.unwrap();
     });
     stop_tx.send(()).unwrap();
     thread.join().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_honors_configured_deadline_and_repeats_promptly() {
+    let (source, release, destroyed) = controlled(Some(Duration::from_millis(10)));
+    let task = observer(&source);
+    assert!(matches!(
+        source.shutdown().await,
+        Err(SourceError::ShutdownTimeout)
+    ));
+    assert!(task.is_finished(), "timeout is reported only after join");
+    destroyed.await.unwrap();
+    assert!(release.send(()).is_err());
+    // A repeated call observes the completed join within its own deadline.
+    source.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_without_configured_deadline_waits_for_completion() {
+    let (source, release, destroyed) = controlled(None);
+    let task = observer(&source);
+    let mut shutdown = Box::pin(source.shutdown());
+    assert!(poll_once(shutdown.as_mut()).await.is_pending());
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert!(poll_once(shutdown.as_mut()).await.is_pending());
+    assert!(!task.is_finished(), "no deadline means no abort");
+    release.send(()).unwrap();
+    shutdown.await.unwrap();
+    assert!(task.is_finished());
+    destroyed.await.unwrap();
+    source.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+#[expect(deprecated, reason = "Checks that the deprecated alias forwards to shutdown()")]
+async fn deprecated_shutdown_configured_forwards_to_shutdown() {
+    let (source, release, destroyed) = controlled(Some(Duration::from_millis(10)));
+    let task = observer(&source);
+    assert!(matches!(
+        source.shutdown_configured().await,
+        Err(SourceError::ShutdownTimeout)
+    ));
+    assert!(task.is_finished());
+    destroyed.await.unwrap();
+    drop(release);
+    source.shutdown_configured().await.unwrap();
 }

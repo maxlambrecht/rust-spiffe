@@ -109,8 +109,8 @@ async fn integration_mtls_federation_cross_trust_domain() -> Result<(), Box<dyn 
         return Err(format!("server accept failed: {e:?}").into());
     }
 
-    primary.shutdown().await;
-    federated.shutdown().await;
+    primary.shutdown().await.unwrap();
+    federated.shutdown().await.unwrap();
 
     Ok(())
 }

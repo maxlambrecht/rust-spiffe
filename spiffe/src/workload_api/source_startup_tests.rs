@@ -189,7 +189,7 @@ async fn recoverable_rpc_statuses_and_no_identity_retry_until_valid() {
         for _ in 0..2 {
             watchdog(server.calls.recv()).await.unwrap();
         }
-        watchdog(source.shutdown()).await;
+        watchdog(source.shutdown()).await.unwrap();
     }
 }
 
@@ -221,7 +221,7 @@ async fn initial_no_identity_records_its_own_kind_when_opening_or_reading_stream
             ],
             "{step:?}"
         );
-        watchdog(source.shutdown()).await;
+        watchdog(source.shutdown()).await.unwrap();
     }
 }
 
@@ -250,7 +250,7 @@ async fn steady_state_no_identity_records_its_own_kind_when_opening_or_reading_s
         while watchdog(updates.changed()).await.unwrap() < 2 {}
         assert!(source.state().withdrawal().is_none());
         assert_eq!(drain(&mut errors), [], "no duplicate classification: {step:?}");
-        watchdog(source.shutdown()).await;
+        watchdog(source.shutdown()).await.unwrap();
     }
 }
 
@@ -350,7 +350,7 @@ async fn custom_factory_identical_endpoint_errors_remain_recoverable_and_last_se
     .await
     .unwrap();
     assert_eq!(attempts.load(Ordering::SeqCst), 5);
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
     let source = watchdog(
         Source::builder()
             .client_factory(Arc::new(|| Box::pin(std::future::pending())))
@@ -359,7 +359,7 @@ async fn custom_factory_identical_endpoint_errors_remain_recoverable_and_last_se
     )
     .await
     .unwrap();
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -577,7 +577,7 @@ async fn unavailable_tcp_endpoint_recovers_without_rebuilding() {
     );
     let source = watchdog(build).await.unwrap();
     source.bundle_set().unwrap();
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
     drop(unavailable);
 }
 
@@ -641,7 +641,7 @@ async fn steady_state_bundle_key_with_path_preserves_last_accepted_revision() {
         .get(&crate::TrustDomain::new("foreign.example").unwrap())
         .is_none());
     assert_eq!(error, MetricsErrorKind::StreamError);
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
 }
 
 #[tokio::test]
@@ -724,7 +724,7 @@ async fn assert_steady_state_retry_preserves_permission(status: tonic::Code) {
                 }
                 assert_eq!(source.state().revision(), 0);
             }
-            watchdog(source.shutdown()).await;
+            watchdog(source.shutdown()).await.unwrap();
         }
     }
 }
@@ -763,7 +763,7 @@ async fn missing_unix_socket_recovers_without_rebuilding() {
     let _server = support::serve_unix(&socket);
     let source = watchdog(build).await.unwrap();
     source.bundle_set().unwrap();
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
 }
 
 #[tokio::test]
@@ -794,7 +794,7 @@ async fn unsuccessful_http2_handshake_remains_recoverable() {
     let _server = support::serve(listener, vec![Step::Valid]);
     let source = watchdog(build).await.unwrap();
     source.bundle_set().unwrap();
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
 }
 
 #[tokio::test]
@@ -825,5 +825,5 @@ async fn custom_factory_unimplemented_is_not_misattributed_to_required_rpc() {
     .await
     .unwrap();
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
-    watchdog(source.shutdown()).await;
+    watchdog(source.shutdown()).await.unwrap();
 }

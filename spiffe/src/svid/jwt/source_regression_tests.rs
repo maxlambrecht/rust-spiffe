@@ -278,6 +278,6 @@ async fn signed_jwt_policy_survives_withdrawal_identical_recovery_and_key_rotati
     stream.send(Ok(initial)).unwrap();
     revision(&mut updates, 6).await;
     verify(&valid, &source).unwrap();
-    source.shutdown().await;
+    source.shutdown().await.unwrap();
     assert!(source.state().is_closed());
 }

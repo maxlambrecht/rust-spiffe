@@ -96,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Stops background updates. Established TLS sessions are not affected;
     // new handshakes with `client_config` fail from now on.
-    source.shutdown_configured().await?;
+    source.shutdown().await?;
     Ok(())
 }
 ```

@@ -437,12 +437,12 @@ impl X509SourceBuilder {
         self
     }
 
-    /// Sets the graceful deadline used by `shutdown_configured()`.
+    /// Sets the graceful deadline used by [`X509Source::shutdown`].
     ///
     /// On expiry, shutdown requests supervisor abort and then waits for actual
     /// termination. This is not an absolute bound on synchronous callbacks or
-    /// destructors. With `None`, shutdown waits indefinitely, like `shutdown()`.
-    /// An explicit `shutdown_with_timeout()` call uses its own argument.
+    /// destructors. With `None`, shutdown waits indefinitely and never aborts.
+    /// An explicit [`X509Source::shutdown_with_timeout`] call uses its own argument.
     ///
     /// Default is 30 seconds.
     ///

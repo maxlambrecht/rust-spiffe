@@ -160,7 +160,7 @@ mod integration_tests_x509_source {
         );
 
         // After shutdown, should return None
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(
             source.try_svid().is_none(),
             "try_svid() should return None after shutdown"
@@ -195,7 +195,7 @@ mod integration_tests_x509_source {
         assert_eq!(bundle.trust_domain().as_ref(), trust_domain().as_ref());
 
         // After shutdown, should return None
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(
             source
                 .try_bundle_for_trust_domain(&trust_domain())
@@ -257,7 +257,7 @@ mod integration_tests_x509_source {
         );
 
         // After shutdown, should be unhealthy
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
         assert!(
             !source.is_healthy(),
             "Source should be unhealthy after shutdown"
@@ -401,8 +401,7 @@ mod integration_tests_x509_source {
             .unwrap();
 
         // Shutdown should complete within timeout
-        let result =
-            tokio::time::timeout(Duration::from_secs(10), source.shutdown_configured()).await;
+        let result = tokio::time::timeout(Duration::from_secs(10), source.shutdown()).await;
 
         assert!(result.is_ok(), "Shutdown should complete");
         result.unwrap().expect("Shutdown should succeed");
@@ -421,10 +420,10 @@ mod integration_tests_x509_source {
             .unwrap();
 
         // First shutdown
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
 
         // Second shutdown should also succeed (idempotent)
-        let result = source.shutdown_configured().await;
+        let result = source.shutdown().await;
         assert!(result.is_ok(), "Shutdown should be idempotent");
     }
 
@@ -574,7 +573,7 @@ mod integration_tests_x509_source {
     #[ignore = "requires running SPIFFE Workload API"]
     async fn test_context_after_shutdown() {
         let source = get_source().await;
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
 
         // After shutdown, context operations should fail
         assert!(
@@ -594,7 +593,7 @@ mod integration_tests_x509_source {
         let mut updates = source.updated();
 
         // Shutdown the source
-        source.shutdown().await;
+        source.shutdown().await.unwrap();
 
         // Receiver should still be valid (watch channels don't close on sender drop)
         // But we can't receive new updates

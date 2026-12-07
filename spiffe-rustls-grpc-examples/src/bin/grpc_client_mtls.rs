@@ -30,7 +30,7 @@ pub mod helloworld {
 use helloworld::greeter_client::GreeterClient;
 use helloworld::HelloRequest;
 
-#[expect(clippy::print_stdout, reason = "example")]
+#[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
@@ -87,6 +87,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resp = client.say_hello(req).await?;
     println!("{}", resp.into_inner().message);
 
-    let () = source.shutdown().await;
+    // Bounded by the builder's shutdown_timeout (30 s by default).
+    if let Err(e) = source.shutdown().await {
+        eprintln!("X.509 source shutdown: {e}");
+    }
     Ok(())
 }

@@ -525,11 +525,12 @@ The first poll of a shutdown method closes admission and requests cancellation;
 dropping that future leaves the request in effect. Concurrent or repeated callers
 wait for actual supervisor completion, including destruction of directly owned work.
 
-`shutdown()` waits indefinitely. `shutdown_with_timeout(duration)` gives each caller
-a graceful deadline, then requests abort and joins before returning `ShutdownTimeout`.
-Another caller whose deadline has not expired can return `Ok(())` after the same
-completion. `shutdown_configured()` uses the builder setting, which defaults to
-30 seconds; `None` waits indefinitely. A graceful deadline cannot preempt blocking
+`shutdown()` uses the builder's `shutdown_timeout`, which defaults to 30 seconds: it
+gives a graceful deadline, then requests abort and joins before returning
+`ShutdownTimeout`. With `shutdown_timeout(None)`, it waits indefinitely and never
+aborts. `shutdown_with_timeout(duration)` takes its own deadline instead. Each caller
+has its own deadline, and another caller whose deadline has not expired can return
+`Ok(())` after the same completion. A graceful deadline cannot preempt blocking
 synchronous callbacks or destructors, so the final join can exceed that duration.
 
 Dropping the last public source handle requests cancellation and abort without

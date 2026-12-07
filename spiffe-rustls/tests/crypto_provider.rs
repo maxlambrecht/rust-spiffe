@@ -276,7 +276,7 @@ mod provider {
             [EXPLICIT.0; 7]
         );
 
-        source.shutdown_configured().await.unwrap();
+        source.shutdown().await.unwrap();
         server.abort();
     }
 
@@ -385,7 +385,7 @@ mod provider {
             support::handshake(client(&full), server(&chain_reduced))
                 .expect_err("server verifier must check the chain with the explicit provider");
 
-            source.shutdown_configured().await.unwrap();
+            source.shutdown().await.unwrap();
             api.abort();
         }
 
@@ -419,7 +419,7 @@ mod provider {
             support::handshake(client(&aws_lc), server(&ring))
                 .expect("aws-lc-rs client, ring server");
 
-            source.shutdown_configured().await.unwrap();
+            source.shutdown().await.unwrap();
             api.abort();
         }
 
@@ -454,7 +454,7 @@ mod provider {
                     "expected the rustls error as the source, got {cause:?}"
                 );
             }
-            source.shutdown_configured().await.unwrap();
+            source.shutdown().await.unwrap();
             server.abort();
         }
     }

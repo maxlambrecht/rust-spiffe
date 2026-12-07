@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-#[expect(clippy::print_stdout, reason = "example")]
+#[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
@@ -58,6 +58,9 @@ async fn main() -> anyhow::Result<()> {
 
     let _unused: std::io::Result<()> = tls.shutdown().await;
 
-    source.shutdown().await;
+    // Bounded by the builder's shutdown_timeout (30 s by default).
+    if let Err(e) = source.shutdown().await {
+        eprintln!("X.509 source shutdown: {e}");
+    }
     Ok(())
 }
