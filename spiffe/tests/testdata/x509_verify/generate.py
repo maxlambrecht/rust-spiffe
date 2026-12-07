@@ -164,8 +164,21 @@ issue("root-a-ber-ca", *ROOT_A, ca=True, bc=b"\x30\x03\x01\x01\x01")
 # unused-bits count. Go accepts both as a root; the anchor rule does not.
 issue("root-a-empty-ku", *ROOT_A, ca=True, ku=b"\x03\x01\x00")
 issue("root-a-nonminimal-ku", *ROOT_A, ca=True, ku=b"\x03\x02\x00\x06")
-# A pathLenConstraint that the two-certificate paths below it satisfy (eligible).
+# pathLenConstraint 1 anchors leaf <- intermediate-a but not leaf-below-a2 <-
+# intermediate-a2 <- intermediate-a; 0 anchors only leaf-direct. Go applies a
+# root's path length, and so does verify_chain.
 issue("root-a-pathlen", *ROOT_A, ca=True, path_length=1)
+issue("root-a-pathlen0", *ROOT_A, ca=True, path_length=0)
+issue("root-a-pathlen2", *ROOT_A, ca=True, path_length=2)
+# pathLenConstraint 2**32, which Go reads and x509-parser does not: the
+# authority is skipped.
+issue("root-a-pathlen-unreadable", *ROOT_A, ca=True,
+      bc=b"\x30\x0a\x01\x01\xff\x02\x05\x01\x00\x00\x00\x00")
+# The subject of root-a with another key, as during a rotation that keeps the
+# subject. Signatures by root-a's key do not verify under it.
+root_a_rekeyed = ed25519("x509-verify-root-a-rekeyed")
+issue("root-a-rekeyed", "example.org root", root_a_rekeyed, "example.org root", root_a_rekeyed,
+      ca=True)
 issue("root-a-no-key-cert-sign", *ROOT_A, ca=True, ku=key_usage(digital_signature=True))
 issue("root-a-no-ku", *ROOT_A, ca=True, ku=None)
 for version in (1, 2):
@@ -195,6 +208,14 @@ issue("intermediate-a-unknown-critical", "example.org intermediate", int_a,
 issue("intermediate-a2", "example.org intermediate 2", int_a2,
       "example.org intermediate", int_a, ca=True)
 
+# A self-issued intermediate: subject and issuer "example.org intermediate",
+# another key, signed by intermediate-a's key. leaf-below-self-issued <-
+# intermediate-a-self-issued <- intermediate-a has two intermediates below
+# root-a, self-issued one included.
+int_a_self_issued = ed25519("x509-verify-intermediate-a-self-issued")
+issue("intermediate-a-self-issued", "example.org intermediate", int_a_self_issued,
+      "example.org intermediate", int_a, ca=True)
+
 # Trust domain other.org: root-b -> intermediate-b.
 issue("root-b", "other.org root", root_b, "other.org root", root_b, ca=True)
 issue("intermediate-b", "other.org intermediate", int_b, "other.org root", root_b,
@@ -204,6 +225,8 @@ A = ("example.org intermediate", int_a)
 issue("leaf", "workload", leaf, *A, ca=False)
 issue("leaf-direct", "workload", leaf, "example.org root", root_a, ca=False)
 issue("leaf-below-a2", "workload", leaf, "example.org intermediate 2", int_a2, ca=False)
+issue("leaf-below-self-issued", "workload", leaf, "example.org intermediate",
+      int_a_self_issued, ca=False)
 issue("leaf-other", "workload", leaf, "other.org intermediate", int_b, ca=False,
       sans=[uri("spiffe://other.org/workload")])
 # Claims example.org but is signed by other.org's intermediate.

@@ -124,7 +124,7 @@ fn complete_key_usage_der() {
 }
 
 #[test]
-fn candidate_parsing_fails_closed_and_borrows_der() {
+fn candidate_parsing_fails_closed() {
     let good = fixture!("issuer-good");
     let mut trailing = good.as_ref().to_vec();
     trailing.extend_from_slice(&[0x05, 0x00]);
@@ -136,23 +136,6 @@ fn candidate_parsing_fails_closed_and_borrows_der() {
             good.as_ref().get(..end).unwrap()
         )));
     }
-    assert!(eligible_intermediates(&[]).is_none());
-    assert!(eligible_intermediates(std::slice::from_ref(&good)).is_none());
-    let chain = [
-        good.clone(),
-        fixture!("issuer-wrong-tag"),
-        fixture!("issuer-missing"),
-    ];
-    let eligible = eligible_intermediates(&chain).unwrap();
-    assert_eq!(eligible, [good, fixture!("issuer-missing")]);
-    assert_eq!(
-        eligible.first().unwrap().as_ref().as_ptr(),
-        chain[0].as_ref().as_ptr()
-    );
-    assert_eq!(
-        eligible.as_slice().get(1).unwrap().as_ref().as_ptr(),
-        chain[2].as_ref().as_ptr()
-    );
 }
 
 fn key(chain: Vec<CertificateDer<'static>>) -> Arc<rustls::sign::CertifiedKey> {

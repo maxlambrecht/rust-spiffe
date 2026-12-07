@@ -2,7 +2,8 @@
 //!
 //! Both enforce the X509-SVID leaf profile, bundle selection by the leaf's trust
 //! domain, the intermediate `KeyUsage` rule and the bundle authority rule
-//! (validity, `BasicConstraints`, `KeyUsage`), in separate implementations.
+//! (validity, `BasicConstraints`, `KeyUsage`, path length), in separate
+//! implementations.
 //! With the peer's role as the key purpose and the provider's algorithms, they
 //! must agree on every chain, and report the same kind of path validation
 //! failure. A rejection before path validation (leaf profile, trust domain,
@@ -229,7 +230,17 @@ fn chains() -> Vec<Vec<Named>> {
         named!("issuer-cross-good"),
         named!("upper-pathlen"),
     ]);
+    chains.push(self_issued_chain());
     chains
+}
+
+/// Two intermediates below `root`, the first self-issued.
+fn self_issued_chain() -> Vec<Named> {
+    vec![
+        named!("leaf-below-self-issued"),
+        named!("issuer-self-issued"),
+        named!("issuer-good"),
+    ]
 }
 
 /// Bundles that differ in which authorities may anchor a path. Every `root-*`
@@ -247,6 +258,10 @@ fn anchor_sets() -> Vec<Vec<Named>> {
         named!("root-empty-ku"),
         named!("root-nonminimal-ku"),
         named!("root-pathlen"),
+        named!("root-pathlen0"),
+        named!("root-pathlen2"),
+        named!("root-pathlen-unreadable"),
+        named!("root-rekeyed"),
         named!("root-digital-signature"),
         named!("root-missing-ku"),
         named!("issuer-good"),
@@ -258,6 +273,9 @@ fn anchor_sets() -> Vec<Vec<Named>> {
     .collect();
     sets.push(vec![named!("root-expired"), named!("root")]);
     sets.push(vec![named!("root"), named!("root-not-ca")]);
+    sets.push(vec![named!("root-pathlen0"), named!("root")]);
+    sets.push(vec![named!("root-expired"), named!("root-pathlen0")]);
+    sets.push(vec![named!("root-pathlen0"), named!("root-rekeyed")]);
     sets
 }
 
@@ -332,6 +350,7 @@ fn verify_chain_agrees_with_the_verifiers_on_bundle_authorities() {
                 named!("issuer-cross-good"),
                 named!("upper-good"),
             ],
+            self_issued_chain(),
         ]
     };
     let (mut accepted, mut rejected) = (0, 0);
@@ -347,13 +366,25 @@ fn verify_chain_agrees_with_the_verifiers_on_bundle_authorities() {
 }
 
 #[test]
-fn client_chain_errors_match_rustls() {
-    // The helper that verifies client chains against the anchors valid at the
-    // handshake time must report what rustls's client verifier reports for
-    // the same anchors.
+fn peer_chain_errors_match_rustls() {
+    // The helper that verifies peer chains must report what rustls's chain
+    // verification reports for the same anchors, in each role: the server's
+    // with rustls's chain-only helper, the client's with rustls's client
+    // verifier. rustls applies neither an anchor's path length nor the
+    // intermediate KeyUsage rule, so the anchors have no path length and the
+    // intermediates pass the rule.
     let provider = crate::crypto::test_provider();
     let algorithms = provider.signature_verification_algorithms.all;
-    let mut chains = chains();
+    let mut chains: Vec<Vec<Named>> = chains()
+        .into_iter()
+        .filter(|chain| {
+            chain
+                .iter()
+                .skip(1)
+                .all(|(_, der)| issuer_allows_certificate_signing(der))
+        })
+        .collect();
+    assert!(chains.len() > 30, "{} chains", chains.len());
     chains.push(vec![("truncated", CertificateDer::from(vec![0x30, 0x00]))]);
     for anchors in [
         vec![fixture!("root")],
@@ -367,18 +398,39 @@ fn client_chain_errors_match_rustls() {
             let ders: Vec<CertificateDer<'static>> =
                 chain.iter().map(|(_, der)| der.clone()).collect();
             let (leaf, intermediates) = ders.split_first().unwrap();
-            let helper = client_chain::verify_client_cert_chain(
-                roots.all(),
-                algorithms,
-                leaf,
-                intermediates,
-                now(),
-            );
-            let rustls = verifier
+            let helper = |usage| {
+                chain::verify_peer_cert_chain(
+                    roots.anchors(),
+                    algorithms,
+                    leaf,
+                    intermediates,
+                    now(),
+                    usage,
+                )
+            };
+            let server = rustls::server::ParsedCertificate::try_from(leaf).and_then(|cert| {
+                rustls::client::verify_server_cert_signed_by_trust_anchor(
+                    &cert,
+                    roots.all(),
+                    intermediates,
+                    now(),
+                    algorithms,
+                )
+            });
+            let client = verifier
                 .verify_client_cert(leaf, intermediates, now())
                 .map(drop);
             // `OtherError` never compares equal, so compare the debug output.
-            assert_eq!(format!("{helper:?}"), format!("{rustls:?}"), "{names:?}");
+            assert_eq!(
+                format!("{:?}", helper(webpki::KeyUsage::server_auth())),
+                format!("{server:?}"),
+                "server {names:?}"
+            );
+            assert_eq!(
+                format!("{:?}", helper(webpki::KeyUsage::client_auth())),
+                format!("{client:?}"),
+                "client {names:?}"
+            );
         }
     }
 }

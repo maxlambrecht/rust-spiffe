@@ -382,9 +382,21 @@ Rejections use `CertificateError::Other` because it's the only certificate error
 can carry the `spiffe_rustls::Error` for you to downcast. rustls's more specific
 variants, such as the ones for `access_denied` and `unknown_ca`, carry no payload.
 
-Failures that rustls detects itself, such as an unknown issuer or an expired
-certificate, keep their own `rustls::Error` and alert. To read the reason of a
-rejection, downcast the payload:
+Path validation failures, such as an unknown issuer or an expired certificate,
+keep the `rustls::Error` and alert rustls gives them. The verifiers validate the
+path with `rustls-webpki` and map its error with rustls's table, in both roles.
+When several candidate paths fail, the most specific failure webpki finds is
+reported. A path longer than the `pathLenConstraint` of an intermediate or of
+the bundle authority fails with `InvalidCertificate(CertificateError::Other(_))`
+and the peer gets `certificate_unknown`, unless another candidate path fails
+with an expired or not-yet-valid certificate, a bad signature, a signature algorithm mismatch, a key purpose (EKU) failure or a name constraint violation, which outrank it.
+
+Only the `rustls::Error` variant and the alert are stable. The payload of a
+`CertificateError::Other` that is not a `spiffe_rustls::Error`, such as the path
+length error, is a `rustls-webpki` error whose type follows the `rustls-webpki`
+version `spiffe-rustls` depends on, and is not part of its stable API.
+
+To read the reason of a rejection, downcast the payload:
 
 ```rust
 use rustls::{CertificateError, Error as TlsError};
@@ -752,7 +764,10 @@ Authorization is applied **after** TLS verification succeeds, ensuring cryptogra
   handshake time, and only if its `BasicConstraints` has `cA=true` (a version 1
   certificate, which cannot carry extensions, may omit it) and its `KeyUsage`, if
   present, includes `keyCertSign` in minimal DER. A peer whose chain leads only to
-  an expired or non-CA authority is rejected. This follows go-spiffe, except that
+  an expired or non-CA authority is rejected. An authority with a
+  `pathLenConstraint` of `n` anchors only paths with at most `n` intermediates,
+  counting every intermediate; one whose path length cannot be read is skipped.
+  This follows go-spiffe, except that
   go-spiffe also accepts an authority whose `KeyUsage` has no bits set or is not
   minimally encoded: the X509-SVID specification requires signing certificates to
   set `keyCertSign`, and intermediates already need the minimal encoding.

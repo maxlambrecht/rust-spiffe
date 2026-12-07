@@ -48,14 +48,7 @@ pub(crate) fn to_certificate_vec(
             });
         }
 
-        let (new_rest, cert) = x509_parser::parse_x509_certificate(rest).map_err(|e| match e {
-            Err::Incomplete(_) => CertificateError::ParseX509Certificate(X509ParseError::new(
-                X509Error::InvalidCertificate,
-            )),
-            Err::Error(err) | Err::Failure(err) => {
-                CertificateError::ParseX509Certificate(X509ParseError::new(err))
-            }
-        })?;
+        let (new_rest, cert) = parse_x509_certificate(rest)?;
 
         // Validate and store the original DER bytes
         certs.push(Certificate::from_x509(&cert));
@@ -83,14 +76,7 @@ pub(crate) fn to_certificate_vec_unbounded(
     let mut certs = Vec::new();
 
     while !rest.is_empty() {
-        let (new_rest, cert) = x509_parser::parse_x509_certificate(rest).map_err(|e| match e {
-            Err::Incomplete(_) => CertificateError::ParseX509Certificate(X509ParseError::new(
-                X509Error::InvalidCertificate,
-            )),
-            Err::Error(err) | Err::Failure(err) => {
-                CertificateError::ParseX509Certificate(X509ParseError::new(err))
-            }
-        })?;
+        let (new_rest, cert) = parse_x509_certificate(rest)?;
 
         // Validate and store the original DER bytes
         certs.push(Certificate::from_x509(&cert));
@@ -111,22 +97,113 @@ pub(crate) fn to_certificate_vec_unbounded(
 pub(crate) fn parse_der_encoded_bytes_as_x509_certificate(
     der_bytes: &[u8],
 ) -> Result<X509Certificate<'_>, CertificateError> {
-    match x509_parser::parse_x509_certificate(der_bytes) {
-        Ok((rest, cert)) => {
-            if !rest.is_empty() {
-                return Err(CertificateError::ParseX509Certificate(X509ParseError::new(
-                    X509Error::InvalidCertificate,
-                )));
-            }
-            Ok(cert)
-        }
-        Err(Err::Incomplete(_)) => Err(CertificateError::ParseX509Certificate(
-            X509ParseError::new(X509Error::InvalidCertificate),
-        )),
-        Err(Err::Error(e) | Err::Failure(e)) => Err(CertificateError::ParseX509Certificate(
-            X509ParseError::new(e),
-        )),
+    let (rest, cert) = parse_x509_certificate(der_bytes)?;
+    if !rest.is_empty() {
+        return Err(invalid_certificate());
     }
+    Ok(cert)
+}
+
+/// Parses the DER certificate at the start of `input` and returns the bytes
+/// after it.
+///
+/// Only `tbsCertificate` is signed, so the rest of the certificate is checked
+/// here (see [`unsigned_parts_are_exact`]): x509-parser accepts unsigned bytes
+/// that Go's `crypto/x509` and webpki reject.
+fn parse_x509_certificate(input: &[u8]) -> Result<(&[u8], X509Certificate<'_>), CertificateError> {
+    let (rest, cert) = x509_parser::parse_x509_certificate(input).map_err(|e| match e {
+        Err::Incomplete(_) => invalid_certificate(),
+        Err::Error(err) | Err::Failure(err) => {
+            CertificateError::ParseX509Certificate(X509ParseError::new(err))
+        }
+    })?;
+    if !unsigned_parts_are_exact(cert.as_raw()) {
+        return Err(invalid_certificate());
+    }
+    Ok((rest, cert))
+}
+
+/// Whether the parts of a DER certificate outside the signature are exact: the
+/// outer SEQUENCE holds `tbsCertificate`, `signatureAlgorithm` and
+/// `signatureValue` and nothing after them, each with a minimal DER length, and
+/// `signatureAlgorithm` equals the TBS `signature` field, as Go's `crypto/x509`
+/// and webpki require.
+///
+/// x509-parser discards bytes after `signatureValue` and after the algorithm
+/// parameters, does not compare the two algorithm identifiers, and reads
+/// non-minimal lengths. None of these bytes is covered by the signature.
+fn unsigned_parts_are_exact(der: &[u8]) -> bool {
+    let Some((SEQUENCE, content, [])) = der_tlv(der) else {
+        return false;
+    };
+    let Some((SEQUENCE, tbs, rest)) = der_tlv(content) else {
+        return false;
+    };
+    let Some((SEQUENCE, outer_algorithm, rest)) = der_tlv(rest) else {
+        return false;
+    };
+    let Some((BIT_STRING, _, [])) = der_tlv(rest) else {
+        return false;
+    };
+    // TBSCertificate ::= SEQUENCE { version [0] EXPLICIT DEFAULT v1,
+    //     serialNumber, signature AlgorithmIdentifier, ... }
+    let Some((tag, _, rest)) = der_tlv(tbs) else {
+        return false;
+    };
+    let rest = if tag == VERSION {
+        match der_tlv(rest) {
+            Some((_, _, rest)) => rest,
+            None => return false,
+        }
+    } else {
+        rest
+    };
+    matches!(
+        der_tlv(rest),
+        Some((SEQUENCE, tbs_algorithm, _)) if tbs_algorithm == outer_algorithm
+    )
+}
+
+const SEQUENCE: u8 = 0x30;
+const BIT_STRING: u8 = 0x03;
+const VERSION: u8 = 0xa0;
+
+/// Splits the DER TLV at the start of `input` into its tag, its content and the
+/// bytes after it. The tag must fit in one octet and the length must be
+/// definite and minimal.
+fn der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, input) = input.split_first()?;
+    if tag & 0x1f == 0x1f {
+        return None;
+    }
+    let (&first, input) = input.split_first()?;
+    let (length, input) = if first < 0x80 {
+        (usize::from(first), input)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count > size_of::<usize>() {
+            return None;
+        }
+        let (octets, input) = input.split_at_checked(count)?;
+        // Long form needs at least one octet, no leading zero, and a length
+        // that short form cannot encode. 0x80 (indefinite) fails here too.
+        if octets.first().is_none_or(|octet| *octet == 0) {
+            return None;
+        }
+        let length = octets
+            .iter()
+            .fold(0usize, |length, octet| (length << 8) | usize::from(*octet));
+        if length < 0x80 {
+            return None;
+        }
+        (length, input)
+    };
+    let (content, rest) = input.split_at_checked(length)?;
+    Some((tag, content, rest))
+}
+
+const fn invalid_certificate() -> CertificateError {
+    CertificateError::ParseX509Certificate(X509ParseError::new(X509Error::InvalidCertificate))
 }
 
 /// Returns the parsed X.509 extension for the provided OID.

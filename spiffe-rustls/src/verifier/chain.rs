@@ -1,44 +1,96 @@
-//! Client certificate chain verification against an explicit set of trust anchors.
+//! Peer certificate chain verification against an explicit set of trust anchors.
 //!
-//! rustls verifies a client chain only through a `WebPkiClientVerifier`, which
-//! it cannot build without anchors and which would have to be built for every
-//! handshake whose time leaves some bundle authorities out. This helper makes
-//! the same `rustls-webpki` call that verifier makes, against any anchor set,
-//! including an empty one, and maps the error the way rustls does.
+//! rustls verifies a chain only through calls that take a `RootCertStore`,
+//! whose anchors carry no path length, and that accept no check of the path
+//! they build. A client chain is verified only through a `WebPkiClientVerifier`,
+//! which rustls cannot build without anchors. This helper makes the
+//! `rustls-webpki` call those rustls functions make, for either role, against
+//! any anchor set, including an empty one, checks every path webpki builds
+//! against the anchor's path length and the intermediate `KeyUsage` rule, and
+//! maps the error the way rustls does.
 
+use super::issuer_allows_certificate_signing;
+use crate::material::Anchors;
 use rustls::pki_types::{CertificateDer, SignatureVerificationAlgorithm, UnixTime};
 use rustls::{CertificateError, ExtendedKeyPurpose, OtherError};
 use std::sync::Arc;
 
-/// Verifies a client certificate chain to `roots` for client authentication,
-/// as `rustls::server::WebPkiClientVerifier::verify_client_cert` does without
-/// revocation checking.
-pub(super) fn verify_client_cert_chain(
-    roots: &rustls::RootCertStore,
+/// Verifies a peer certificate chain to `anchors` for `usage`, as
+/// `rustls::client::verify_server_cert_signed_by_trust_anchor` (server
+/// authentication) and `rustls::server::WebPkiClientVerifier::verify_client_cert`
+/// (client authentication) do without revocation checking. In addition, a path
+/// may not have more intermediates than its anchor's `pathLenConstraint`, and
+/// may not use an intermediate that fails the `KeyUsage` rule.
+///
+/// webpki calls the path check for each path it builds and goes on searching
+/// when it fails, so a path through another anchor or intermediate may still
+/// verify. An ineligible intermediate stays a candidate, so the error from a
+/// path through it is preserved. When no path verifies, webpki reports its most
+/// specific error: `PathLenConstraintViolated` (which it also reports for an
+/// intermediate's path length) ranks above `UnknownIssuer`. This is
+/// `spiffe::svid::x509::verify_chain`'s check, in the same order.
+pub(super) fn verify_peer_cert_chain(
+    anchors: Anchors<'_>,
     algorithms: &[&dyn SignatureVerificationAlgorithm],
     end_entity: &CertificateDer<'_>,
     intermediates: &[CertificateDer<'_>],
     now: UnixTime,
+    usage: webpki::KeyUsage,
 ) -> Result<(), rustls::Error> {
+    // Each presented intermediate is checked once, not once per candidate path.
+    let eligible: Vec<bool> = intermediates
+        .iter()
+        .map(issuer_allows_certificate_signing)
+        .collect();
+    let path_is_eligible = |path: &webpki::VerifiedPath<'_>| {
+        let constraints = anchors
+            .constraints_of(path.anchor())
+            .ok_or(webpki::Error::UnknownIssuer)?;
+        if !constraints.allows_intermediates(path.intermediate_certificates().count()) {
+            return Err(webpki::Error::PathLenConstraintViolated);
+        }
+        if path
+            .intermediate_certificates()
+            .all(|cert| is_eligible(intermediates, &eligible, &cert.der()))
+        {
+            Ok(())
+        } else {
+            Err(webpki::Error::UnknownIssuer)
+        }
+    };
     let cert = webpki::EndEntityCert::try_from(end_entity).map_err(pki_error)?;
     cert.verify_for_usage(
         algorithms,
-        &roots.roots,
+        anchors.roots(),
         intermediates,
         now,
-        webpki::KeyUsage::client_auth(),
+        usage,
         None,
-        None,
+        Some(&path_is_eligible),
     )
     .map(drop)
     .map_err(pki_error)
+}
+
+/// Whether a path element is eligible, matched to the presented intermediate
+/// whose bytes webpki borrowed. An element that matches none is not.
+fn is_eligible(
+    intermediates: &[CertificateDer<'_>],
+    eligible: &[bool],
+    der: &CertificateDer<'_>,
+) -> bool {
+    intermediates
+        .iter()
+        .position(|candidate| std::ptr::eq(candidate.as_ref(), der.as_ref()))
+        .and_then(|index| eligible.get(index).copied())
+        .unwrap_or(false)
 }
 
 /// Maps a `rustls-webpki` error as rustls does (`rustls::webpki::pki_error`,
 /// which is private), for the errors a chain verification without revocation
 /// or name checks can return.
 ///
-/// Keep in sync with rustls; `client_chain_errors_match_rustls` compares the
+/// Keep in sync with rustls; `peer_chain_errors_match_rustls` compares the
 /// two on the fixture corpus.
 fn pki_error(error: webpki::Error) -> rustls::Error {
     #[expect(

@@ -120,7 +120,10 @@ another TLS stack. It is the counterpart of go-spiffe's `x509svid.ParseAndVerify
 validates the leaf as an X509-SVID leaf (exactly one URI SAN, no CA or signing
 usage, `digitalSignature` set), takes only the bundle of the leaf's trust
 domain from a `BundleSource` such as `X509Source` or `X509BundleSet`, and
-validates the path to that bundle with `rustls-webpki`.
+validates the path to that bundle with `rustls-webpki`. A bundle authority
+anchors a path only while it is valid, a CA, and allowed to sign certificates,
+and only for as many intermediates as its `pathLenConstraint` allows, as in
+go-spiffe.
 
 The feature adds no crypto backend: pass the signature algorithms, for example
 from the rustls `CryptoProvider` your TLS configuration uses.

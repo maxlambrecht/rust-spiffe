@@ -61,9 +61,15 @@ anchor is outside the protection this library can provide.
   (both ends inclusive), its `BasicConstraints` has `cA=true` (only a version 1
   certificate, which cannot carry extensions, may omit it; Go also accepts
   version 2, which webpki cannot use as an anchor), and its `KeyUsage`, if
-  present, includes `keyCertSign` under the intermediate rule above. Other authorities,
-  and those that cannot be parsed, are skipped; the remaining ones still anchor
-  paths. The threat is a bundle that keeps an authority past its retirement,
+  present, includes `keyCertSign` under the intermediate rule above. An
+  authority with a `pathLenConstraint` of `n` anchors only paths with at most `n`
+  intermediates below it, counting every intermediate, self-issued ones
+  included, as Go does. Another path may still verify; if none does, webpki
+  reports its most specific failure, which is the path length error unless
+  another candidate path fails with an expired or not-yet-valid certificate, a bad signature, a signature algorithm mismatch, a key purpose (EKU) failure or a name constraint violation. An authority whose path length
+  cannot be read, such as one over `u32::MAX` (which Go reads), is skipped.
+  Other authorities, and those that cannot be parsed, are skipped; the
+  remaining ones still anchor paths. The threat is a bundle that keeps an authority past its retirement,
   such as a static bundle file or a source holding its last snapshot through a
   long agent outage, whose key is later obtained by an attacker, or a bundle that
   holds a certificate that was never meant to sign. Neither may authenticate a
@@ -75,10 +81,17 @@ anchor is outside the protection this library can provide.
   `KeyUsage`, follow go-spiffe (Go `crypto/x509`). go-spiffe also accepts a
   `KeyUsage` with no bits set, which the specification does not allow, and a
   non-minimal encoding; both are rejected here, as they are for intermediates.
-  The anchor's `pathLenConstraint` and extended key usage are not checked.
+  RFC 5280 does not require applying an anchor's path length; it is applied
+  for go-spiffe parity. The anchor's extended key usage is not checked; go-spiffe
+  verifies with any extended key usage.
 - A parsed SVID chain is non-empty and bounded in certificate count. Every DER
   object and PKCS#8 private key must parse completely; trailing bytes are not
-  silently accepted as part of a single certificate.
+  silently accepted as part of a single certificate. Only `tbsCertificate` is
+  signed, so the rest is checked exactly: the outer SEQUENCE holds
+  `tbsCertificate`, `signatureAlgorithm` and `signatureValue` and nothing
+  after them, each with a minimal DER length, and `signatureAlgorithm` equals
+  the TBS `signature` field, as Go's `crypto/x509` and webpki require. Go
+  accepts bytes after `signatureValue`; they are rejected here.
 - `X509Svid::parse_from_der` checks the SPIFFE certificate profile, but does not
   by itself establish chain trust, verify certificate signatures, prove that the
   private key matches the leaf, or reject a certificate solely because its
@@ -101,7 +114,8 @@ anchor is outside the protection this library can provide.
   go-spiffe. The function authenticates only: it neither authorizes the SPIFFE ID
   nor restricts trust domains beyond the bundle source, and it does not check
   revocation or DNS names. A parity test requires it and the TLS verifiers to
-  accept the same chains when it is given the peer's role.
+  accept the same chains, and to report the same kind of path validation
+  failure, when it is given the peer's role.
 
 ### JWT-SVIDs and JWT bundles
 
