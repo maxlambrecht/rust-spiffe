@@ -200,7 +200,7 @@ use std::sync::Arc;
 use tonic::transport::{Endpoint, Uri};
 
 let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
-    .alpn_protocols([b"h2"])
+    .alpn_protocols(["h2"])
     .build()?;
 let connector = TlsConnector::new(Arc::new(config));
 

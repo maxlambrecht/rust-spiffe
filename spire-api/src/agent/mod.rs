@@ -1,9 +1,8 @@
-//! Agent API
+//! Clients for SPIRE agent APIs served on the agent's admin socket.
 //!
-//! Provides the following APIs:
-//! - `delegated_identity`: For managing delegated identities.
-//! - `debug`: (Not yet implemented).
+//! [`delegated_identity`] is the only one so far. Enable the socket with
+//! `admin_socket_path` in the [agent configuration file].
 //!
-//! Access these APIs via the `admin_socket_path` in the [agent configuration file](https://spiffe.io/docs/latest/deploying/spire_agent/#agent-configuration-file).
+//! [agent configuration file]: https://spiffe.io/docs/latest/deploying/spire_agent/#agent-configuration-file
 
 pub mod delegated_identity;

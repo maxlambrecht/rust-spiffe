@@ -30,7 +30,7 @@ use super::errors::MetricsErrorKind;
 /// }
 ///
 /// let metrics = Arc::new(MyMetrics);
-/// // Use with X509SourceBuilder::with_metrics()
+/// // Pass to `X509SourceBuilder::metrics`.
 /// ```
 pub trait MetricsRecorder: Send + Sync {
     /// Records that an X.509 context update occurred.

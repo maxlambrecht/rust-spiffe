@@ -127,8 +127,9 @@ anchor is outside the protection this library can provide.
 ### JWT-SVIDs and JWT bundles
 
 - JWT-SVID parsing requires a SPIFFE ID in `sub` and at least one audience
-  in `aud`. The [JWT verification modes and interoperability matrix](../spiffe/README.md#jwt-verification-modes)
-  describe the shared parser constraints and which APIs authenticate tokens.
+  in `aud`. The [verification modes table](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#verification-modes)
+  in the `svid::jwt` module documentation describes the shared parser constraints and
+  which APIs authenticate tokens.
 - `JwtSvid::parse_and_validate` selects the JWT bundle from the subject SPIFFE
   ID's trust domain, selects the authority by `kid`, restricts the algorithm,
   verifies the signature, requires an expected audience, and rejects expired

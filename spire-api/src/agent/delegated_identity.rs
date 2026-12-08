@@ -1,13 +1,10 @@
-//! Delegate Identity (SPIRE Agent Admin API).
+//! Client for the SPIRE agent's [Delegated Identity API].
 //!
-//! Protobuf:
-//! - `https://github.com/spiffe/spire-api-sdk/blob/main/proto/spire/api/agent/delegatedidentity/v1/delegatedidentity.proto`
+//! The API is served on the agent's admin socket, not on the Workload API socket.
+//! Its messages are defined in [`delegatedidentity.proto`].
 //!
-//! Docs:
-//! - `https://spiffe.io/docs/latest/deploying/spire_agent/#delegated-identity-api`
-//!
-//! Notes:
-//! - This API must be used over the SPIRE Agent **admin** socket, not the Workload API socket.
+//! [Delegated Identity API]: https://spiffe.io/docs/latest/deploying/spire_agent/#delegated-identity-api
+//! [`delegatedidentity.proto`]: https://github.com/spiffe/spire-api-sdk/blob/main/proto/spire/api/agent/delegatedidentity/v1/delegatedidentity.proto
 
 use crate::pb::spire::api::agent::delegatedidentity::v1::delegated_identity_client::DelegatedIdentityClient as DelegatedIdentityApiClient;
 use crate::pb::spire::api::agent::delegatedidentity::v1::{
@@ -217,7 +214,18 @@ fn require_unix(endpoint: Endpoint) -> Result<Endpoint, DelegatedIdentityError> 
     }
 }
 
-/// Impl for `DelegatedIdentity` API
+/// Client for the SPIRE agent's Delegated Identity API.
+///
+/// Obtains X.509-SVIDs, JWT-SVIDs and bundles on behalf of other workloads. The caller's
+/// SPIFFE ID must be in the agent's `authorized_delegates`, and the client must connect to
+/// the agent's admin socket, not the Workload API socket.
+///
+/// Create one with [`connect_env`](Self::connect_env), [`connect_to`](Self::connect_to) or
+/// [`connect`](Self::connect), which accept only `unix:` endpoints, or with
+/// [`new`](Self::new) from a channel you built. Clones share the connection.
+///
+/// The bundle methods are not scoped to a delegated workload: they return every bundle the
+/// agent tracks. See [`fetch_x509_bundles`](Self::fetch_x509_bundles).
 #[derive(Debug, Clone)]
 pub struct DelegatedIdentityClient {
     client: DelegatedIdentityApiClient<tonic::transport::Channel>,
@@ -350,15 +358,8 @@ pub enum DelegateAttestationRequestError {
 
 /// Constructors
 impl DelegatedIdentityClient {
-    /// Create a client by connecting to the given admin endpoint URI string (e.g. `unix:///...`).
-    ///
-    /// # Arguments
-    ///
-    /// * `endpoint` - A `unix:` URI naming the SPIRE Agent admin socket.
-    ///
-    /// # Returns
-    ///
-    /// * `Result<Self, DelegatedIdentityError>` - Returns an instance of `DelegatedIdentityClient` if successful, otherwise returns an error.
+    /// Connects to the agent's admin socket at `endpoint`, a `unix:` URI such as
+    /// `unix:/tmp/spire-agent/private/admin.sock`.
     ///
     /// # Errors
     ///
@@ -499,10 +500,6 @@ impl DelegatedIdentityClient {
     /// arrives. If it exits or its PID is reused, cancel the pending fetch and
     /// discard any response that arrives in flight.
     ///
-    /// # Arguments
-    ///
-    /// * `attest_type` - A validated PID or selector request identifying the workload to attest.
-    ///
     /// # Errors
     ///
     /// Returns [`DelegatedIdentityError::EmptyResponse`] if the stream ends before
@@ -573,14 +570,7 @@ impl DelegatedIdentityClient {
     /// If it exits or its PID is reused, close the stream immediately and
     /// discard any in-flight updates.
     ///
-    /// # Arguments
-    ///
-    /// * `attest_type` - A validated PID or selector request identifying the workload to attest.
-    ///
-    /// # Returns
-    ///
-    /// Returns a stream of `Result<DelegatedX509Svids, DelegatedIdentityError>`. An
-    /// item is an error if its response could not be parsed, with the same rules as
+    /// An item is an error if its response could not be parsed, with the same rules as
     /// [`Self::fetch_x509_svids`], or if the stream failed. After an error item, the
     /// latest snapshot may be stale: the rejected update may have withdrawn or
     /// replaced SVIDs. Stop serving it, or resubscribe, rather than keep it.
@@ -667,10 +657,7 @@ impl DelegatedIdentityClient {
     /// [`Self::fetch_x509_bundles`] for why, and what that means for building a trust
     /// store from this stream.
     ///
-    /// # Returns
-    ///
-    /// Returns a stream of `Result<X509BundleSet, DelegatedIdentityError>`. Each item represents an updated [`X509BundleSet`] or an error if
-    /// there was a problem processing an update from the stream.
+    /// An item is an error if there was a problem processing an update from the stream.
     ///
     /// # Errors
     ///
@@ -716,11 +703,8 @@ impl DelegatedIdentityClient {
     /// For a PID request, track the target process until the RPC returns.
     /// If it exits or its PID is reused, discard any in-flight response.
     ///
-    /// # Arguments
-    ///
-    /// * `audience`  - A non-empty list of non-empty audiences to include in the JWT token,
-    ///   in any form `spiffe`'s JWT-SVID fetches take (`["a", "b"]`, `&vec`, an iterator).
-    /// * `attest_type` - PID or selectors identifying the workload to attest.
+    /// `audience` takes the forms `spiffe`'s JWT-SVID fetches take (`["a", "b"]`, `&vec`,
+    /// an iterator).
     ///
     /// # Errors
     ///
@@ -771,10 +755,7 @@ impl DelegatedIdentityClient {
     /// The returned stream can be used to asynchronously yield new `JwtBundleSet` updates as they become available.
     /// Each update follows the key validation rules of [`Self::fetch_jwt_bundles`].
     ///
-    /// # Returns
-    ///
-    /// Returns a stream of `Result<JwtBundleSet, DelegatedIdentityError>`. Each item represents an updated [`JwtBundleSet`] or an error if
-    /// there was a problem processing an update from the stream.
+    /// An item is an error if there was a problem processing an update from the stream.
     ///
     /// # Errors
     ///

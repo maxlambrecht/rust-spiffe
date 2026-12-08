@@ -5,7 +5,8 @@ tag does not publish it.
 
 ## Prepare the release
 
-1. Update the crate version in `Cargo.toml` and update `CHANGELOG.md`.
+1. Update the crate version in `Cargo.toml` and update `CHANGELOG.md`. Check that the
+   version numbers in the crate's `README.md` and in `docs/` match the release.
 2. Update dependent crate requirements or documentation if needed.
 3. From a clean commit with pinned submodules initialized, run:
 

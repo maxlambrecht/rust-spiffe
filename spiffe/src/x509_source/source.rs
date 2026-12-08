@@ -140,21 +140,33 @@ impl X509SourceUpdates {
     }
 }
 
-/// Live source of X.509 SVIDs and bundles from the SPIFFE Workload API.
+/// X.509-SVIDs and bundles from the Workload API, kept current.
 ///
-/// `X509Source` performs an initial sync before returning from [`X509Source::new`] or
-/// [`X509SourceBuilder::build`]. Updates are applied atomically and material changes are
-/// signaled via [`X509Source::updated`]. Malformed and over-limit updates are rejected and
-/// retain the current material and revision. A response whose SVID has an empty `bundle` is
-/// also rejected (Workload API §4.5), but drops the held bundles it may replace (§4.4),
-/// federated or local: those of the trust domain of that SVID's leaf certificate and of the
-/// one its `spiffe_id` names. The source then holds empty bundles for them, so peers of those
-/// trust domains fail validation until a valid complete response arrives. If the leaf is not
-/// one X.509-SVID parsing accepts (the private key aside), the bundles of all held SVIDs'
-/// trust domains are dropped too. The rest of the response, including its
-/// `federated_bundles`, is not applied. Read [`X509Source::state`] to see the latest rejection
-/// and count since the last accepted response, including when the material revision stays the
-/// same.
+/// Construction waits for the first SVID. After that, a background task follows rotations
+/// and reconnects with backoff, and the getters return the current material without
+/// waiting. Clones share that task. When the agent returns several SVIDs, the source uses
+/// the default one unless the builder sets a picker.
+///
+/// ```no_run
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// use spiffe::X509Source;
+/// use std::time::Duration;
+///
+/// let source = X509Source::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
+/// let svid = source.svid()?;
+/// println!("{}", svid.spiffe_id());
+/// source.shutdown().await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// [`X509Source::updated`] signals material changes, and [`X509Source::state`] returns one
+/// coherent revision with its withdrawal reason and the latest rejection.
+///
+/// # Startup
 ///
 /// During initial sync, `InvalidArgument` from the client factory or the
 /// material stream RPC fails construction without retry. `Unimplemented`
@@ -169,13 +181,26 @@ impl X509SourceUpdates {
 ///
 /// [SPIFFE Workload Endpoint §6]: https://github.com/spiffe/spiffe/blob/88f6cddc4a6ab7998d9664f692fced0290d18f53/standards/SPIFFE_Workload_Endpoint.md#6-error-codes
 ///
-/// The source automatically:
-/// - Maintains a cached view of the latest X.509 materials
-/// - Handles SVID and bundle rotation transparently
-/// - Reconnects with exponential backoff on transient failures
-/// - Validates resource limits before publishing updates
-/// - Publishes valid complete trust even without a usable selected SVID
-/// - Withdraws permission until a valid complete response reauthorizes its material RPC
+/// # Updates, rejections and withdrawal
+///
+/// Updates are applied atomically. A valid complete response replaces the trust view even
+/// when the picker selects no SVID or the selected SVID is expired; [`X509Source::svid`]
+/// then returns `NoSuitableSvid` and never falls back. `PermissionDenied` and
+/// `NoIdentityIssued` on the material RPC withdraw the material until a valid complete
+/// response reauthorizes it.
+///
+/// Malformed and over-limit updates are rejected and retain the current material and
+/// revision. A response whose SVID has an empty `bundle` is also rejected (Workload API
+/// §4.5), but drops the held bundles it may replace (§4.4), federated or local: those of the
+/// trust domain of that SVID's leaf certificate and of the one its `spiffe_id` names. The
+/// source then holds empty bundles for them, so peers of those trust domains fail validation
+/// until a valid complete response arrives. If the leaf is not one X.509-SVID parsing
+/// accepts (the private key aside), the bundles of all held SVIDs' trust domains are dropped
+/// too. The rest of the response, including its `federated_bundles`, is not applied. Read
+/// [`X509Source::state`] to see the latest rejection and count since the last accepted
+/// response, including when the material revision stays the same.
+///
+/// # Shutdown
 ///
 /// Use [`X509Source::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`X509Source::shutdown_with_timeout`] for an explicit one.

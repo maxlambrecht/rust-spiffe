@@ -1,10 +1,10 @@
-//! # spiffe-rustls-tokio
+//! Tokio TLS acceptor and connector that return the peer's SPIFFE ID.
 //!
-//! Tokio-native accept/connect helpers for [spiffe-rustls](https://docs.rs/spiffe-rustls) configs.
-//!
-//! Integrates `tokio-rustls` with automatic peer SPIFFE ID extraction. Provides `TlsAcceptor` and
-//! `TlsConnector` that return `(TlsStream, PeerIdentity)` after successful handshakes. Transport-agnostic
-//! TLS configuration remains in `spiffe-rustls`.
+//! [`TlsAcceptor`] and [`TlsConnector`] wrap the ones in `tokio-rustls`. After the handshake
+//! they return the TLS stream together with a [`PeerIdentity`], the SPIFFE ID read from the
+//! peer's certificate. The crate does not verify or authorize peers: the rustls
+//! configuration, built with [`spiffe-rustls`](https://docs.rs/spiffe-rustls), does that. It
+//! has no features and emits no logs.
 //!
 //! ## Example
 //!
