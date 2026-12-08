@@ -75,11 +75,28 @@ make integration-tests
 
 ### Fuzz Testing
 
-The project includes fuzz targets for validating SPIFFE ID and TrustDomain
-parsing logic, located under `spiffe/fuzz/`.
+Fuzz targets live in two `cargo-fuzz` crates that are not published:
+
+- `spiffe/fuzz/`: SPIFFE ID and trust domain parsing, X509-SVID parsing,
+  JWT-SVID and JWKS parsing, `verify_chain` on fuzzed peer chains and bundle
+  authorities, and the Workload API response parsers (X.509-SVID, X.509 bundle,
+  JWT-SVID, JWT bundle and JWT validation responses, decoded from fuzzed
+  protobuf bytes).
+- `spiffe-rustls/fuzz/`: the server and client certificate verifiers on fuzzed
+  peer chains, cross-checked against `verify_chain`.
 
 Fuzzing is used to harden parsing against malformed or adversarial inputs and
 to enforce core invariants such as round-trip stability and API consistency.
+
+Targets that need crate internals reach them through a `fuzzing` module that
+only exists under `--cfg fuzzing`, which `cargo fuzz` sets. It is not public
+API. The chain targets share an input format, documented in
+`spiffe/fuzz/fuzz_targets/chain_input/mod.rs`.
+
+Corpora are not checked in. `make fuzz` first runs
+`python3 spiffe/fuzz/seed_corpus.py`, which writes seeds built from the test
+fixtures into each crate's `fuzz/corpus/<target>/`. Each target has a default
+`-max_len` in `make/fuzz.mk`; set `FUZZ_MAX_LEN` to override it for every target.
 
 Running fuzz tests locally requires `cargo-fuzz` and a nightly Rust toolchain.
 `make fuzz-setup`, `make fuzz-build`, and `make fuzz` use `FUZZ_TOOLCHAIN`
@@ -92,8 +109,12 @@ prebuilt Linux `cargo-fuzz` binaries select by default.
 # Install cargo-fuzz if needed. `make fuzz-setup` uses FUZZ_TOOLCHAIN.
 cargo +nightly install cargo-fuzz --locked
 
-# Run all fuzz targets
+# Seed the corpora and run all fuzz targets
 make fuzz
+
+# Run one target for 20 minutes
+python3 spiffe/fuzz/seed_corpus.py
+cd spiffe/fuzz && cargo +nightly fuzz run fuzz_verify_chain -- -max_total_time=1200 -max_len=8192
 ```
 
 Fuzz tests are not required for every pull request, but contributors touching

@@ -450,7 +450,7 @@ impl WorkloadApiClient {
 }
 
 impl WorkloadApiClient {
-    fn parse_jwt_svid_entry(
+    pub(crate) fn parse_jwt_svid_entry(
         entry: &Jwtsvid,
         requested_audience: &[String],
         requested_id: Option<&SpiffeId>,
@@ -496,6 +496,13 @@ impl WorkloadApiClient {
             .await
             .map_err(WorkloadApiError::from_status)?
             .into_inner();
+        Self::validate_required_jwt_svid_fields(&response)?;
+        Ok(response)
+    }
+
+    pub(crate) fn validate_required_jwt_svid_fields(
+        response: &JwtsvidResponse,
+    ) -> Result<(), WorkloadApiError> {
         if response.svids.is_empty() {
             return Err(WorkloadApiError::MissingRequiredField {
                 field: "JWTSVIDResponse.svids",
@@ -511,7 +518,7 @@ impl WorkloadApiClient {
                 }
             }
         }
-        Ok(response)
+        Ok(())
     }
 
     async fn validate_jwt(
@@ -531,7 +538,7 @@ impl WorkloadApiClient {
             .into_inner())
     }
 
-    fn parse_jwt_bundle_set_from_grpc_response(
+    pub(crate) fn parse_jwt_bundle_set_from_grpc_response(
         response: JwtBundlesResponse,
     ) -> Result<JwtBundleSet, WorkloadApiError> {
         let field = JWT_BUNDLES_FIELD;
@@ -557,7 +564,7 @@ impl WorkloadApiClient {
     // clock after the RPC (`aud`, `exp` and `nbf`), and this does the same without
     // go-spiffe's one-minute leeway, as offline verification does. go-spiffe ignores the response; here its
     // required `spiffe_id` must also name the token's subject.
-    pub(super) fn check_validated_token(
+    pub(crate) fn check_validated_token(
         svid: &JwtSvid,
         not_before: Option<OffsetDateTime>,
         response: &ValidateJwtsvidResponse,
@@ -580,7 +587,9 @@ impl WorkloadApiClient {
         Ok(())
     }
 
-    fn validate_jwt_response(response: &ValidateJwtsvidResponse) -> Result<(), WorkloadApiError> {
+    pub(crate) fn validate_jwt_response(
+        response: &ValidateJwtsvidResponse,
+    ) -> Result<(), WorkloadApiError> {
         use prost_types::value::Kind;
 
         if response.spiffe_id.is_empty() {

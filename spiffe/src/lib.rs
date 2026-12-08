@@ -165,6 +165,12 @@ pub mod broker_api;
 #[cfg(feature = "jwt-source")]
 pub mod jwt_source;
 
+// Hooks for `spiffe/fuzz`. `cargo fuzz` sets `--cfg fuzzing`; no other build
+// compiles this module, so it is not public API.
+#[cfg(all(fuzzing, feature = "x509-source", feature = "workload-api-jwt"))]
+#[doc(hidden)]
+pub mod fuzzing;
+
 // Core identifiers
 pub use crate::spiffe_id::{SpiffeId, SpiffeIdError, TrustDomain};
 

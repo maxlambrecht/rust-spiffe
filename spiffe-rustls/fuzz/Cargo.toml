@@ -1,0 +1,25 @@
+[package]
+name = "spiffe-rustls-fuzz"
+version = "0.0.0"
+edition = "2021"
+license.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# `ring` only: one backend, no aws-lc-rs C build under the sanitizer.
+rustls = { version = "0.23.29", default-features = false, features = ["std", "ring"] }
+spiffe = { path = "../../spiffe", features = ["x509-verify"] }
+spiffe-rustls = { path = "..", default-features = false, features = ["ring"] }
+
+[[bin]]
+name = "fuzz_rustls_verifiers"
+path = "fuzz_targets/fuzz_rustls_verifiers.rs"
+test = false
+doc = false

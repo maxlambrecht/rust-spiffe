@@ -344,7 +344,7 @@ impl WorkloadApiClient {
 }
 
 impl WorkloadApiClient {
-    fn parse_x509_svid_from_grpc_response(
+    pub(crate) fn parse_x509_svid_from_grpc_response(
         response: &X509svidResponse,
     ) -> Result<X509Svid, WorkloadApiError> {
         Self::validate_required_x509_svid_fields(response)?;
@@ -358,7 +358,7 @@ impl WorkloadApiClient {
         selected.ok_or(WorkloadApiError::EmptyResponse)
     }
 
-    fn parse_x509_svids_from_grpc_response(
+    pub(crate) fn parse_x509_svids_from_grpc_response(
         response: &X509svidResponse,
     ) -> Result<Vec<X509Svid>, WorkloadApiError> {
         Self::validate_required_x509_svid_fields(response)?;
@@ -370,7 +370,7 @@ impl WorkloadApiClient {
             .collect()
     }
 
-    fn parse_x509_bundle_set_from_grpc_response(
+    pub(crate) fn parse_x509_bundle_set_from_grpc_response(
         response: X509BundlesResponse,
     ) -> Result<X509BundleSet, WorkloadApiError> {
         let field = "X509BundlesResponse.bundles";
@@ -388,7 +388,7 @@ impl WorkloadApiClient {
         Ok(bundle_set)
     }
 
-    fn parse_x509_context_from_grpc_response(
+    pub(crate) fn parse_x509_context_from_grpc_response(
         response: X509svidResponse,
     ) -> Result<X509Context, WorkloadApiError> {
         Self::validate_required_x509_svid_fields(&response)?;

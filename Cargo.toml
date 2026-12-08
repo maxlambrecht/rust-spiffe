@@ -7,6 +7,7 @@ members = [
     "spiffe-rustls-tokio",
     "spiffe-rustls-grpc-examples",
     "spiffe/fuzz",
+    "spiffe-rustls/fuzz",
     "xtask",
 ]
 # Release verification unpacks published archives under target/ and builds them
@@ -253,6 +254,8 @@ single_use_lifetimes = "warn"
 # tail_expr_drop_order = "warn" # Resolved by edition 2024.
 trivial_casts = "warn"
 trivial_numeric_casts = "warn"
+# `cargo fuzz` sets `--cfg fuzzing`, which gates the fuzz-target hooks.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 unit_bindings = "warn"
 unnameable_types = "warn"
 unreachable_pub = "warn"

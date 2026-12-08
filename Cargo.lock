@@ -2038,6 +2038,7 @@ version = "0.0.0"
 dependencies = [
  "base64ct",
  "libfuzzer-sys",
+ "rustls-webpki",
  "spiffe",
 ]
 
@@ -2063,6 +2064,16 @@ dependencies = [
  "tower",
  "tracing",
  "x509-parser",
+]
+
+[[package]]
+name = "spiffe-rustls-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "rustls",
+ "spiffe",
+ "spiffe-rustls",
 ]
 
 [[package]]
