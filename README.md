@@ -22,7 +22,7 @@ and a client for the SPIRE agent's Delegated Identity API.
 | --- | --- |
 | Serve or call other SPIFFE workloads over mTLS | `spiffe` with `x509-source`, and `spiffe-rustls` |
 | The same over a Tokio TCP connection, with the peer's SPIFFE ID in hand | add `spiffe-rustls-tokio` |
-| The same with axum, hyper, reqwest or tonic | the [integration recipes](docs/spiffe-rustls-integrations.md) |
+| The same with tokio-rustls, axum, hyper, reqwest or tonic | the [integration recipes](docs/spiffe-rustls-integrations.md) |
 | Send JWT-SVIDs, or validate the ones you receive | `spiffe` with `jwt-source` |
 | Parse and compare SPIFFE IDs and trust domains only | `spiffe` with no features |
 | Verify an X.509-SVID chain in your own TLS stack | `spiffe` with `x509-verify` |
@@ -82,7 +82,7 @@ example in the audience check of JWT-SVID fetches.
 - [Workload API startup](docs/workload-api-startup.md): what `X509Source` and `JwtSource` retry,
   what they return, and how to bound startup.
 - [Observability](docs/observability.md): what to log, count and alert on in production.
-- [Integration recipes](docs/spiffe-rustls-integrations.md) for axum, hyper, reqwest and tonic.
+- [Integration recipes](docs/spiffe-rustls-integrations.md) for tokio-rustls, axum, hyper, reqwest and tonic.
 - [Security model](docs/security-model.md): what the crates check and what they leave to you.
 - Migration guides: [`spiffe` 0.20 and `spire-api` 0.12](docs/migration-spiffe-0.20.md),
   [`spiffe-rustls` 0.12 and `spiffe-rustls-tokio` 0.8](docs/migration-spiffe-rustls-0.12.md).
