@@ -165,6 +165,12 @@ wire formats and MSRV are reviewed by hand.
 |----------|---------------------|---------------------------------------------------------------------------|
 | `spiffe` | `broker-api`        | SPIRE ships the SPIFFE Broker API under its `experimental` configuration. |
 | `spiffe` | `broker-api-server` | The generated server for the same API, for providers and test fakes.      |
+| `spiffe` | `jwt-verify`        | A new extension point: JWT-SVID verification with a caller's own crypto.  |
+
+For `jwt-verify`, only the caller-supplied verification is experimental:
+`JwtSignatureVerifier`, `JwtSignatureError` and `JwtSvid::parse_and_validate_with_verifier`.
+The `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs` features include `jwt-verify`, and
+`JwtSvid::parse_and_validate` with them is stable.
 
 Bindings for a new SPIFFE or SPIRE API, and new extension points whose shape is likely
 to change, start out experimental. Ordinary additions to stable types, like a new

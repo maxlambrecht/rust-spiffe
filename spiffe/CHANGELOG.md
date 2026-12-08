@@ -4,7 +4,7 @@
 
 Upgrading from 0.19: see the [migration guide](../docs/migration-spiffe-0.20.md).
 
-From this release on, the crates follow the [stability and versioning policy](../STABILITY.md).
+From this release on, the crates follow the [stability and versioning policy](../STABILITY.md). Verification with a caller-supplied `JwtSignatureVerifier` (feature `jwt-verify`) is experimental under it.
 
 ### Breaking changes
 
