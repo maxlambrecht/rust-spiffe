@@ -198,16 +198,16 @@ credentials remain owned by their callers.
 
 Malformed and over-limit updates are rejected and keep the last accepted material.
 A response whose SVID has an empty `bundle`, which the client reports as
-`MissingRequiredField`, is also rejected, but `X509Source` replaces the held bundle of
-the trust domain named by that SVID's `spiffe_id` with an empty one, whether a held
-SVID is in that trust domain or it is only federated: the Workload API says to discard
-a response with an empty mandatory field and forbids keeping previous values after an
-empty one. If that SPIFFE ID can't be read, the bundles of all held SVIDs' trust
-domains are emptied instead. This is the one rejection that removes trust. The rest of
+`MissingRequiredField`, is also rejected, but `X509Source` replaces with an empty one
+the held bundle of the trust domain of that SVID's leaf certificate and that of the
+trust domain its `spiffe_id` names, whether a held SVID is in that trust domain or it
+is only federated: the Workload API says to discard a response with an empty mandatory
+field and forbids keeping previous values after an empty one. If the leaf is not
+valid, the bundles of all held SVIDs' trust domains are emptied too. This is the one rejection that removes trust. The rest of
 the response is not applied: the source keeps its SVIDs, and every other bundle keeps
 its last accepted value even if the response's `federated_bundles` omits it. go-spiffe
 instead installs the whole response as a successful update with no error or
-diagnostic, so its bundle set becomes the response's. Peers of the emptied trust domain
+diagnostic, so its bundle set becomes the response's. Peers of the emptied trust domains
 then fail validation (`spiffe-rustls` rejects them with `NoBundle` and keeps presenting
 the SVID), with a new revision and notification, until a valid complete response
 arrives; `is_healthy()` returns `false` when that is the selected SVID's trust domain.
@@ -234,7 +234,9 @@ Malformed and over-limit bundle updates are rejected and keep the last accepted
 bundles. A response with an empty `bundles` map, which the client reports as
 `MissingRequiredField`, is also rejected, but `JwtSource` drops its held bundles:
 the Workload API says to discard a response with an empty mandatory field and
-forbids keeping previous values after an empty one. This is the one rejection
+forbids keeping previous values after an empty one. A zero-length value in the map
+is rejected the same way and drops the held bundle of its trust domain; the rest
+of that response is not applied, so the other bundles stay. This is the one rejection
 that removes trust. go-spiffe ends in the same state, but installs the empty set
 as a successful update with no error or diagnostic; this crate also records
 `MissingRequiredField` as the rejection. Validation against the source then fails

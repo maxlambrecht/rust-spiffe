@@ -18,8 +18,9 @@
 //! withdraws its SVIDs and bundles until a valid complete response reauthorizes it.
 //! Temporary transport failures and malformed/over-limit updates retain accepted permission
 //! and material. A response whose SVID has an empty `bundle` is rejected and drops the held
-//! bundle of that SVID's trust domain, as the Workload API requires for empty values, so
-//! peers of that trust domain fail validation until a valid complete response arrives.
+//! bundles of the trust domains of that SVID's leaf certificate and `spiffe_id`, as the
+//! Workload API requires for empty values, so peers of those trust domains fail validation
+//! until a valid complete response arrives.
 //! Complete responses
 //! replace trust even when the picker selects nothing or its SVID is expired. The picker
 //! never falls back. Use [`X509Source::state`] for a coherent revision,

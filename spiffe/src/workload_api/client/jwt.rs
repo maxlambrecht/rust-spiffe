@@ -361,6 +361,94 @@ impl WorkloadApiClient {
     }
 }
 
+/// Required map of JWT bundles in a `JWTBundlesResponse`.
+pub(crate) const JWT_BUNDLES_FIELD: &str = "JWTBundlesResponse.bundles";
+
+/// Why a `JWTBundlesResponse` was not turned into a [`JwtBundleSet`], for `JwtSource`.
+///
+/// The source needs to know which trust domains an empty value was for, because the
+/// Workload API forbids keeping their previous bundles (§4.4).
+#[cfg(feature = "jwt-source")]
+#[derive(Debug)]
+pub(crate) enum JwtBundlesUpdateError {
+    /// The `bundles` map was empty, or it held zero-length values. Holds the trust domains of
+    /// those values' keys, read as the accepted path reads them. `None` replaces every trust
+    /// domain's bundle: for an empty map, and for a zero-length value whose key can't be read,
+    /// since that value could be for any trust domain.
+    EmptyBundles(Option<Vec<crate::TrustDomain>>),
+    /// Any other failure, as direct callers see it.
+    Other(WorkloadApiError),
+}
+
+#[cfg(feature = "jwt-source")]
+impl From<WorkloadApiError> for JwtBundlesUpdateError {
+    fn from(error: WorkloadApiError) -> Self {
+        match error {
+            WorkloadApiError::MissingRequiredField {
+                field: JWT_BUNDLES_FIELD,
+            } => Self::EmptyBundles(None),
+            other => Self::Other(other),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-source")]
+impl From<JwtBundlesUpdateError> for WorkloadApiError {
+    fn from(error: JwtBundlesUpdateError) -> Self {
+        match error {
+            JwtBundlesUpdateError::EmptyBundles(_) => Self::MissingRequiredField {
+                field: JWT_BUNDLES_FIELD,
+            },
+            JwtBundlesUpdateError::Other(error) => error,
+        }
+    }
+}
+
+#[cfg(feature = "jwt-source")]
+impl WorkloadApiClient {
+    /// Streams JWT bundle sets for `JwtSource`, naming the trust domains of empty values.
+    pub(crate) async fn stream_jwt_bundle_updates(
+        &self,
+    ) -> Result<
+        impl Stream<Item = Result<JwtBundleSet, JwtBundlesUpdateError>> + Send + 'static + use<>,
+        WorkloadApiError,
+    > {
+        let mut client = self.client.clone();
+        let response = client
+            .fetch_jwt_bundles(JwtBundlesRequest::default())
+            .await
+            .map_err(WorkloadApiError::from_status)?;
+        let stream = response.into_inner().map(|message| {
+            message
+                .map_err(|status| WorkloadApiError::from_status(status).into())
+                .and_then(Self::parse_jwt_bundles_update)
+        });
+        Ok(Box::pin(stream))
+    }
+
+    /// Parses a response like [`Self::parse_jwt_bundle_set_from_grpc_response`], but reports
+    /// zero-length values in `bundles` with the trust domains they were for, ahead of any
+    /// other problem with the response. Direct callers see such a value as a JWT bundle
+    /// parse error.
+    pub(crate) fn parse_jwt_bundles_update(
+        response: JwtBundlesResponse,
+    ) -> Result<JwtBundleSet, JwtBundlesUpdateError> {
+        if response.bundles.values().any(prost::bytes::Bytes::is_empty) {
+            let trust_domains: Result<std::collections::BTreeSet<_>, _> = response
+                .bundles
+                .iter()
+                .filter(|(_, bundle)| bundle.is_empty())
+                .map(|(key, _)| super::normalize_bundle_key(key, JWT_BUNDLES_FIELD))
+                .collect();
+            // A key that can't be read could be for any trust domain, as with an empty map.
+            return Err(JwtBundlesUpdateError::EmptyBundles(
+                trust_domains.ok().map(|set| set.into_iter().collect()),
+            ));
+        }
+        Self::parse_jwt_bundle_set_from_grpc_response(response).map_err(Into::into)
+    }
+}
+
 impl WorkloadApiClient {
     fn parse_jwt_svid_entry(
         entry: &Jwtsvid,
@@ -446,7 +534,7 @@ impl WorkloadApiClient {
     fn parse_jwt_bundle_set_from_grpc_response(
         response: JwtBundlesResponse,
     ) -> Result<JwtBundleSet, WorkloadApiError> {
-        let field = "JWTBundlesResponse.bundles";
+        let field = JWT_BUNDLES_FIELD;
         if response.bundles.is_empty() {
             return Err(WorkloadApiError::MissingRequiredField { field });
         }
@@ -560,4 +648,62 @@ where
         });
     }
     Ok(audience)
+}
+
+#[cfg(test)]
+mod update_tests {
+    #[cfg(feature = "jwt-source")]
+    #[test]
+    fn jwt_bundles_update_names_the_trust_domains_of_empty_values() {
+        use super::*;
+        use crate::TrustDomain;
+
+        let response = |bundles: &[(&str, &[u8])]| JwtBundlesResponse {
+            bundles: bundles
+                .iter()
+                .map(|&(key, bundle)| (key.to_owned(), bundle.to_vec().into()))
+                .collect(),
+        };
+        let empty_bundles = |response| match WorkloadApiClient::parse_jwt_bundles_update(response) {
+            Err(JwtBundlesUpdateError::EmptyBundles(trust_domains)) => trust_domains,
+            other => panic!("unexpected result: {other:?}"),
+        };
+        let jwks = br#"{"keys":[]}"#.as_slice();
+        let example = TrustDomain::new("example.org").unwrap();
+        let other = TrustDomain::new("other.org").unwrap();
+
+        // An empty map replaces every trust domain's bundle.
+        assert_eq!(empty_bundles(response(&[])), None);
+        // Zero-length values, in either key form, ahead of problems elsewhere in the response.
+        assert_eq!(
+            empty_bundles(response(&[
+                ("example.org", b""),
+                ("spiffe://other.org", b""),
+                ("third.org", b"not json"),
+                ("Not A Trust Domain", jwks),
+            ])),
+            Some(vec![example.clone(), other])
+        );
+        // A zero-length value under a key the accepted path rejects could be for any trust
+        // domain.
+        for key in ["Not A Trust Domain", "spiffe://example.org/path"] {
+            assert_eq!(
+                empty_bundles(response(&[("example.org", b""), (key, b"")])),
+                None,
+                "{key}"
+            );
+        }
+        // Direct callers keep seeing a JWT bundle parse error.
+        let direct = response(&[("example.org", b""), ("other.org", jwks)]);
+        assert!(matches!(
+            WorkloadApiClient::parse_jwt_bundle_set_from_grpc_response(direct.clone()),
+            Err(WorkloadApiError::JwtBundle(_))
+        ));
+        assert_eq!(empty_bundles(direct), Some(vec![example]));
+        // A response without empty values parses as for direct callers.
+        let parsed =
+            WorkloadApiClient::parse_jwt_bundles_update(response(&[("example.org", jwks)]))
+                .unwrap();
+        assert_eq!(parsed.len(), 1);
+    }
 }

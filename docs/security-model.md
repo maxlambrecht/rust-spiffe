@@ -213,12 +213,18 @@ anchor is outside the protection this library can provide.
   replaces, as
   [Workload API §4.4](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
   requires for empty values: a `JwtSource` response with an empty `bundles` map
-  drops the held JWT bundles, and an `X509Source` response whose SVID has an
-  empty `bundle` replaces the held bundle of the trust domain named by that
-  SVID's `spiffe_id` with an empty one, local or federated (all held SVIDs'
-  trust domains if that ID can't be read). The rest of the rejected response is
-  not applied: the held SVIDs stay, and an omitted or empty `federated_bundles`
-  map in it leaves every other bundle at its last accepted value. Validation,
+  drops the held JWT bundles, a zero-length value in that map drops the held
+  JWT bundle of its trust domain (every held JWT bundle if its key can't be
+  read as an accepted response's key is), and an `X509Source` response whose SVID has
+  an empty `bundle` replaces with an empty one, local or federated, the held
+  bundle of the trust domain of that SVID's leaf certificate (the key an
+  accepted bundle gets) and that of the trust domain its `spiffe_id` names,
+  which nothing compares with the certificate (and all held SVIDs' trust
+  domains if the leaf is not one X.509-SVID parsing accepts, the private key
+  aside). The rest of the rejected response is not applied: the held SVIDs
+  stay, every other JWT bundle stays, and an omitted or empty
+  `federated_bundles` map in it leaves every other bundle at its last accepted
+  value. Validation,
   and for X.509 TLS peer verification, fails closed for the emptied trust
   domains until a valid complete response. This crate records
   `MissingRequiredField`; go-spiffe instead installs the response as a

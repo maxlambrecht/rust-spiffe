@@ -17,8 +17,9 @@
 //! Permission denial on the monitored bundle RPC withdraws bundles until a valid complete
 //! bundle response reauthorizes it. Temporary transport failures and malformed/over-limit
 //! updates retain accepted permission and bundles. A response with an empty `bundles` map is
-//! rejected and drops the held bundles, as the Workload API requires for empty values, so
-//! JWT-SVID validation fails closed until a valid complete response arrives. Denial of an
+//! rejected and drops the held bundles, and one with a zero-length value in it drops that
+//! trust domain's bundle, as the Workload API requires for empty values, so JWT-SVID
+//! validation for those trust domains fails closed until a valid complete response arrives. Denial of an
 //! independent JWT issuance request only fails that request; successful issuance cannot
 //! reauthorize the bundle stream. [`JwtSource::state`] exposes the coherent revision,
 //! permission, bundle material, update rejection, and terminal status.

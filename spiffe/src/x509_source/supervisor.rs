@@ -559,19 +559,19 @@ impl Inner {
                         }
                     }
                 }
-                Some(Err(X509ContextUpdateError::EmptySvidBundle(trust_domains))) => {
+                Some(Err(X509ContextUpdateError::EmptySvidBundle(targets))) => {
                     // An empty SVID bundle is rejected but drops the bundles it was for; the
                     // stream stays open, as for `JwtSource`'s empty bundle map. A drop is
                     // always logged: it needs held authorities first, so it can't repeat
                     // without an accepted update.
-                    let dropped = self.reject_empty_svid_bundle(trust_domains.as_deref());
+                    let dropped = self.reject_empty_svid_bundle(&targets);
                     let should_warn =
                         update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
                     match (dropped, should_warn) {
                         (true, _) => {
                             warn!(
                                 "Rejected X509 context update: missing X509SVID.bundle; \
-                                 dropped the held bundle of its trust domain"
+                                 dropped the held bundles of the trust domains it was for"
                             );
                         }
                         (false, true) => {
@@ -1059,7 +1059,7 @@ mod tests {
         let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
         let federated_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
         let local = TrustDomain::new("example.org").unwrap();
-        let federated = TrustDomain::new("federated.example.org").unwrap();
+        let federated = TrustDomain::new("other.org").unwrap();
         let mut initial = x509_svid_response(authority);
         initial
             .federated_bundles
@@ -1068,7 +1068,8 @@ mod tests {
         // response carries no `federated_bundles`.
         let mut rejected = x509_svid_response(authority);
         let mut federated_svid = rejected.svids.first().unwrap().clone();
-        federated_svid.spiffe_id = "spiffe://federated.example.org/peer".into();
+        federated_svid.spiffe_id = "spiffe://other.org/peer".into();
+        federated_svid.x509_svid = leaf_fixture("leaf-other").into();
         federated_svid.bundle = Vec::new().into();
         rejected.svids.push(federated_svid);
         let (endpoint, _calls) = spawn_fetch_x509_svid_server(vec![initial, rejected]).await;
@@ -1114,6 +1115,309 @@ mod tests {
             source.is_healthy(),
             "the selected SVID's trust domain is intact"
         );
+        source.shutdown().await.unwrap();
+    }
+
+    /// A leaf certificate fixture (`spiffe/tests/testdata/x509_verify/<name>.der`). The
+    /// empty-bundle path reads only the leaf's SPIFFE ID, so no matching key is needed.
+    fn leaf_fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/tests/testdata/x509_verify/{name}.der",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+    }
+
+    /// The federated trust domain, and that of `leaf_fixture("leaf-other")`.
+    const FOREIGN: &str = "other.org";
+
+    /// An `X509SVID` entry with an empty `bundle`, the `x509_svid` chain `leaf` and the
+    /// `spiffe_id` string `named`, which nothing compares with the leaf.
+    fn empty_bundle_entry(leaf: &[u8], named: &str) -> X509svid {
+        X509svid {
+            spiffe_id: named.into(),
+            x509_svid: leaf.to_vec().into(),
+            x509_svid_key: include_bytes!("../../tests/testdata/svid/x509/1-key.der")
+                .to_vec()
+                .into(),
+            bundle: Vec::new().into(),
+            hint: String::new(),
+        }
+    }
+
+    /// Starts a source holding `example.org = [cert1]` and federated
+    /// `other.org = [cert2]`, sends a response whose `svids` are `entries` on the next
+    /// stream, and returns the source once that response was rejected.
+    async fn source_after_empty_bundle_entries(entries: Vec<X509svid>) -> X509Source {
+        let mut initial =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        initial.federated_bundles.insert(
+            FOREIGN.into(),
+            include_bytes!("../../tests/testdata/bundle/x509/cert2.der")
+                .to_vec()
+                .into(),
+        );
+        source_after_rejecting(initial, entries).await
+    }
+
+    /// Starts a source holding the SVIDs of `example.org` (bundle `[cert1]`) and of
+    /// `other.org` (bundle `[cert2]`), then rejects a response whose `svids` are `entries`.
+    async fn source_with_two_svid_trust_domains_after(entries: Vec<X509svid>) -> X509Source {
+        let mut initial =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let (leaf, key) = generated_svid("spiffe://other.org/peer");
+        initial.svids.push(X509svid {
+            spiffe_id: "spiffe://other.org/peer".into(),
+            x509_svid: leaf.into(),
+            x509_svid_key: key.into(),
+            bundle: include_bytes!("../../tests/testdata/bundle/x509/cert2.der")
+                .to_vec()
+                .into(),
+            hint: String::new(),
+        });
+        let source = source_after_rejecting(initial, entries).await;
+        assert_eq!(source.state().context().unwrap().svids().len(), 2);
+        source
+    }
+
+    /// A self-signed X509-SVID leaf for `spiffe_id` and its PKCS#8 key.
+    fn generated_svid(spiffe_id: &str) -> (Vec<u8>, Vec<u8>) {
+        use openssl::asn1::Asn1Time;
+        use openssl::ec::{EcGroup, EcKey};
+        use openssl::hash::MessageDigest;
+        use openssl::nid::Nid;
+        use openssl::pkey::PKey;
+        use openssl::x509::extension::{BasicConstraints, KeyUsage, SubjectAlternativeName};
+        use openssl::x509::X509;
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut builder = X509::builder().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        let constraints = BasicConstraints::new().critical().build().unwrap();
+        builder.append_extension(constraints).unwrap();
+        let usage = KeyUsage::new()
+            .critical()
+            .digital_signature()
+            .build()
+            .unwrap();
+        builder.append_extension(usage).unwrap();
+        let san = SubjectAlternativeName::new()
+            .uri(spiffe_id)
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(san).unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+        (
+            builder.build().to_der().unwrap(),
+            key.private_key_to_pkcs8().unwrap(),
+        )
+    }
+
+    /// `cert` with an OCTET STRING appended inside its outer SEQUENCE, after
+    /// `signatureValue`: bytes the signature doesn't cover.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "test helper operating on a known-valid DER fixture"
+    )]
+    fn with_unsigned_bytes(cert: &[u8]) -> Vec<u8> {
+        // A long-form length: 0x80 | the number of length octets that follow.
+        assert!(cert[1] & 0x80 != 0);
+        let header = 2 + usize::from(cert[1] & 0x7f);
+        let mut content = cert[header..].to_vec();
+        content.extend_from_slice(b"\x04\x10UNSIGNED-GARBAGE");
+        let length = u16::try_from(content.len()).unwrap();
+        let length_octets = [
+            u8::try_from(length >> 8).unwrap(),
+            u8::try_from(length & 0xff).unwrap(),
+        ];
+        [&[0x30, 0x82][..], &length_octets, &content].concat()
+    }
+
+    /// Starts a source holding `initial`, sends a response whose `svids` are `entries` on the
+    /// next stream, and returns the source once that response was rejected.
+    async fn source_after_rejecting(
+        initial: X509svidResponse,
+        entries: Vec<X509svid>,
+    ) -> X509Source {
+        use tokio::sync::Semaphore;
+
+        let rejected = X509svidResponse {
+            svids: entries,
+            ..X509svidResponse::default()
+        };
+        let (endpoint, _calls) = spawn_fetch_x509_svid_server(vec![initial, rejected]).await;
+        let permits = Arc::new(Semaphore::new(1));
+        let factory: ClientFactory = {
+            let permits = Arc::clone(&permits);
+            Arc::new(move || {
+                let permits = Arc::clone(&permits);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    permits.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            X509Source::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+        permits.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::UpdateRejected)
+        );
+        let state = source.state();
+        assert_eq!(
+            state.last_rejection(),
+            Some(X509UpdateRejection::MissingRequiredField {
+                field: "X509SVID.bundle"
+            })
+        );
+        assert_eq!(state.consecutive_rejections(), 1);
+        assert!(state.withdrawal().is_none());
+        // The rejected response is not adopted: the held SVID stays for TLS servers.
+        assert_eq!(state.svid().unwrap().spiffe_id().path(), "/service");
+        source
+    }
+
+    /// The authorities `source` holds for `trust_domain`, or `None` when it holds no bundle.
+    fn authorities(source: &X509Source, trust_domain: &str) -> Option<usize> {
+        use crate::BundleSource as _;
+
+        source
+            .bundle_for_trust_domain(&TrustDomain::new(trust_domain).unwrap())
+            .unwrap()
+            .map(|bundle| bundle.authorities().len())
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_drops_the_leaf_trust_domain_and_the_one_its_spiffe_id_names() {
+        // The leaf is `example.org`, as on the accepted path, but `spiffe_id` names the
+        // federated trust domain.
+        let leaf = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
+        let source = source_after_empty_bundle_entries(vec![empty_bundle_entry(
+            leaf,
+            "spiffe://other.org/x",
+        )])
+        .await;
+
+        assert_eq!(authorities(&source, "example.org"), Some(0));
+        assert_eq!(authorities(&source, FOREIGN), Some(0));
+        assert_eq!(source.state().revision(), 1);
+        assert!(!source.is_healthy());
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_naming_an_unheld_trust_domain_drops_the_leaf_trust_domain() {
+        let leaf = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
+        let source = source_after_empty_bundle_entries(vec![empty_bundle_entry(
+            leaf,
+            "spiffe://unheld.example/x",
+        )])
+        .await;
+
+        assert_eq!(authorities(&source, "example.org"), Some(0));
+        assert_eq!(
+            authorities(&source, "unheld.example"),
+            None,
+            "no bundle is added for a trust domain the source didn't hold"
+        );
+        assert_eq!(authorities(&source, FOREIGN), Some(1));
+        assert_eq!(source.state().revision(), 1);
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_with_an_unreadable_leaf_drops_the_named_and_held_svid_trust_domains() {
+        // Not a certificate, no chain, a leaf without a SPIFFE ID, and one with two.
+        for leaf in [
+            b"not a certificate".to_vec(),
+            Vec::new(),
+            leaf_fixture("leaf-no-uri"),
+            leaf_fixture("leaf-two-spiffe-ids"),
+        ] {
+            let source = source_after_empty_bundle_entries(vec![empty_bundle_entry(
+                &leaf,
+                "spiffe://other.org/x",
+            )])
+            .await;
+
+            assert_eq!(authorities(&source, FOREIGN), Some(0));
+            assert_eq!(
+                authorities(&source, "example.org"),
+                Some(0),
+                "the leaf could be for any held SVID's trust domain"
+            );
+            assert_eq!(source.state().revision(), 1);
+            source.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_bundles_on_two_entries_drop_every_trust_domain_they_are_for() {
+        let leaf = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
+        // Each entry is for one trust domain: an `example.org` leaf whose `spiffe_id` can't be
+        // read, and a federated leaf that its `spiffe_id` names.
+        let source = source_after_empty_bundle_entries(vec![
+            empty_bundle_entry(leaf, "not a spiffe id"),
+            empty_bundle_entry(&leaf_fixture("leaf-other"), "spiffe://other.org/x"),
+        ])
+        .await;
+
+        assert_eq!(authorities(&source, "example.org"), Some(0));
+        assert_eq!(authorities(&source, FOREIGN), Some(0));
+        assert_eq!(source.state().revision(), 1);
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_with_a_leaf_the_accepted_path_rejects_drops_every_held_svid_trust_domain()
+    {
+        // Each leaf has an `example.org` SPIFFE ID that a raw read finds, but isn't a valid
+        // X509-SVID leaf, so it can't tell which trust domain the bundle was for.
+        for leaf in ["leaf-ca", "leaf-pathless", "leaf-no-digital-signature"] {
+            let source = source_with_two_svid_trust_domains_after(vec![empty_bundle_entry(
+                &leaf_fixture(leaf),
+                "spiffe://example.org/workload",
+            )])
+            .await;
+
+            assert_eq!(authorities(&source, "example.org"), Some(0), "{leaf}");
+            assert_eq!(authorities(&source, FOREIGN), Some(0), "{leaf}");
+            assert_eq!(source.state().revision(), 1, "{leaf}");
+            source.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_with_unsigned_bytes_in_the_leaf_drops_every_held_svid_trust_domain() {
+        // An `other.org` leaf the accepted path rejects; the held SVID is `example.org`'s.
+        let leaf = with_unsigned_bytes(&leaf_fixture("leaf-other"));
+        let source = source_after_empty_bundle_entries(vec![empty_bundle_entry(
+            &leaf,
+            "spiffe://other.org/workload",
+        )])
+        .await;
+
+        assert_eq!(authorities(&source, "example.org"), Some(0));
+        assert_eq!(authorities(&source, FOREIGN), Some(0));
+        assert_eq!(source.state().revision(), 1);
         source.shutdown().await.unwrap();
     }
 

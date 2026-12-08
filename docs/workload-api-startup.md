@@ -35,7 +35,7 @@ Readiness means different things for the two sources:
 | `PermissionDenied`, `NoIdentityIssued` from the material stream RPC | Retry while provisioning or authorization can recover | Withdraw the affected material, notify, and retry until a valid complete response reauthorizes it |
 | `DeadlineExceeded`, `Unauthenticated`, `Internal`, `Unknown`, `Cancelled` | Retry with backoff | Retry with backoff |
 | Malformed or over-limit response | Reject atomically and retry | Reject the update without withdrawing material |
-| `X509SVID.bundle` empty (`X509Source`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held bundle of that SVID's trust domain; the SVIDs and other bundles stay |
+| `X509SVID.bundle` empty (`X509Source`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held bundles of the trust domains of that SVID's leaf certificate and `spiffe_id` (all held SVIDs' if the leaf is not valid); the SVIDs and other bundles stay |
 | Other custom factory errors, including endpoint errors returned by the factory | Retry with backoff, including repeated identical errors | Retry with backoff |
 | `initial_sync_timeout(...)` elapsed while retrying or while an attempt is pending | Return `InitialSyncTimeout { last_error }` | Not applicable: the deadline bounds construction only |
 

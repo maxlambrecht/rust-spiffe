@@ -1316,8 +1316,12 @@ mod probes {
         initial
             .svids
             .extend(response(FOREIGN, KB, CB, "", false).svids);
-        // (FOREIGN's SPIFFE ID readable, peer A accepted)
-        for (readable, local_accepted) in [(true, true), (false, false)] {
+        // (FOREIGN's `spiffe_id` readable, FOREIGN's leaf readable, peer A accepted)
+        for (id_readable, leaf_readable, local_accepted) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, false),
+        ] {
             let (source, tx, _metrics, server) = source(initial.clone(), false).await;
             let mut configs =
                 Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
@@ -1328,9 +1332,13 @@ mod probes {
             let mut empty = initial.clone();
             let foreign = empty.svids.last_mut().unwrap();
             foreign.bundle = prost::bytes::Bytes::new();
-            if !readable {
-                // Without a readable ID, every held SVID's trust domain is cleared.
+            if !id_readable {
+                // The leaf still names the trust domain the bundle was keyed by.
                 foreign.spiffe_id.clear();
+            }
+            if !leaf_readable {
+                // Without a readable leaf, every held SVID's trust domain is cleared.
+                foreign.x509_svid = prost::bytes::Bytes::from_static(b"not a certificate");
             }
             let _previous = tx.send_replace(Ok(empty));
             let revision = tokio::time::timeout(Duration::from_secs(5), updates.changed())
