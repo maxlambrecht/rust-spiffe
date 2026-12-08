@@ -241,6 +241,12 @@ mod server;
 mod trust_domain_entry;
 mod verifier;
 
+// Hooks for `spiffe-rustls/fuzz`. `cargo fuzz` sets `--cfg fuzzing`; no other
+// build compiles this module, so it is not public API.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
+
 // Public re-exports
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
 pub use cert_resolver::{ClientCertResolverBuilder, ServerCertResolverBuilder};
