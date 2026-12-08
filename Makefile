@@ -185,6 +185,7 @@ SPIFFE_ALL_FEATURES := \
   x509-source \
   jwt-source \
   jwt \
+  jwt-verify \
   jwt-verify-rust-crypto \
   jwt-verify-aws-lc-rs \
   logging \
@@ -226,6 +227,7 @@ SPIFFE_CI_FEATURES := \
   broker-api \
   broker-api-server \
   jwt \
+  jwt-verify \
   jwt-verify-rust-crypto \
   jwt-verify-aws-lc-rs \
   $(SPIFFE_SIGNED_JWT_SOURCE_FEATURES)
@@ -234,13 +236,15 @@ RUSTLS_CI_FEATURES      := $(RUSTLS_ALL_FEATURES)
 SPIRE_API_CI_FEATURES   := $(SPIRE_API_ALL_FEATURES)
 RUSTLS_TOKIO_CI_FEATURES := $(RUSTLS_TOKIO_ALL_FEATURES)
 
-# Another crate in the build can enable jsonwebtoken's other backend, which
-# spiffe's own feature guard cannot see. These lanes enable both (in each
-# direction) and run only the jwt_crypto_provider test binary: the unit tests sign
-# tokens through jsonwebtoken's process default, which has none here.
+# Lanes with both jsonwebtoken backends compiled in, either through spiffe's
+# own features or because another crate in the build enables jsonwebtoken's
+# other backend and Cargo unifies the features. These lanes run only the
+# jwt_crypto_provider test binary: the unit tests sign tokens through
+# jsonwebtoken's process default, which has none here.
 SPIFFE_JWT_PROVIDER_CONFLICT_LANES := \
   jwt-verify-rust-crypto,jsonwebtoken/aws_lc_rs \
-  jwt-verify-aws-lc-rs,jsonwebtoken/rust_crypto
+  jwt-verify-aws-lc-rs,jsonwebtoken/rust_crypto \
+  jwt-verify-rust-crypto,jwt-verify-aws-lc-rs
 
 # SPIRE-backed Workload API integration lane for the spiffe crate.
 SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES := x509-source,jwt-source,jwt,workload-api
@@ -252,8 +256,9 @@ RUSTLS_MSRV_BOTH_BACKENDS := ring,aws-lc-rs
 # Release lanes. The primary lane is the supported, docs.rs-published feature
 # set: it is tested in-tree and in the extracted package. Every CI lane is also
 # compile-checked from the extracted package, so a feature-gated file missing
-# from the archive fails before publishing. The JWT verification backends are
-# mutually exclusive, so no lane enables both.
+# from the archive fails before publishing. The release lane keeps a single
+# JWT verification backend; the both-backend configuration needs a runtime
+# provider selection and is covered by the conflict lanes.
 RELEASE_CRATES := spiffe spire-api spiffe-rustls spiffe-rustls-tokio
 
 RELEASE_FEATURES_spiffe              := x509-source,x509-verify,jwt-source,jwt-verify-rust-crypto,broker-api,broker-api-server

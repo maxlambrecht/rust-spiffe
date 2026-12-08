@@ -94,8 +94,9 @@
 //! | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing |
 //! | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API] bindings ([`broker_api`]) |
 //!
-//! Enable at most one `jwt-verify-*` backend: enabling both does not compile. A library
-//! should leave the choice to the application.
+//! The `jwt-verify-*` backends can be enabled together; `parse_and_validate`
+//! then needs a process-default provider to select one. Libraries should not
+//! enable a `jwt-verify-*` backend; leave it to the application.
 //!
 //! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md
 //! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md

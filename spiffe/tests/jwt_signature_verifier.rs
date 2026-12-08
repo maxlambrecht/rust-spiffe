@@ -9,13 +9,13 @@
 //!
 //! [`JwtSignatureVerifier`]: spiffe::svid::jwt::JwtSignatureVerifier
 
-#![cfg(feature = "jwt-verify")]
 #![allow(
     unused_crate_dependencies,
     reason = "used in other test and library targets"
 )]
 
 #[cfg(test)]
+#[cfg(feature = "jwt-verify")]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::error::Error as _;
