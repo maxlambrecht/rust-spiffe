@@ -85,9 +85,9 @@
 //! | `x509` | [`X509Svid`], [`X509Bundle`] and DER parsing. No async runtime |
 //! | `jwt` | [`JwtSvid`], [`JwtBundle`] and token parsing, without signature verification |
 //! | `x509-verify` | [`svid::x509::verify_chain`]. Includes `x509`; adds `rustls-webpki` with no crypto backend |
-//! | `jwt-verify-rust-crypto` | [`JwtSvid::parse_and_validate`] with the `RustCrypto` backend. Includes `jwt` |
+//! | `jwt-verify` | [`JwtSvid::parse_and_validate_with_verifier`] with a caller-supplied [`JwtSignatureVerifier`]; no signature backend compiled in. Includes `jwt` |
+//! | `jwt-verify-rust-crypto` | [`JwtSvid::parse_and_validate`] with the `RustCrypto` backend. Includes `jwt-verify` |
 //! | `jwt-verify-aws-lc-rs` | The same with `aws-lc-rs` |
-//! | `jwt-verify-openssl` | The same with the process-default provider; no backend is compiled in, the embedder installs one (e.g. OpenSSL-backed) before first use |
 //! | `logging` | Diagnostics through `log` |
 //! | `tracing` | Diagnostics through `tracing`. Includes `logging`; with both, events go through `tracing` only |
 //! | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
@@ -139,15 +139,12 @@ mod prelude;
 #[cfg(any(feature = "transport", feature = "transport-grpc"))]
 pub mod transport;
 
-// Compile-time guards for feature combinations
-#[cfg(any(
-    all(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"),
-    all(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-openssl"),
-    all(feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"),
-))]
+// Compile-time guard for feature combinations
+#[cfg(all(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 compile_error!(
-    "Cannot enable more than one JWT verification backend feature simultaneously. \
-     Choose exactly one: `jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`, or `jwt-verify-openssl`."
+    "Cannot enable both JWT verification backend features simultaneously. \
+     Choose one: `jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs` (or neither, and verify \
+     with a `JwtSignatureVerifier` through the `jwt-verify` feature)."
 );
 
 #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
@@ -178,12 +175,13 @@ pub use crate::spiffe_id::{SpiffeId, SpiffeIdError, TrustDomain};
 pub use crate::error::JsonError;
 
 // SVIDs
+#[cfg(feature = "jwt-verify")]
+pub use crate::svid::jwt::{
+    JwtSignatureError, JwtSignatureVerifier, JwtVerificationError, JwtVerificationErrorKind,
+};
 #[cfg(feature = "jwt")]
 #[doc(inline)]
 pub use crate::svid::jwt::{JwtSvid, JwtSvidError, JwtSvidJsonError, JwtSvidJsonErrorKind};
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
-#[doc(inline)]
-pub use crate::svid::jwt::{JwtVerificationError, JwtVerificationErrorKind};
 #[cfg(feature = "x509-verify")]
 #[doc(inline)]
 pub use crate::svid::x509::{

@@ -1,7 +1,8 @@
 //! Offline JWT-SVID header, audience, and temporal policy.
 
-use super::{Header, JwtSvidError, JwtSvidJsonError, JwtVerificationError};
-use jsonwebtoken::errors::ErrorKind;
+use super::{
+    Header, JwtSvidError, JwtSvidJsonError, JwtVerificationError, JwtVerificationErrorKind,
+};
 use serde::{Deserialize, Deserializer};
 use time::OffsetDateTime;
 
@@ -48,15 +49,15 @@ pub(super) fn validate_times(
     now: OffsetDateTime,
 ) -> Result<(), JwtSvidError> {
     let failure = if now >= expiration {
-        Some(ErrorKind::ExpiredSignature)
+        Some(JwtVerificationErrorKind::Expired)
     } else if not_before.is_some_and(|activation| now < activation) {
-        Some(ErrorKind::ImmatureSignature)
+        Some(JwtVerificationErrorKind::NotYetValid)
     } else {
         None
     };
     match failure {
-        Some(kind) => Err(JwtSvidError::InvalidToken(JwtVerificationError::new(
-            kind.into(),
+        Some(kind) => Err(JwtSvidError::InvalidToken(JwtVerificationError::from_kind(
+            kind,
         ))),
         None => Ok(()),
     }
