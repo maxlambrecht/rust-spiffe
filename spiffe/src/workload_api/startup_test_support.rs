@@ -248,9 +248,10 @@ pub(crate) fn serve_duplex(steps: Vec<Step>) -> (Server, super::lifecycle_test_s
                 }))
                 .await
                 .unwrap();
-            Ok(super::WorkloadApiClient::new_with_channel(
+            Ok(super::WorkloadApiClient::from_channel(
                 "tcp://127.0.0.1:1".parse().unwrap(),
                 channel,
+                None,
             ))
         })
     });

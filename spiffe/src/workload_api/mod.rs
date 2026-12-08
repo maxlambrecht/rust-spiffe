@@ -43,6 +43,7 @@ pub mod error;
 #[cfg(feature = "x509")]
 pub mod x509_context;
 
+#[expect(deprecated, reason = "re-exported until removal")]
 pub use client::InterceptorFn;
 pub use client::WorkloadApiClient;
 pub use error::WorkloadApiError;

@@ -210,12 +210,12 @@ additions.
 
 Today's blockers:
 
-- `spiffe`: a few Workload API items take or return `tonic` types: the custom-channel
-  constructors and `InterceptorFn` of `WorkloadApiClient`,
-  `transport::connector::connect` and `TransportError::from_tonic_status`. The
-  `stream_*` methods of `WorkloadApiClient` return `futures-core` 0.3 `Stream`s. Apart
-  from those and the experimental broker features (`broker-api`, `broker-api-server`),
-  `spiffe` exposes only 1.x crates. It is the first candidate.
+- `spiffe`: the custom-channel constructors and `InterceptorFn` of `WorkloadApiClient`
+  take `tonic` types. They are deprecated in 0.20.0 and are removed once a client
+  builder without `tonic` types, covering custom transports and per-RPC metadata, has
+  shipped. The `stream_*` methods of `WorkloadApiClient` return `futures-core` 0.3
+  `Stream`s. Apart from those and the experimental broker features (`broker-api`,
+  `broker-api-server`), `spiffe` exposes only 1.x crates. It is the first candidate.
 - `spire-api`: its client takes a `tonic` channel and returns `futures-core` streams, and
   its `pb` modules are generated `tonic` and `prost` code.
 - `spiffe-rustls` and `spiffe-rustls-tokio`: their API is `rustls` 0.23 and

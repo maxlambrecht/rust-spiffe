@@ -119,7 +119,7 @@ async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
         .await
         .unwrap();
     (
-        WorkloadApiClient::new_with_channel("tcp://127.0.0.1:1".parse().unwrap(), channel),
+        WorkloadApiClient::from_channel("tcp://127.0.0.1:1".parse().unwrap(), channel, None),
         server,
     )
 }

@@ -284,8 +284,7 @@ impl TransportError {
     /// shows only the code. The source provides diagnostic context without
     /// overriding the code or message. It is returned by
     /// [`std::error::Error::source`] and formatted as given, so don't pass a source
-    /// whose `Display` or `Debug` includes the message; use
-    /// [`Self::from_tonic_status`] for a received `tonic::Status`.
+    /// whose `Display` or `Debug` includes the message.
     pub fn status_with_source(
         code: GrpcStatusCode,
         message: impl Into<Box<str>>,
@@ -310,6 +309,10 @@ impl TransportError {
     /// not reachable through the error. A cause whose source chain reaches another
     /// gRPC status is dropped, and a status without a cause keeps only its code and
     /// message.
+    ///
+    /// Hidden: it exists for `spire-api`, which shares this crate's transport, and
+    /// isn't covered by the stability policy.
+    #[doc(hidden)]
     pub fn from_tonic_status(status: tonic::Status) -> Self {
         Self::Status(GrpcStatusError::received(status))
     }

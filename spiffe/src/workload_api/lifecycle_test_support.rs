@@ -194,9 +194,10 @@ pub(crate) fn server(stall_headers: bool) -> Server {
                 }))
                 .await
                 .unwrap();
-            Ok(WorkloadApiClient::new_with_channel(
+            Ok(WorkloadApiClient::from_channel(
                 "tcp://127.0.0.1:1".parse().unwrap(),
                 channel,
+                None,
             ))
         })
     });
