@@ -9,7 +9,9 @@ use crate::observability::error_chain;
 use crate::prelude::{debug, warn};
 use crate::transport::{GrpcStatusCode, TransportError};
 use crate::workload_api::client::requested_audience;
-use crate::workload_api::supervisor_common::{with_initial_deadline, SourceOwner, SupervisorTask};
+use crate::workload_api::supervisor_common::{
+    assert_time_driver, with_initial_deadline, SourceOwner, SupervisorTask,
+};
 use crate::workload_api::WorkloadApiClient;
 use crate::{JwtBundle, JwtBundleSet, JwtSvid, SpiffeId, TrustDomain, WorkloadApiError};
 use arc_swap::ArcSwap;
@@ -173,6 +175,17 @@ impl JwtSourceUpdates {
 /// Use [`JwtSource::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`JwtSource::shutdown_with_timeout`] for an explicit one.
 ///
+/// # Runtime
+///
+/// Build and use the source under Tokio with the I/O and time drivers enabled
+/// (`#[tokio::main]` and `Builder::enable_all()` do). `build()` panics in the caller if
+/// the current runtime has no time driver, before contacting the Workload API.
+///
+/// The supervisor is spawned onto the runtime that is current when `build()` runs. That
+/// runtime must outlive the source and keep being polled: a current-thread runtime that
+/// nothing drives leaves the source stale. If the runtime is dropped, the supervisor
+/// stops and the source fails closed: getters return [`JwtSourceError::Closed`] and
+/// `is_healthy()` is `false`.
 #[derive(Clone, Debug)]
 pub struct JwtSource {
     inner: Arc<Inner>,
@@ -401,6 +414,11 @@ impl JwtSource {
     /// - or the agent doesn't implement `FetchJWTBundles` ([`JwtSourceError::UnsupportedRpc`]).
     ///
     /// Failing to connect to the endpoint is retried rather than returned.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current Tokio runtime has no time driver; see the `# Runtime` section
+    /// of [`JwtSource`].
     pub async fn new() -> Result<Self, JwtSourceError> {
         JwtSourceBuilder::new().build().await
     }
@@ -998,6 +1016,7 @@ impl JwtSource {
         shutdown_timeout: Option<Duration>,
         initial_sync_timeout: Option<Duration>,
     ) -> Result<Self, JwtSourceError> {
+        assert_time_driver();
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
         let (update_tx, _update_rx) = watch::channel(0u64);

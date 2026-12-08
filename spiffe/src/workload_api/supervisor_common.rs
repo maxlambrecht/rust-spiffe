@@ -190,6 +190,17 @@ impl ErrorTracker {
     }
 }
 
+/// Panics in the caller when the current Tokio runtime has no time driver.
+///
+/// The supervisor sleeps between reconnects. Without the driver it would panic on its
+/// first sleep, inside the spawned task, and the source would close for good. Tokio has
+/// no non-panicking query for the driver, so building a timer is the check: `Sleep`
+/// panics on construction ("timers are disabled") and registers nothing until polled.
+#[track_caller]
+pub(crate) fn assert_time_driver() {
+    drop(sleep(Duration::ZERO));
+}
+
 pub(crate) async fn sleep_or_cancel(token: &CancellationToken, dur: Duration) -> bool {
     tokio::select! {
         () = token.cancelled() => true,

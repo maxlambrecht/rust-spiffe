@@ -563,6 +563,19 @@ match X509Source::builder()
 See [Workload API startup](../docs/workload-api-startup.md) for the full classification,
 cancellation, application-managed retries, preliminary probes and Kubernetes.
 
+## Runtime requirements
+
+`X509Source` and `JwtSource` need Tokio with the I/O and time drivers enabled
+(`#[tokio::main]` and `Builder::enable_all()` do; with `Builder::enable_io()` alone,
+`build()` panics in the caller because the supervisor couldn't sleep between
+reconnects). `build()` spawns the supervisor onto the runtime that is current at that
+moment. That runtime must outlive the source and keep being polled: a current-thread
+runtime that nothing drives leaves the source stale (`is_healthy()` can stay `true`
+while the last material keeps being served). If the runtime is dropped, the
+supervisor stops and the source fails closed: getters return `Closed` and
+`is_healthy()` is `false`. Build the source on the runtime that will serve the
+workload.
+
 ## Source shutdown
 
 `X509Source` and `JwtSource` keep join ownership independently of shutdown callers.

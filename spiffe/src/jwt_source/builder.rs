@@ -472,6 +472,11 @@ impl JwtSourceBuilder {
     /// Transient connection and provisioning failures retry, subject to the optional
     /// initial synchronization timeout. After correcting a terminal failure, build
     /// a new source.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current Tokio runtime has no time driver; see the `# Runtime` section
+    /// of [`JwtSource`].
     pub async fn build(self) -> Result<JwtSource, JwtSourceError> {
         // Endpoint configuration is resolved and validated once, before any connection
         // attempt. Invalid configuration is terminal; an unavailable valid endpoint is
