@@ -160,8 +160,14 @@ handling reconnections and rotations transparently.
 
 ```rust
 use spiffe::{BundleSource, TrustDomain, X509Source};
+use std::time::Duration;
 
-let source = X509Source::new().await?;
+// `X509Source::new()` waits until the agent delivers an SVID, with no timeout, as
+// go-spiffe does. Bound the wait so a missing agent or registration fails instead:
+let source = X509Source::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
 
 // Snapshot of current materials
 let context = source.x509_context()?;
@@ -245,8 +251,14 @@ Applications that issue JWT-SVIDs should fetch one at startup.
 
 ```rust
 use spiffe::{BundleSource, TrustDomain, JwtSource};
+use std::time::Duration;
 
-let source = JwtSource::new().await?;
+// `JwtSource::new()` waits until the agent delivers JWT bundles, with no timeout, as
+// go-spiffe does. Bound the wait so a missing agent fails instead:
+let source = JwtSource::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
 
 // Fetch JWT SVID for specific audiences
 let jwt_svid = source.fetch_jwt_svid(&["service-a", "service-b"]).await?;
@@ -290,8 +302,13 @@ For most JWT workloads, use `JwtSource` which provides automatic bundle caching 
 
 ```rust
 use spiffe::JwtSource;
+use std::time::Duration;
 
-let source = JwtSource::new().await?;
+// Fails after 30 seconds if no JWT bundles arrive; `JwtSource::new()` would wait.
+let source = JwtSource::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
 
 // Fetch JWT SVID
 let jwt_svid = source.fetch_jwt_svid(&["audience1", "audience2"]).await?;
@@ -479,6 +496,8 @@ Use this mode when:
 ## Source initialization
 
 `X509Source` and `JwtSource` finish their first synchronization before `build()` returns.
+`X509Source::new()` and `JwtSource::new()` are `builder().build()` with the defaults, so
+they wait the same way, with no timeout.
 
 The endpoint is resolved once, during `build()`: from `.endpoint(...)`, or from
 `SPIFFE_ENDPOINT_SOCKET` when neither `.endpoint(...)` nor `.client_factory(...)` is set. A
@@ -547,7 +566,9 @@ avoid synchronous blocking.
 
 ## Features
 
-All features are additive and opt-in. The crate has **no default features** (`default = []`).
+All features are opt-in. The crate has **no default features** (`default = []`). All are
+additive except the two `jwt-verify-*` backends, which exclude each other (see
+[JWT verification backends](#jwt-verification-backends)).
 
 ### Core features
 
@@ -613,6 +634,9 @@ Enables JWT SVID and bundle types plus parsing. Gates JWT-related dependencies (
 ---
 
 ### JWT verification backends
+
+Enable at most one. Libraries should not enable a `jwt-verify-*` backend; leave it to the
+application, so two dependencies can't pick different ones and break its build.
 
 #### `jwt-verify-rust-crypto`
 

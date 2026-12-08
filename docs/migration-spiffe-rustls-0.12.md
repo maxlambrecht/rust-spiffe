@@ -1,5 +1,12 @@
 # Migration guide: `spiffe-rustls` 0.11 → 0.12
 
+> **Coming from an older version?** This guide covers one version step. On `spiffe-rustls`
+> 0.10, `spiffe-rustls-tokio` 0.6 or `spiffe` 0.18 or earlier, first apply the
+> [`spiffe-rustls` 0.11.0](../spiffe-rustls/CHANGELOG.md#0110---2026-10-28),
+> [`spiffe-rustls-tokio` 0.7.0](../spiffe-rustls-tokio/CHANGELOG.md#070---2026-10-28) and
+> [`spiffe` 0.19.0](../spiffe/CHANGELOG.md#0190---2026-10-28) CHANGELOG entries (and any
+> older ones you skipped).
+
 This guide covers the upgrade from `spiffe-rustls` 0.11 to 0.12, and from
 `spiffe-rustls-tokio` 0.7 to 0.8. Both build on `spiffe` 0.20; if you also use `spiffe`
 directly, read the [`spiffe` 0.20 migration guide](migration-spiffe-0.20.md) too.
@@ -393,8 +400,8 @@ resumption back on, build your own configuration with these pieces instead. See
 ### Other builder changes
 
 * `with_alpn_protocols` and `with_config_customizer` are renamed to `alpn_protocols` and
-  `config_customizer`. The old names still work, are deprecated, and will be removed in
-  the next breaking release.
+  `config_customizer`. The old names still work, are deprecated, and are removed at the
+  earliest in the next scheduled breaking release.
 * `config_customizer` requires a `Send + Sync + 'static` closure, because the builders
   are now `Sync`. For a closure that captures a `Cell`, `RefCell` or `Rc`, compute the
   value before calling `config_customizer` and move the result in, or use a `Mutex`.

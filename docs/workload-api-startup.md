@@ -63,7 +63,11 @@ A few details the table leaves out:
 
 By default `build()` has no deadline and no retry-count limit. It waits
 indefinitely, including for a workload that is not registered, which SPIRE reports
-as `NoIdentityIssued` and the source retries.
+as `NoIdentityIssued` and the source retries. go-spiffe's `NewX509Source` and
+`NewJWTSource` likewise return on the first update or when their context is cancelled,
+whichever comes first. `X509Source::new()` and
+`JwtSource::new()` use this default and can't take a deadline; to bound startup,
+use the builder.
 
 `initial_sync_timeout(...)` is a single deadline around the whole initial
 acquisition: client creation, stream connection, the first response, and the

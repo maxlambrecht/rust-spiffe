@@ -24,7 +24,8 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let source = X509Source::new().await?;
-/// let server_config = mtls_server(source, authorizer::any())
+/// // Accept clients from the trust domain `example.org`.
+/// let server_config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 ///     .build()?;
 ///
 /// let acceptor = TlsAcceptor::new(Arc::new(server_config));
@@ -62,6 +63,13 @@ impl std::fmt::Debug for TlsAcceptor {
 
 impl TlsAcceptor {
     /// Creates a new `TlsAcceptor` from a `ServerConfig`.
+    ///
+    /// Build `config` with [`spiffe-rustls`](https://docs.rs/spiffe-rustls)'s
+    /// `mtls_server`. This constructor accepts any rustls configuration, and
+    /// [`PeerIdentity`] only reports the URI SAN of the client certificate that the
+    /// configured verifier let through. With a verifier that is not from `spiffe-rustls`,
+    /// [`PeerIdentity::require_spiffe_id`] can return an ID that no trust-domain bundle
+    /// vouched for and no authorizer checked.
     pub fn new(config: Arc<ServerConfig>) -> Self {
         Self::from(config)
     }

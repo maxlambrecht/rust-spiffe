@@ -343,15 +343,41 @@ impl X509Source {
     /// The endpoint is resolved from `SPIFFE_ENDPOINT_SOCKET`. The source selects the default
     /// X.509 SVID when multiple SVIDs are available.
     ///
+    /// This waits until the first successful synchronization, with no timeout; go-spiffe's
+    /// `NewX509Source` also waits for the first update unless its context is cancelled. An
+    /// agent that is not running, a socket that does not exist, and a workload that is not
+    /// registered yet are all retried with backoff, so `new()` does not return in those
+    /// cases. To bound the wait, build the source with
+    /// [`X509SourceBuilder::initial_sync_timeout`]:
+    ///
+    /// ```no_run
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// use spiffe::X509Source;
+    /// use std::time::Duration;
+    ///
+    /// let source = X509Source::builder()
+    ///     .initial_sync_timeout(Duration::from_secs(30))
+    ///     .build()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// On success, the returned source is already synchronized with the agent and will keep
-    /// updating in the background until it is closed.
+    /// updating in the background until it is closed. The
+    /// [module documentation](crate::x509_source#startup) describes startup in full.
     ///
     /// # Errors
     ///
-    /// Returns an [`X509SourceError`] if:
-    /// - the Workload API endpoint cannot be resolved or connected to,
-    /// - the initial synchronization with the Workload API does not complete successfully,
-    /// - or no suitable X.509 SVID can be selected from the received context.
+    /// Returns an [`X509SourceError`] only for failures that retrying can't fix:
+    /// - `SPIFFE_ENDPOINT_SOCKET` is unset, not Unicode, or not a valid endpoint URI
+    ///   ([`X509SourceError::Source`], before any connection attempt),
+    /// - the agent answers `FetchX509SVID` with gRPC `INVALID_ARGUMENT`
+    ///   ([`X509SourceError::Source`]),
+    /// - or the agent doesn't implement `FetchX509SVID` ([`X509SourceError::UnsupportedRpc`]).
+    ///
+    /// Failing to connect to the endpoint, and receiving no usable SVID, are retried
+    /// rather than returned.
     pub async fn new() -> Result<Self, X509SourceError> {
         X509SourceBuilder::new().build().await
     }

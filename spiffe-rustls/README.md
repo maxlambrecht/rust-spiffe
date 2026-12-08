@@ -25,6 +25,22 @@ The source is configured via the `SPIFFE_ENDPOINT_SOCKET` environment variable.
 let source = spiffe::X509Source::new().await?;
 ```
 
+`X509Source::new()` waits until the agent delivers an SVID, with no timeout, as go-spiffe
+does: a missing agent, a wrong socket path or a workload that isn't registered yet keeps it
+waiting. To fail instead, bound the wait:
+
+```rust
+use std::time::Duration;
+
+let source = spiffe::X509Source::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
+```
+
+On timeout, `build()` returns `X509SourceError::InitialSyncTimeout` with the latest failure
+it saw. See [Workload API startup](../docs/workload-api-startup.md).
+
 ---
 
 ### 2. Build a client configuration (mTLS)
@@ -345,7 +361,9 @@ let auth = |peer: &SpiffeId| {
 ```
 
 Closures of type `Fn(&SpiffeId) -> bool` implement `Authorizer`. Returning
-`false` rejects the peer with a generic reason.
+`false` rejects the peer with a generic reason. Write the parameter type,
+`|id: &SpiffeId|`: a closure passed straight to `mtls_server` or `mtls_client`
+without it fails to compile with E0282 (type annotations needed).
 
 For a specific rejection reason, or for access to the leaf certificate and
 TLS role, use `authorizer::from_fn` or implement `Authorizer` directly. Either
@@ -487,7 +505,7 @@ let source = spiffe::X509Source::new().await?;
 
 // HTTP/2 preferred, HTTP/1.1 fallback
 let config = mtls_client(source.clone(), authorizer::any())
-    .alpn_protocols([b"h2".as_ref(), b"http/1.1".as_ref()])
+    .alpn_protocols(["h2", "http/1.1"])
     .build()?;
 
 // Also accepts owned vectors
@@ -497,9 +515,13 @@ let config = mtls_client(source.clone(), authorizer::any())
     .build()?;
 ```
 
+Any `AsRef<[u8]>` works, so string literals are the simplest form. Byte-string
+literals of different lengths, as in `[b"h2", b"http/1.1"]`, don't compile in one array
+(they're arrays of different sizes); write `["h2", "http/1.1"]` instead.
+
 Common protocols:
-* `b"h2"` — HTTP/2 (required for gRPC)
-* `b"http/1.1"` — HTTP/1.1
+* `"h2"` — HTTP/2 (required for gRPC)
+* `"http/1.1"` — HTTP/1.1
 
 #### Config Customization (Advanced)
 
