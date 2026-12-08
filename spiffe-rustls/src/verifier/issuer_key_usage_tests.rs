@@ -45,7 +45,7 @@ fn now() -> UnixTime {
 #[test]
 fn selected_crypto_provider() {
     #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
-    let expected = rustls::crypto::ring::default_provider();
+    let expected = crate::crypto::ring_backend::provider();
     #[cfg(feature = "aws-lc-rs")]
     let expected = rustls::crypto::aws_lc_rs::default_provider();
     let installed = crate::crypto::test_provider();

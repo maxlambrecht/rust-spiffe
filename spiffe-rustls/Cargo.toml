@@ -25,8 +25,10 @@ rustls = { version = "0.23.29", default-features = false, features = ["std"] }
 # rustls's client verifier cannot do without being rebuilt. rustls already
 # depends on it; no crypto backend is enabled here.
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
-tokio-util = "0.7"
+# `macros` is for `tokio::select!`.
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
+# 0.7.5: tonic 0.14 uses `CancellationToken::cancelled_owned`.
+tokio-util = "0.7.5"
 thiserror = "2"
 x509-parser = "0.18"
 oid-registry = "0.8.1"

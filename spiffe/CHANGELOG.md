@@ -48,6 +48,9 @@ Deprecated items still work and are removed at the earliest in the next schedule
 - The `jwt-verify-rust-crypto` backend accepts RSA authorities larger than 4096 bits, up to the 8192-bit token signature limit, like `jwt-verify-aws-lc-rs`.
 - A `NoIdentityIssued` error read from an open material stream is recorded as `MetricsErrorKind::NoIdentityIssued` instead of `StreamError`.
 - The per-attempt "no identity issued" backoff messages are logged at `debug`. The rate-limited warning when the stream can't be opened is unchanged.
+- Requires `serde_json` 1.0.118 or later (`jwt` and the features that include it) and `tokio-util` 0.7.5 or later (the Workload API features). The previous `1` and `0.7` requirements admitted versions that don't compile: with `serde_json` 1.0.117 or earlier, `jsonwebtoken` 12 fails to build (`serde_json::Value: Hash` is not satisfied), and with `tokio-util` before 0.7.5, `tonic` 0.14 fails to build. Cargo kept an older locked version, so a project that already locked one failed when it added `spiffe`. Migration: none; run `cargo update -p serde_json -p tokio-util` if Cargo reports a conflict.
+- Enables `tokio`'s `macros` feature with the Workload API features, because the sources use `tokio::select!`. `tonic` already enabled it, so the dependency graph doesn't change.
+- docs.rs shows the cargo feature that each feature-gated item needs ("Available on crate feature `x509-source` only").
 
 ### Added
 

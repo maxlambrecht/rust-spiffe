@@ -201,7 +201,8 @@ RUSTLS_ALL_FEATURES := \
   $(NO_FEATURES_LANE) \
   ring,aws-lc-rs \
   ring,tracing \
-  aws-lc-rs,logging
+  aws-lc-rs,logging \
+  aws-lc-rs,logging,tracing
 
 SPIRE_API_ALL_FEATURES := \
   $(DEFAULT_LANE)
@@ -586,8 +587,8 @@ deny:
 _release_cargo_flags = $(if $(filter $(DEFAULT_LANE),$(1)),,--no-default-features --features $(1))
 _release_semver_flags = $(if $(filter $(DEFAULT_LANE),$(1)),--default-features,--only-explicit-features --features $(1))
 _require_clean_tree = status="$$(git status --porcelain --untracked-files=all)" && test -z "$$status" || { echo "Error: $(1)" >&2; exit 1; }
-# Cargo packages initialized submodule files (spire-api ships spire-api-sdk).
-_require_pinned_submodules = subs="$$(git submodule status --recursive)" && ! printf '%s\n' "$$subs" | grep -q '^[-+U]' || { echo "Error: run 'git submodule update --init --recursive'; packaged submodules must match their committed revisions" >&2; exit 1; }
+# spire-api-sdk is a codegen input, not packaged; it must still match its committed revision.
+_require_pinned_submodules = subs="$$(git submodule status --recursive)" && ! printf '%s\n' "$$subs" | grep -q '^[-+U]' || { echo "Error: run 'git submodule update --init --recursive'; submodules must match their committed revisions" >&2; exit 1; }
 
 release-check: export CARGO_TARGET_DIR := $(CURDIR)/target
 release-check: lock-check

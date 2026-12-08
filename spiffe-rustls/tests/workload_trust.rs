@@ -5,6 +5,17 @@
 )]
 // Builds configs without passing a provider, so it needs a backend feature.
 #![cfg(any(feature = "ring", feature = "aws-lc-rs"))]
+/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
+/// post-quantum key exchange and offers no replacement.
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
+    )]
+    rustls::crypto::ring::default_provider()
+}
+
 #[cfg(test)]
 mod probes {
     mod path_rotation {
@@ -44,7 +55,7 @@ mod probes {
         #[cfg(feature = "aws-lc-rs")]
         let _previous = rustls::crypto::aws_lc_rs::default_provider().install_default();
         #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
-        let _previous = rustls::crypto::ring::default_provider().install_default();
+        let _previous = crate::ring_provider().install_default();
     }
     struct Metrics(mpsc::UnboundedSender<&'static str>);
     impl spiffe::x509_source::MetricsRecorder for Metrics {

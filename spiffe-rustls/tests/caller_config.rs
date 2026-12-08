@@ -8,6 +8,17 @@
     reason = "used in library or generated wire module"
 )]
 
+/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
+/// post-quantum key exchange and offers no replacement.
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
+    )]
+    rustls::crypto::ring::default_provider()
+}
+
 #[cfg(test)]
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 mod caller_config {
@@ -128,7 +139,7 @@ mod caller_config {
         #[cfg(feature = "aws-lc-rs")]
         return rustls::crypto::aws_lc_rs::default_provider();
         #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
-        return rustls::crypto::ring::default_provider();
+        return crate::ring_provider();
     }
 
     /// The backend provider, verifying only Ed25519 handshake signatures. The

@@ -11,6 +11,9 @@ readme = "README.md"
 description = "Rust gRPC client for the SPIRE APIs"
 categories = ["authentication", "network-programming"]
 keywords = ["spiffe", "spire", "identity", "authentication", "grpc"]
+# An allow-list, so the spire-api-sdk submodule (codegen input only) is not
+# packaged. `tests/**` stays: release-check tests the unpacked archive.
+include = ["/src/**", "/tests/**", "/CHANGELOG.md", "/LICENSE", "/README.md"]
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]

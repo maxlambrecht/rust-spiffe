@@ -57,7 +57,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
-          # spire-api packages its pinned spire-api-sdk submodule.
+          # spire-api-sdk is a codegen input, not packaged; it must still match its committed revision.
           submodules: recursive
           persist-credentials: false
 
@@ -85,12 +85,12 @@ jobs:
           cargo --version
 
       - name: Install cargo-semver-checks
-        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with:
           tool: cargo-semver-checks@0.50.0
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with:
           tool: cargo-deny@0.18.9
 
@@ -170,7 +170,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
-          # spire-api packages its pinned spire-api-sdk submodule.
+          # spire-api-sdk is a codegen input, not packaged; it must still match its committed revision.
           submodules: recursive
           persist-credentials: false
 

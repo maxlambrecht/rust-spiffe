@@ -32,6 +32,8 @@
 //! accept any rustls configuration, and [`PeerIdentity`] only reports the URI SAN of the
 //! certificate that the configured verifier let through.
 
+// Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![expect(clippy::multiple_crate_versions, reason = "transitive")]
 #![cfg_attr(
     test,
