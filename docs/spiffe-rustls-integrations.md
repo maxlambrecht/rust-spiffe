@@ -1,13 +1,14 @@
-# Using `spiffe-rustls` with axum, hyper, reqwest and tonic
+# Using `spiffe-rustls` with tokio-rustls, axum, hyper, reqwest and tonic
 
 `spiffe-rustls` builds plain `rustls::ClientConfig` and `rustls::ServerConfig` values, so
-it works with any HTTP or gRPC stack that runs on rustls 0.23. This page shows how to
-plug them into the common Rust stacks without an extra TLS integration crate.
+it works with `tokio-rustls` and with any HTTP or gRPC stack that runs on rustls 0.23.
+This page shows how to plug them into the common Rust stacks without an extra TLS
+integration crate.
 
-The server recipes are complete, compiled examples in
+The axum, hyper and tonic server recipes are complete, compiled examples in
 [`spiffe-rustls-grpc-examples`](../spiffe-rustls-grpc-examples), which is not published.
-The reqwest recipe needs a crate that the repository doesn't depend on, so it is a
-snippet, checked against reqwest 0.13.5 but not compiled in CI.
+The tokio-rustls and reqwest recipes are snippets, checked against `tokio-rustls` 0.26.6
+and reqwest 0.13.5 but not compiled in CI.
 
 ## What every integration needs
 
@@ -32,6 +33,88 @@ snippet, checked against reqwest 0.13.5 but not compiled in CI.
 Connections that are already open are not re-verified when the SVID, bundles or
 authorizer change; only new handshakes use the new material. HTTP clients keep idle
 connections in a pool, so cap their lifetime if a change must take effect quickly.
+
+## tokio-rustls
+
+For a protocol of your own over TCP, wrap the built configurations in `tokio-rustls`
+directly. `spiffe_rustls::peer_spiffe_id` reads the peer's SPIFFE ID from the
+established connection, so no other crate is needed.
+[`spiffe-rustls-tokio`](../spiffe-rustls-tokio) does the same in one call, `accept` or
+`connect`, which returns the stream and the peer's `PeerIdentity` together.
+
+```toml
+[dependencies]
+spiffe = { version = "0.20", features = ["x509-source"] }
+spiffe-rustls = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio-rustls = { version = "0.26", default-features = false }
+```
+
+`tokio-rustls` 0.26 is the release line for rustls 0.23.
+
+```rust
+use spiffe_rustls::{authorizer, mtls_server, peer_spiffe_id, TrustDomainPolicy};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+
+let source = spiffe::X509Source::new().await?;
+let config = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?)
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+    .build()?;
+let acceptor = TlsAcceptor::from(Arc::new(config));
+let listener = TcpListener::bind("0.0.0.0:8443").await?;
+
+loop {
+    let (tcp, addr) = listener.accept().await?;
+    let acceptor = acceptor.clone();
+    tokio::spawn(async move {
+        // Fails unless the client's SVID verifies and the authorizer accepts it.
+        let tls = match acceptor.accept(tcp).await {
+            Ok(tls) => tls,
+            Err(err) => {
+                eprintln!("handshake with {addr} failed: {err}");
+                return;
+            }
+        };
+        // The verifier has already authenticated and authorized this certificate.
+        let (_, conn) = tls.get_ref();
+        match peer_spiffe_id(conn.peer_certificates().unwrap_or_default()) {
+            Ok(client) => println!("accepted {client}"),
+            Err(err) => eprintln!("no SPIFFE ID for {addr}: {err}"),
+        }
+        // ... read and write `tls` ...
+    });
+}
+```
+
+The client side, with the same `source`:
+
+```rust
+use rustls::pki_types::ServerName;
+use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
+use std::sync::Arc;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+    .build()?;
+let connector = TlsConnector::from(Arc::new(config));
+
+let tcp = TcpStream::connect("10.0.0.7:8443").await?;
+// The server is identified by its SPIFFE ID, not by this name.
+let tls = connector.connect(ServerName::try_from("10.0.0.7")?, tcp).await?;
+```
+
+`TrustDomainPolicy::own_trust_domain()` verifies peers only against the bundle of the
+workload's own trust domain. Without it, the configurations verify against every bundle
+the Workload API delivers, which a federated deployment needs; the authorizer still
+decides which SPIFFE IDs are accepted.
+
+Call `peer_spiffe_id` only on a connection that a `spiffe-rustls` verifier accepted. It
+reads the certificate and checks nothing, so on a connection configured with any other
+verifier the ID it returns is unauthenticated.
 
 ## axum or hyper server
 

@@ -76,7 +76,8 @@
 //! Each new handshake uses the source's current SVID and bundles, so rotation needs no
 //! restart. The configurations work with any rustls 0.23 stack:
 //! [`spiffe-rustls-tokio`] adds an acceptor and connector that return the peer's
-//! SPIFFE ID, and the [integration recipes] cover axum, hyper, reqwest and tonic.
+//! SPIFFE ID, and the [integration recipes] cover tokio-rustls, axum, hyper, reqwest and
+//! tonic.
 //!
 //! ## Main types
 //!

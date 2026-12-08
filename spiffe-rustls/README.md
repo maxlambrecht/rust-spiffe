@@ -18,8 +18,8 @@ rotation needs no restart.
 It does no I/O and has no HTTP or gRPC layer: the configurations work with any stack on
 rustls 0.23. [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio) adds an
 acceptor and connector that return the peer's SPIFFE ID, and the
-[integration recipes](../docs/spiffe-rustls-integrations.md) cover axum, hyper, reqwest and
-tonic. It does not check certificate revocation, and it does not match DNS names (see
+[integration recipes](../docs/spiffe-rustls-integrations.md) cover tokio-rustls, axum, hyper,
+reqwest and tonic. It does not check certificate revocation, and it does not match DNS names (see
 [Server names](#server-names)).
 
 ## Installation
