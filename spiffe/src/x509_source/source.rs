@@ -7,7 +7,7 @@ use crate::bundle::BundleSource;
 use crate::cert::Certificate;
 use crate::prelude::warn;
 use crate::svid::SvidSource;
-use crate::workload_api::client::X509_SVID_BUNDLE_FIELD;
+use crate::workload_api::client::{EmptySvidBundleTargets, X509_SVID_BUNDLE_FIELD};
 use crate::workload_api::supervisor_common::{with_initial_deadline, SourceOwner, SupervisorTask};
 use crate::workload_api::x509_context::X509Context;
 use crate::x509_source::types::{ClientFactory, SvidPicker};
@@ -143,13 +143,15 @@ impl X509SourceUpdates {
 /// [`X509SourceBuilder::build`]. Updates are applied atomically and material changes are
 /// signaled via [`X509Source::updated`]. Malformed and over-limit updates are rejected and
 /// retain the current material and revision. A response whose SVID has an empty `bundle` is
-/// also rejected (Workload API §4.5), but drops the held bundle of that SVID's trust domain
-/// (§4.4), federated or local: the source then holds an empty bundle for it, so peers of that
-/// trust domain fail validation until a valid complete response arrives. If that SVID's
-/// SPIFFE ID can't be read, the bundles of all held SVIDs' trust domains are dropped instead.
-/// The rest of the response, including its `federated_bundles`, is not applied. Read [`X509Source::state`] to see the
-/// latest rejection and count since the last accepted response, including when the material
-/// revision stays the same.
+/// also rejected (Workload API §4.5), but drops the held bundles it may replace (§4.4),
+/// federated or local: those of the trust domain of that SVID's leaf certificate and of the
+/// one its `spiffe_id` names. The source then holds empty bundles for them, so peers of those
+/// trust domains fail validation until a valid complete response arrives. If the leaf is not
+/// one X.509-SVID parsing accepts (the private key aside), the bundles of all held SVIDs'
+/// trust domains are dropped too. The rest of the response, including its
+/// `federated_bundles`, is not applied. Read [`X509Source::state`] to see the latest rejection
+/// and count since the last accepted response, including when the material revision stays the
+/// same.
 ///
 /// During initial sync, `InvalidArgument` from the client factory or the
 /// material stream RPC fails construction without retry. `Unimplemented`
@@ -988,16 +990,18 @@ impl Inner {
     /// The field is required (Workload API §5.1), so the response is reported as rejected
     /// (§4.5: report an error and discard the message). Previously received values must not be
     /// retained after an empty value (§4.4), so the held bundle of each trust domain in
-    /// `trust_domains` (named by the SVIDs whose bundle arrived empty) becomes an empty bundle
-    /// until a valid complete response, whether it is a held SVID's trust domain or only a
-    /// federated one. When the response named none it could be read for (`None`), the trust
-    /// domains of all held SVIDs are cleared instead. The rest of the response is not adopted:
-    /// the held SVIDs and other bundles stay. Dropping permitted authorities advances the
-    /// revision and notifies. A withdrawal stays in place: an empty bundle does not
-    /// reauthorize, and the authorities it hid are dropped without a new revision.
+    /// `targets` becomes an empty bundle until a valid complete response, whether it is a held
+    /// SVID's trust domain or only a federated one. The targets are the trust domains of the
+    /// leaf certificates of the entries whose bundle arrived empty, which key the bundle on
+    /// the accepted path, and the ones their `spiffe_id` fields name. When a leaf is not
+    /// valid, the trust domains of all held SVIDs are targets too. A target the source holds no
+    /// bundle for gets none. The rest of the response is not adopted: the held SVIDs and other
+    /// bundles stay. Dropping permitted authorities advances the revision and notifies. A
+    /// withdrawal stays in place: an empty bundle does not reauthorize, and the authorities it
+    /// hid are dropped without a new revision.
     ///
     /// Returns whether held authorities were dropped, permitted or hidden by a withdrawal.
-    pub(super) fn reject_empty_svid_bundle(&self, trust_domains: Option<&[TrustDomain]>) -> bool {
+    pub(super) fn reject_empty_svid_bundle(&self, targets: &EmptySvidBundleTargets) -> bool {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(X509UpdateRejection::MissingRequiredField {
@@ -1011,12 +1015,9 @@ impl Inner {
             .ctx
             .svids()
             .iter()
+            .filter(|_| targets.includes_held_svids())
             .map(|svid| svid.spiffe_id().trust_domain());
-        let targets: Vec<&TrustDomain> = match trust_domains {
-            Some(named) => named.iter().collect(),
-            None => held_svid_domains.collect(),
-        };
-        for trust_domain in targets {
+        for trust_domain in targets.trust_domains().iter().chain(held_svid_domains) {
             if held
                 .get_ref(trust_domain)
                 .is_some_and(|bundle| !bundle.authorities().is_empty())
@@ -2499,10 +2500,14 @@ mod tests {
             None,
             None,
         );
-        assert!(source.inner.reject_empty_svid_bundle(None));
+        assert!(source
+            .inner
+            .reject_empty_svid_bundle(&EmptySvidBundleTargets::held_svids_only()));
         assert_eq!(local_authorities(&source.inner.snapshot.load()), 0);
         // A repeat finds the bundle already empty.
-        assert!(!source.inner.reject_empty_svid_bundle(None));
+        assert!(!source
+            .inner
+            .reject_empty_svid_bundle(&EmptySvidBundleTargets::held_svids_only()));
         assert_eq!(source.state().revision(), 1);
         assert_eq!(source.state().consecutive_rejections(), 2);
     }
@@ -2521,7 +2526,9 @@ mod tests {
 
         // The hidden authorities are dropped (and reported), but nothing permitted changed,
         // so the revision stays.
-        assert!(source.inner.reject_empty_svid_bundle(None));
+        assert!(source
+            .inner
+            .reject_empty_svid_bundle(&EmptySvidBundleTargets::held_svids_only()));
         let held = source.inner.snapshot.load_full();
         assert_eq!(local_authorities(&held), 0);
         assert_eq!(held.revision, 1);
@@ -2532,13 +2539,21 @@ mod tests {
     #[test]
     fn empty_svid_bundle_clears_exactly_the_named_trust_domain() {
         let other = TrustDomain::new("other.org").unwrap();
+        let targets = |trust_domains: &[&TrustDomain], held_svids| {
+            EmptySvidBundleTargets::new(
+                trust_domains.iter().map(|&td| td.clone()).collect(),
+                held_svids,
+            )
+        };
+        let unknown = TrustDomain::new("unknown.org").unwrap();
         for (named, local_left, other_left) in [
-            // A federated-only trust domain named by the SVID with the empty bundle.
-            (Some(vec![other]), 1, 0),
-            // A name no bundle is held for clears nothing else.
-            (Some(vec![TrustDomain::new("unknown.org").unwrap()]), 1, 1),
-            // No readable name: every held SVID's trust domain, as a fallback.
-            (None, 0, 1),
+            // A federated-only trust domain the SVID with the empty bundle is for.
+            (targets(&[&other], false), 1, 0),
+            // A trust domain no bundle is held for clears nothing else.
+            (targets(&[&unknown], false), 1, 1),
+            // An unreadable leaf: every held SVID's trust domain too.
+            (targets(&[], true), 0, 1),
+            (targets(&[&other], true), 0, 0),
         ] {
             let source = X509Source::new_for_test(
                 federated_x509_context(),
@@ -2547,7 +2562,7 @@ mod tests {
                 None,
                 None,
             );
-            let dropped = source.inner.reject_empty_svid_bundle(named.as_deref());
+            let dropped = source.inner.reject_empty_svid_bundle(&named);
             let held = source.inner.snapshot.load_full();
             assert_eq!(local_authorities(&held), local_left, "{named:?}");
             assert_eq!(authorities(&held, "other.org"), other_left, "{named:?}");
@@ -2595,7 +2610,10 @@ mod tests {
 
         assert!(source
             .inner
-            .reject_empty_svid_bundle(Some(&[TrustDomain::new("other.org").unwrap()])));
+            .reject_empty_svid_bundle(&EmptySvidBundleTargets::new(
+                vec![TrustDomain::new("other.org").unwrap()],
+                false,
+            )));
         let error = verify_chain(&other_peer, &source, &options).unwrap_err();
         assert!(matches!(error, X509SvidError::InvalidChain(_)), "{error:?}");
         verify_chain(&local_peer, &source, &options).unwrap();

@@ -22,13 +22,13 @@
 #[cfg(feature = "x509")]
 mod x509;
 #[cfg(feature = "x509-source")]
-pub(crate) use x509::{X509ContextUpdateError, X509_SVID_BUNDLE_FIELD};
+pub(crate) use x509::{EmptySvidBundleTargets, X509ContextUpdateError, X509_SVID_BUNDLE_FIELD};
 
 mod header;
 #[cfg(feature = "jwt")]
 mod jwt;
 #[cfg(feature = "jwt-source")]
-pub(crate) use jwt::requested_audience;
+pub(crate) use jwt::{requested_audience, JwtBundlesUpdateError, JWT_BUNDLES_FIELD};
 
 #[cfg(test)]
 mod response_tests;
@@ -228,17 +228,24 @@ fn normalize_bundle_keys(
 ) -> Result<BTreeMap<TrustDomain, Bytes>, WorkloadApiError> {
     let mut normalized = BTreeMap::new();
     for (key, bundle) in bundles {
-        let trust_domain = TrustDomain::try_from(key.as_str())?;
-        // TrustDomain parsing extracts the domain even when the URI has a path.
-        if key
-            .split_once("://")
-            .is_some_and(|(_, authority_and_path)| authority_and_path.contains('/'))
-        {
-            return Err(WorkloadApiError::InvalidResponseField { field });
-        }
+        let trust_domain = normalize_bundle_key(&key, field)?;
         if normalized.insert(trust_domain, bundle).is_some() {
             return Err(WorkloadApiError::InvalidResponseField { field });
         }
     }
     Ok(normalized)
+}
+
+/// Reads one bundle map key as [`normalize_bundle_keys`] does: a bare trust domain name or a
+/// pathless SPIFFE ID.
+fn normalize_bundle_key(key: &str, field: &'static str) -> Result<TrustDomain, WorkloadApiError> {
+    let trust_domain = TrustDomain::try_from(key)?;
+    // TrustDomain parsing extracts the domain even when the URI has a path.
+    if key
+        .split_once("://")
+        .is_some_and(|(_, authority_and_path)| authority_and_path.contains('/'))
+    {
+        return Err(WorkloadApiError::InvalidResponseField { field });
+    }
+    Ok(trust_domain)
 }

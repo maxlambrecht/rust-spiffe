@@ -25,6 +25,29 @@ use std::sync::Arc;
 
 use self::chain::CertificateChain;
 
+/// Parses a DER-encoded certificate chain, as every X.509-SVID parser does first.
+fn parse_chain(cert_chain_der: &[u8]) -> Result<CertificateChain, X509SvidError> {
+    CertificateChain::try_from_vec(to_certificate_vec(cert_chain_der)?)
+}
+
+/// Returns the trust domain of the leaf of `cert_chain_der`, parsed and validated as
+/// [`X509Svid::parse_from_der`] parses and validates it, without a private key.
+///
+/// `X509Source` uses it for an `X509SVID` whose `bundle` arrived empty, to find the trust
+/// domain that bundle would have been keyed by. Intermediates are not checked.
+///
+/// # Errors
+///
+/// Returns the [`X509SvidError`] the SVID parsers return for the chain or its leaf.
+#[cfg(feature = "x509-source")]
+pub(crate) fn leaf_trust_domain(
+    cert_chain_der: &[u8],
+) -> Result<crate::TrustDomain, X509SvidError> {
+    let cert_chain = parse_chain(cert_chain_der)?;
+    let (spiffe_id, _, _) = validate_leaf_certificate(cert_chain.leaf())?;
+    Ok(spiffe_id.trust_domain().clone())
+}
+
 /// Represents a SPIFFE X.509-SVID.
 ///
 /// Contains a [`SpiffeId`], a certificate chain as DER-encoded X.509 certificates,
@@ -177,7 +200,7 @@ impl X509Svid {
         private_key_der: &[u8],
         hint: Option<Arc<str>>,
     ) -> Result<Self, X509SvidError> {
-        let cert_chain = CertificateChain::try_from_vec(to_certificate_vec(cert_chain_der)?)?;
+        let cert_chain = parse_chain(cert_chain_der)?;
 
         let (spiffe_id, expiry_unix, leaf_spki) = validate_leaf_certificate(cert_chain.leaf())?;
         validate_signing_certificates(cert_chain.intermediates())?;

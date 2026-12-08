@@ -87,7 +87,7 @@ that isn't reachable yet is still retried.
   Code that waits for updates may see a revision whose selected SVID didn't change.
 * New: `X509SourceState::last_rejection()` and `consecutive_rejections()`, and the same
   on `JwtSourceState`, report Workload API responses the source rejected. A rejection
-  keeps the current material, except an empty bundle (see below). Alert on them, or on
+  keeps the current material, except an empty bundle value (see below). Alert on them, or on
   the `update_rejected` metric; `is_healthy()` doesn't look at them.
 
 ### An empty X.509 bundle drops that trust domain's bundle
@@ -95,10 +95,11 @@ that isn't reachable yet is still retried.
 `X509Source` no longer keeps trusting a trust domain's previous bundle after an
 `X509SVIDResponse` in which an SVID of that trust domain has an empty `bundle`, as the
 Workload API specification requires. The response is still rejected (`last_rejection()`
-reports `MissingRequiredField` for `X509SVID.bundle`), but the source replaces the held
-bundle of the trust domain named by that SVID's `spiffe_id`, local or federated, with
-an empty one. If that ID can't be read, every held SVID's trust domain is emptied.
-Until a valid complete response arrives:
+reports `MissingRequiredField` for `X509SVID.bundle`), but the source replaces with an
+empty one the held bundle of the trust domain of that SVID's leaf certificate and that
+of the trust domain its `spiffe_id` names, local or federated. If the leaf is not one
+X.509-SVID parsing accepts (the private key aside), every held SVID's trust domain is
+emptied too. Until a valid complete response arrives:
 
 * `bundle_for_trust_domain` returns a bundle with no authorities for that trust domain,
   and `svid::x509::verify_chain` fails for its peers with `X509SvidError::InvalidChain`;
@@ -116,7 +117,7 @@ authorities, which are not empty in normal operation, so this affects only
 non-conforming servers. Malformed and over-limit responses, and an empty `svids` list,
 still keep the last accepted material.
 
-### An empty JWT bundle map drops the JWT bundles
+### An empty JWT bundle map or value drops those JWT bundles
 
 `JwtSource` no longer keeps trusting its previous JWT bundles after a
 `FetchJWTBundles` response with an empty `bundles` map, as the Workload API
@@ -124,9 +125,19 @@ specification requires. The response is still rejected (`last_rejection()` repor
 `MissingRequiredField`), but the source then holds an empty bundle set until a valid
 complete response arrives: `bundle_for_trust_domain` returns `None`,
 `JwtSvid::parse_and_validate` fails, `is_healthy()` returns `false`, and the revision
-advances with an update notification. SPIRE always sends the local trust domain's
-bundle, so this affects only non-conforming servers. Malformed and over-limit responses
-still keep the last accepted bundles.
+advances with an update notification.
+
+A zero-length value in the map does the same for its trust domain only: the response is
+rejected with the same `MissingRequiredField` (before, `InvalidBundle`), that trust
+domain's bundle is removed, and the rest of the response is not applied, so every other
+trust domain keeps its last accepted bundle, and `is_healthy()` stays `true` while
+another trust domain still has JWT keys. If the value's key can't be read as a trust
+domain name or a SPIFFE ID without a path, every held JWT bundle is dropped, as for an
+empty map. The rejection is recorded as
+`MetricsErrorKind::UpdateRejected` instead of `StreamError`, and the stream stays open.
+
+SPIRE always sends the local trust domain's bundle, so this affects only non-conforming
+servers. Malformed and over-limit responses still keep the last accepted bundles.
 
 ## 2. JWT-SVIDs
 

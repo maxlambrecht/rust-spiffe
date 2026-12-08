@@ -146,9 +146,10 @@ impl fmt::Display for LimitKind {
 /// Reason a JWT bundle response was rejected after initial synchronization.
 ///
 /// A rejected response keeps the held bundles, with one exception: `MissingRequiredField` for
-/// `JWTBundlesResponse.bundles` (an empty bundle map) also drops them. The Workload API says to
-/// report and discard a response whose mandatory field is empty (§4.5), and forbids keeping
-/// previously received values after an empty one (§4.4). Check
+/// `JWTBundlesResponse.bundles` (an empty bundle map, or a zero-length value in it) also drops
+/// the held bundles it replaces: all of them, or that value's trust domain's. The Workload API
+/// says to report and discard a response whose mandatory field is empty (§4.5), and forbids
+/// keeping previously received values after an empty one (§4.4). Check
 /// [`JwtSourceState::is_usable`](crate::jwt_source::JwtSourceState::is_usable) to tell the cases
 /// apart.
 ///

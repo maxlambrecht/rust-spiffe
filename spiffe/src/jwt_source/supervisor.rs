@@ -2,11 +2,12 @@ use super::builder::{ReconnectConfig, ResourceLimits};
 use super::errors::{JwtSourceError, JwtUpdateRejection, MetricsErrorKind};
 use super::limits::validate_bundle_set;
 use super::metrics::MetricsRecorder;
-use super::source::{ApplyUpdateResult, Inner, EMPTY_BUNDLES_FIELD};
+use super::source::{ApplyUpdateResult, Inner};
 use super::types::ClientFactory;
 use crate::bundle::jwt::JwtBundleSet;
 use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
+use crate::workload_api::client::JwtBundlesUpdateError;
 use crate::workload_api::error::WorkloadApiError;
 use crate::workload_api::supervisor_common::{
     self, ErrorKey, ErrorTracker, StreamPhase, MAX_CONSECUTIVE_SAME_ERROR,
@@ -90,10 +91,10 @@ pub(super) async fn try_connect_stream(
     supervisor_id: Option<u64>,
     source: Option<&Inner>,
 ) -> Result<
-    impl futures::Stream<Item = Result<JwtBundleSet, WorkloadApiError>> + Send + 'static + use<>,
+    impl futures::Stream<Item = Result<JwtBundleSet, JwtBundlesUpdateError>> + Send + 'static + use<>,
     WorkloadApiError,
 > {
-    match client.stream_jwt_bundles().await {
+    match client.stream_jwt_bundle_updates().await {
         Ok(s) => {
             let id_suffix = supervisor_id.map_or_else(String::new, |id| format!(", id={id}"));
 
@@ -296,6 +297,8 @@ async fn try_sync_once(
             Ok(Arc::new(bundle_set))
         }
         Some(Err(e)) => {
+            // An empty bundle value has nothing to drop yet; it fails as direct callers see it.
+            let e = WorkloadApiError::from(e);
             // Record StreamError (or NoIdentityIssued) for stream read errors.
             if e.is_invalid_argument() || e.is_unimplemented() {
                 warn!(
@@ -476,12 +479,9 @@ impl Inner {
     }
 
     /// Processes stream updates until the stream ends, errors, or cancellation is requested.
-    pub(super) async fn process_stream_updates(
+    pub(super) async fn process_stream_updates<E: Into<JwtBundlesUpdateError>>(
         &self,
-        stream: &mut (impl futures::Stream<Item = Result<JwtBundleSet, WorkloadApiError>>
-                  + Unpin
-                  + Send
-                  + 'static),
+        stream: &mut (impl futures::Stream<Item = Result<JwtBundleSet, E>> + Unpin + Send + 'static),
         cancellation_token: &CancellationToken,
         supervisor_id: u64,
     ) -> StreamResult {
@@ -495,7 +495,7 @@ impl Inner {
                     debug!("Cancellation signal received; stopping update loop");
                     return StreamResult { cancelled: true, had_valid_item };
                 }
-                v = stream.next() => v,
+                v = stream.next() => v.map(|item| item.map_err(Into::into)),
             };
 
             match item {
@@ -540,20 +540,19 @@ impl Inner {
                         }
                     }
                 }
-                Some(Err(WorkloadApiError::MissingRequiredField {
-                    field: EMPTY_BUNDLES_FIELD,
-                })) => {
-                    // An empty bundle map is rejected but drops the held bundles; the stream
-                    // stays open, as for other rejected updates. A drop is always logged: it
-                    // needs a nonempty set first, so it can't repeat without an accepted update.
-                    let dropped = self.reject_empty_response();
+                Some(Err(JwtBundlesUpdateError::EmptyBundles(trust_domains))) => {
+                    // An empty bundle map or value is rejected but drops the held bundles it
+                    // replaces; the stream stays open, as for other rejected updates. A drop is
+                    // always logged: it needs a held bundle first, so it can't repeat without
+                    // an accepted update.
+                    let dropped = self.reject_empty_bundles(trust_domains.as_deref());
                     let should_warn =
                         update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
                     match (dropped, should_warn) {
                         (true, _) => {
                             warn!(
                                 "Rejected JWT bundle update: missing JWTBundlesResponse.bundles; \
-                                 dropped the held JWT bundles"
+                                 dropped the held JWT bundles it replaces"
                             );
                         }
                         (false, true) => {
@@ -563,7 +562,7 @@ impl Inner {
                     }
                     self.record_error(MetricsErrorKind::UpdateRejected);
                 }
-                Some(Err(e)) => {
+                Some(Err(JwtBundlesUpdateError::Other(e))) => {
                     if let Some(reason) = response_rejection(&e) {
                         self.publish_rejection(reason);
                     }
@@ -799,5 +798,284 @@ mod tests {
             "a rejection alone does not affect health"
         );
         source.shutdown().await.unwrap();
+    }
+
+    /// A JWKS document with one key, `kid`.
+    fn jwks(kid: &str) -> Vec<u8> {
+        format!(
+            r#"{{"keys":[{{"kid":"{kid}","kty":"EC","crv":"P-256","x":"unused","y":"unused"}}]}}"#
+        )
+        .into_bytes()
+    }
+
+    fn jwt_bundles(
+        bundles: &[(&str, &[u8])],
+    ) -> crate::workload_api::pb::workload::JwtBundlesResponse {
+        crate::workload_api::pb::workload::JwtBundlesResponse {
+            bundles: bundles
+                .iter()
+                .map(|&(trust_domain, bundle)| (trust_domain.to_owned(), bundle.to_vec().into()))
+                .collect(),
+        }
+    }
+
+    /// Builds a source against `FetchJWTBundles` streams over loopback TCP. The Nth call
+    /// streams `responses[N]` and ends (the last response is repeated once exhausted); each
+    /// call after the first waits for a permit.
+    async fn source_with_jwt_bundles(
+        responses: Vec<crate::workload_api::pb::workload::JwtBundlesResponse>,
+    ) -> (
+        crate::JwtSource,
+        Arc<tokio::sync::Semaphore>,
+        tokio::sync::mpsc::UnboundedReceiver<MetricsErrorKind>,
+    ) {
+        use crate::workload_api::pb::workload::JwtBundlesRequest;
+        use crate::workload_api::startup_test_support::watchdog;
+        use tonic::codegen::http;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let responses = Arc::new(responses);
+        let svc = tower::service_fn(move |req: http::Request<tonic::body::Body>| {
+            let calls = Arc::clone(&calls);
+            let responses = Arc::clone(&responses);
+            async move {
+                let handler =
+                    tower::service_fn(move |_: tonic::Request<JwtBundlesRequest>| {
+                        let call = calls.fetch_add(1, Ordering::SeqCst);
+                        let response = responses
+                            .get(call)
+                            .or_else(|| responses.last())
+                            .cloned()
+                            .expect("at least one response");
+                        async move {
+                            Ok::<_, tonic::Status>(tonic::Response::new(futures::stream::iter([
+                                Ok::<_, tonic::Status>(response),
+                            ])))
+                        }
+                    });
+                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
+                Ok::<_, std::convert::Infallible>(grpc.server_streaming(handler, req).await)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .serve_with_incoming(svc, tonic::transport::server::TcpIncoming::from(listener)),
+        );
+
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let factory: ClientFactory = {
+            let permits = Arc::clone(&permits);
+            Arc::new(move || {
+                let permits = Arc::clone(&permits);
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    permits.acquire().await.unwrap().forget();
+                    WorkloadApiClient::connect_to(endpoint).await
+                })
+            })
+        };
+        let (tx, errors) = tokio::sync::mpsc::unbounded_channel();
+        let source = watchdog(
+            crate::JwtSource::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
+                .build(),
+        )
+        .await
+        .unwrap();
+        (source, permits, errors)
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_value_drops_that_trust_domain_and_rejects_the_rest() {
+        use crate::jwt_source::JwtUpdateRejection;
+        use crate::workload_api::startup_test_support::watchdog;
+        use crate::{BundleSource as _, TrustDomain};
+
+        let example = TrustDomain::new("example.org").unwrap();
+        let other = TrustDomain::new("other.example").unwrap();
+        let (source, permits, mut errors) = source_with_jwt_bundles(vec![
+            jwt_bundles(&[("example.org", &jwks("a")), ("other.example", &jwks("b"))]),
+            // A zero-length value for `example.org`; `other.example` changes.
+            jwt_bundles(&[("example.org", b""), ("other.example", &jwks("c"))]),
+            jwt_bundles(&[("example.org", b""), ("other.example", &jwks("c"))]),
+            jwt_bundles(&[("example.org", &jwks("a")), ("other.example", &jwks("c"))]),
+        ])
+        .await;
+        let held_other = source.bundle_for_trust_domain(&other).unwrap();
+        assert!(held_other.is_some());
+        let updates = source.updated();
+        let rejection = JwtUpdateRejection::MissingRequiredField {
+            field: "JWTBundlesResponse.bundles",
+        };
+
+        // Workload API §4.4: the empty value must not leave that trust domain's keys in use.
+        for count in [1, 2] {
+            permits.add_permits(1);
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::UpdateRejected)
+            );
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::StreamEnded)
+            );
+            let state = source.state();
+            assert_eq!(state.last_rejection(), Some(rejection));
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(
+                state.revision(),
+                1,
+                "only the first empty value drops material"
+            );
+            assert_eq!(updates.last(), 1);
+            assert_eq!(source.bundle_for_trust_domain(&example).unwrap(), None);
+            // The rest of the rejected response is not adopted.
+            assert_eq!(source.bundle_for_trust_domain(&other).unwrap(), held_other);
+            assert!(state.is_usable(), "other.example keeps its keys");
+        }
+
+        // A valid complete response restores the trust domain.
+        permits.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::StreamEnded)
+        );
+        let state = source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!(state.revision(), 2);
+        let restored = source.bundle_for_trust_domain(&example).unwrap().unwrap();
+        assert!(restored.find_jwt_authority("a").is_some());
+        let other_bundle = source.bundle_for_trust_domain(&other).unwrap().unwrap();
+        assert!(other_bundle.find_jwt_authority("c").is_some());
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_values_for_two_held_trust_domains_drop_both() {
+        use crate::workload_api::startup_test_support::watchdog;
+        use crate::{BundleSource as _, TrustDomain};
+
+        let (source, permits, mut errors) = source_with_jwt_bundles(vec![
+            jwt_bundles(&[
+                ("example.org", &jwks("a")),
+                ("other.example", &jwks("b")),
+                ("third.example", &jwks("c")),
+            ]),
+            jwt_bundles(&[
+                ("example.org", b""),
+                ("other.example", b""),
+                ("third.example", &jwks("c")),
+            ]),
+        ])
+        .await;
+        let third = TrustDomain::new("third.example").unwrap();
+        let held_third = source.bundle_for_trust_domain(&third).unwrap();
+
+        permits.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::UpdateRejected)
+        );
+        let state = source.state();
+        assert_eq!(state.consecutive_rejections(), 1);
+        assert_eq!(state.revision(), 1, "one revision for both drops");
+        for dropped in ["example.org", "other.example"] {
+            let trust_domain = TrustDomain::new(dropped).unwrap();
+            assert_eq!(
+                source.bundle_for_trust_domain(&trust_domain).unwrap(),
+                None,
+                "{dropped}"
+            );
+        }
+        assert_eq!(source.bundle_for_trust_domain(&third).unwrap(), held_third);
+        assert!(source.is_healthy(), "third.example keeps its keys");
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_value_for_an_unheld_trust_domain_drops_nothing() {
+        use crate::jwt_source::JwtUpdateRejection;
+        use crate::workload_api::startup_test_support::watchdog;
+
+        let (source, permits, mut errors) = source_with_jwt_bundles(vec![
+            jwt_bundles(&[("example.org", &jwks("a"))]),
+            jwt_bundles(&[("example.org", &jwks("a")), ("unheld.example", b"")]),
+        ])
+        .await;
+        let held = source.state().bundle_set().unwrap();
+
+        permits.add_permits(1);
+        assert_eq!(
+            watchdog(errors.recv()).await,
+            Some(MetricsErrorKind::UpdateRejected)
+        );
+        let state = source.state();
+        assert_eq!(
+            state.last_rejection(),
+            Some(JwtUpdateRejection::MissingRequiredField {
+                field: "JWTBundlesResponse.bundles",
+            })
+        );
+        assert_eq!(state.consecutive_rejections(), 1);
+        assert_eq!(state.revision(), 0);
+        assert_eq!(source.updated().last(), 0);
+        assert!(Arc::ptr_eq(&state.bundle_set().unwrap(), &held));
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_value_under_an_unreadable_key_drops_every_trust_domain() {
+        use crate::jwt_source::JwtUpdateRejection;
+        use crate::workload_api::startup_test_support::watchdog;
+        use crate::{BundleSource as _, TrustDomain};
+
+        let example = TrustDomain::new("example.org").unwrap();
+        let other = TrustDomain::new("other.example").unwrap();
+        // Keys the accepted path rejects: not a trust domain, and a SPIFFE ID with a path.
+        for key in ["Not A Trust Domain", "spiffe://example.org/path"] {
+            let (source, permits, mut errors) = source_with_jwt_bundles(vec![
+                jwt_bundles(&[("example.org", &jwks("a")), ("other.example", &jwks("b"))]),
+                jwt_bundles(&[
+                    ("example.org", &jwks("a")),
+                    ("other.example", &jwks("b")),
+                    (key, b""),
+                ]),
+            ])
+            .await;
+
+            permits.add_permits(1);
+            assert_eq!(
+                watchdog(errors.recv()).await,
+                Some(MetricsErrorKind::UpdateRejected),
+                "{key}"
+            );
+            let state = source.state();
+            assert_eq!(
+                state.last_rejection(),
+                Some(JwtUpdateRejection::MissingRequiredField {
+                    field: "JWTBundlesResponse.bundles",
+                }),
+                "{key}"
+            );
+            assert_eq!(state.consecutive_rejections(), 1, "{key}");
+            assert_eq!(state.revision(), 1, "{key}");
+            // The value could be for any trust domain, as with an empty map.
+            assert_eq!(
+                source.bundle_for_trust_domain(&example).unwrap(),
+                None,
+                "{key}"
+            );
+            assert_eq!(
+                source.bundle_for_trust_domain(&other).unwrap(),
+                None,
+                "{key}"
+            );
+            assert!(!state.is_usable(), "{key}");
+            source.shutdown().await.unwrap();
+        }
     }
 }

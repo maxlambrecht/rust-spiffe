@@ -83,8 +83,8 @@ pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
 ///
 /// It rejects an empty set and enforces the resource limits, recording the limit metric.
 /// Steady-state updates are admitted elsewhere: `Inner::apply_update` checks limits and
-/// publishes the rejection, and an empty bundle map from the stream goes to
-/// `Inner::reject_empty_response`, which also drops the held bundles.
+/// publishes the rejection, and an empty bundle map or bundle value from the stream goes to
+/// `Inner::reject_empty_bundles`, which also drops the held bundles it replaces.
 pub(super) fn validate_bundle_set(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,

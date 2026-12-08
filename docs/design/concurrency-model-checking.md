@@ -48,10 +48,10 @@ There is no compare-and-swap. The load-then-store is safe because nothing else
 writes. Readers call `X509Source::state()`, which copies one `load_full` and
 then records whether the source is closed. `JwtSource`
 (`spiffe/src/jwt_source/source.rs`) publishes JWT bundles the same way, with
-the matching writer: `Inner::reject_empty_response` records a rejection and drops
-the held bundles in one `store`. It takes all four steps when it drops
-permitted bundles, and only steps 1 and 3 when the bundles were already empty
-or withdrawn. Closure is outside this model.
+the matching writer: `Inner::reject_empty_bundles` records a rejection and drops
+the held bundles an empty map or value replaces in one `store`. It takes all
+four steps when it drops permitted bundles, and only steps 1 and 3 when those
+bundles were already absent or withdrawn. Closure is outside this model.
 
 ### MaterialWatcher
 

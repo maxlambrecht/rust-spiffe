@@ -142,7 +142,9 @@ impl JwtSourceUpdates {
 /// signaled via [`JwtSource::updated`]. Malformed and over-limit updates are rejected and
 /// retain the current bundles and revision. A response with an empty `bundles` map is
 /// also rejected (Workload API §4.5), but drops the held bundles (§4.4): the source then holds an
-/// empty set, so JWT-SVID validation fails closed until a valid complete response arrives.
+/// empty set, so JWT-SVID validation fails closed until a valid complete response arrives. A
+/// zero-length value in the map is rejected the same way and drops the held bundle of its
+/// trust domain only.
 /// Read [`JwtSource::state`] to see the latest rejection and count since the last accepted
 /// response, including when the bundle revision stays the same.
 ///
@@ -1140,7 +1142,7 @@ impl Drop for SupervisorTerminationGuard {
 }
 
 /// Mandatory bundle map of `FetchJWTBundles` responses.
-pub(super) const EMPTY_BUNDLES_FIELD: &str = "JWTBundlesResponse.bundles";
+pub(super) const EMPTY_BUNDLES_FIELD: &str = crate::workload_api::client::JWT_BUNDLES_FIELD;
 
 /// Outcome of a successfully validated update.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1179,7 +1181,7 @@ impl Inner {
         // The client reports an empty map as `MissingRequiredField`, which the supervisor
         // handles; this keeps any other caller fail-closed in the same way.
         if new_bundle_set.is_empty() {
-            let _dropped = self.reject_empty_response();
+            let _dropped = self.reject_empty_bundles(None);
             self.record_error(MetricsErrorKind::UpdateRejected);
             return Err(JwtSourceError::Source(
                 WorkloadApiError::MissingRequiredField {
@@ -1216,27 +1218,41 @@ impl Inner {
         Ok(ApplyUpdateResult::Applied)
     }
 
-    /// Rejects a response with an empty `bundles` map and drops the held bundles.
+    /// Rejects a response with an empty `bundles` map, or with zero-length values in it, and
+    /// drops the held bundles those replace.
     ///
     /// The field is mandatory (Workload API §6.2.2), so the response is reported as rejected
-    /// (§4.5: report an error and discard the message).
-    /// Previously received values must not be retained after an empty value (§4.4), so the
-    /// source holds an empty set until a valid complete response, as go-spiffe does. Dropping
-    /// permitted bundles advances the revision and notifies. A withdrawal stays in place: an
-    /// empty response does not reauthorize, and the bundles it hid are dropped silently.
+    /// (§4.5: report an error and discard the message), the same way for both.
+    /// Previously received values must not be retained after an empty value (§4.4). An empty
+    /// map (`trust_domains` is `None`) replaces every bundle, so the source holds an empty set
+    /// until a valid complete response, as go-spiffe does. A zero-length value removes the
+    /// held bundle of its trust domain (in `trust_domains`) until a valid complete response;
+    /// the rest of that response is not adopted, so the other held bundles stay, as for an
+    /// empty `X509SVID.bundle` in `X509Source`. Dropping permitted bundles advances the
+    /// revision and notifies. A withdrawal stays in place: an empty value does not
+    /// reauthorize, and the bundles it hid are dropped silently.
     ///
-    /// Returns whether held bundles were dropped (`false` when the set was already empty).
-    pub(super) fn reject_empty_response(&self) -> bool {
+    /// Returns whether held bundles were dropped (`false` when none was held for them).
+    pub(super) fn reject_empty_bundles(&self, trust_domains: Option<&[TrustDomain]>) -> bool {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(JwtUpdateRejection::MissingRequiredField {
             field: EMPTY_BUNDLES_FIELD,
         });
         rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
-        let dropped = !current.bundles.is_empty();
+        let kept = trust_domains.map_or_else(JwtBundleSet::new, |dropped| {
+            let mut kept = JwtBundleSet::new();
+            for (trust_domain, bundle) in current.bundles.iter() {
+                if !dropped.contains(trust_domain) {
+                    kept.add_bundle(bundle.as_ref().clone());
+                }
+            }
+            kept
+        });
+        let dropped = kept.len() != current.bundles.len();
         let notify = dropped && current.withdrawal.is_none();
         if dropped {
-            rejected.bundles = Arc::new(JwtBundleSet::new());
+            rejected.bundles = Arc::new(kept);
         }
         if notify {
             rejected.revision += 1;
@@ -2531,11 +2547,11 @@ mod tests {
             None,
         );
         assert!(
-            source.inner.reject_empty_response(),
+            source.inner.reject_empty_bundles(None),
             "held bundles are dropped"
         );
         assert!(
-            !source.inner.reject_empty_response(),
+            !source.inner.reject_empty_bundles(None),
             "nothing left to drop"
         );
 
@@ -2546,9 +2562,58 @@ mod tests {
         );
         source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
         let revision = source.state().revision();
-        assert!(source.inner.reject_empty_response());
-        assert!(!source.inner.reject_empty_response());
+        assert!(source.inner.reject_empty_bundles(None));
+        assert!(!source.inner.reject_empty_bundles(None));
         assert_eq!(source.state().revision(), revision);
+    }
+
+    #[test]
+    fn empty_bundle_value_drops_only_its_trust_domain() {
+        let example = TrustDomain::new("example.org").unwrap();
+        let other = TrustDomain::new("other.org").unwrap();
+        let mut two_domains = create_test_bundle_set().as_ref().clone();
+        let mut other_bundle = JwtBundle::new(other.clone());
+        other_bundle.add_jwt_authority(jwk_with_kid("kid-2"));
+        two_domains.add_bundle(other_bundle);
+        let source = JwtSource::new_for_test(
+            Arc::new(two_domains.clone()),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        let held_other = source.state().bundles.get(&other);
+
+        assert!(source
+            .inner
+            .reject_empty_bundles(Some(std::slice::from_ref(&example))));
+        let state = source.state();
+        assert_eq!(state.bundles.get(&example), None);
+        assert_eq!(state.bundles.get(&other), held_other);
+        assert_eq!(state.revision(), 1);
+        assert_eq!(state.last_rejection(), Some(EMPTY_REJECTION));
+        assert!(state.is_usable());
+        // A repeat, or a trust domain without a held bundle, drops nothing.
+        assert!(!source
+            .inner
+            .reject_empty_bundles(Some(std::slice::from_ref(&example))));
+        assert!(!source.inner.reject_empty_bundles(Some(&[])));
+        assert_eq!(source.state().revision(), 1);
+        assert_eq!(source.state().consecutive_rejections(), 3);
+
+        // Under a withdrawal the bundle is still dropped, without a new revision.
+        assert_eq!(
+            source.inner.apply_update(Arc::new(two_domains)).unwrap(),
+            ApplyUpdateResult::Applied
+        );
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        let revision = source.state().revision();
+        assert!(source
+            .inner
+            .reject_empty_bundles(Some(std::slice::from_ref(&other))));
+        let state = source.state();
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.bundles.get(&other), None);
+        assert!(state.bundles.get(&example).is_some());
     }
 
     #[test]
