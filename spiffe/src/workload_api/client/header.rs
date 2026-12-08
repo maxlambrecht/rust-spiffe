@@ -17,7 +17,17 @@ static PARSED_HEADER_VALUE: std::sync::LazyLock<MetadataValue<Ascii>> =
 ///
 /// Called on every gRPC request to inject custom metadata (e.g. K8s SA
 /// tokens for identity-server authentication).
-pub type InterceptorFn =
+#[deprecated(
+    since = "0.20.0",
+    note = "exposes `tonic` types; a client builder without them, covering per-RPC metadata \
+            and custom TLS, is planned for a 0.20.x release, and this is removed only after \
+            it ships"
+)]
+pub type InterceptorFn = MetadataInterceptor;
+
+/// The per-RPC metadata interceptor, under a name the crate can use without
+/// a deprecation warning.
+pub(crate) type MetadataInterceptor =
     Arc<dyn Fn(&mut tonic::Request<()>) -> Result<(), tonic::Status> + Send + Sync>;
 
 /// Tonic interceptor that adds the Workload API metadata header required
@@ -27,11 +37,11 @@ pub type InterceptorFn =
 /// callers must provide authentication tokens on every RPC.
 #[derive(Clone)]
 pub(super) struct MetadataAdder {
-    extra: Option<InterceptorFn>,
+    extra: Option<MetadataInterceptor>,
 }
 
 impl MetadataAdder {
-    pub(super) fn new(extra: Option<InterceptorFn>) -> Self {
+    pub(super) fn new(extra: Option<MetadataInterceptor>) -> Self {
         Self { extra }
     }
 }
@@ -76,7 +86,7 @@ mod tests {
 
     #[test]
     fn custom_interceptor_metadata_added() {
-        let interceptor: InterceptorFn = Arc::new(|req| {
+        let interceptor: MetadataInterceptor = Arc::new(|req| {
             req.metadata_mut().insert(
                 MetadataKey::from_static("authorization"),
                 MetadataValue::from_static("Bearer test-token"),
@@ -100,7 +110,7 @@ mod tests {
 
     #[test]
     fn spiffe_header_preserved_when_custom_interceptor_overwrites_it() {
-        let interceptor: InterceptorFn = Arc::new(|req| {
+        let interceptor: MetadataInterceptor = Arc::new(|req| {
             req.metadata_mut().remove(SPIFFE_HEADER_KEY);
             req.metadata_mut().insert(
                 MetadataKey::from_static(SPIFFE_HEADER_KEY),
@@ -122,7 +132,7 @@ mod tests {
 
     #[test]
     fn custom_interceptor_error_propagates() {
-        let interceptor: InterceptorFn =
+        let interceptor: MetadataInterceptor =
             Arc::new(|_| Err(tonic::Status::internal("token expired")));
         let mut adder = MetadataAdder::new(Some(interceptor));
         let request = tonic::Request::new(());

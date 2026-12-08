@@ -89,7 +89,7 @@
 //! | `jwt-verify-aws-lc-rs` | The same with `aws-lc-rs` |
 //! | `logging` | Diagnostics through `log` |
 //! | `tracing` | Diagnostics through `tracing`. Includes `logging`; with both, events go through `tracing` only |
-//! | `transport`, `transport-grpc` | Endpoint parsing alone; the gRPC connector |
+//! | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
 //! | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing |
 //! | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API] bindings ([`broker_api`]) |
 //!
@@ -131,9 +131,9 @@ pub mod svid;
 mod observability;
 mod prelude;
 
-/// Transport primitives (endpoint parsing, optional gRPC connector).
+/// Transport primitives (endpoint parsing, gRPC transport errors).
 ///
-/// Enabled with `transport` (parsing only) or `transport-grpc` (parsing + gRPC connector).
+/// Enabled with `transport` (parsing only) or `transport-grpc` (parsing + gRPC transport errors).
 #[cfg(any(feature = "transport", feature = "transport-grpc"))]
 pub mod transport;
 
@@ -210,12 +210,16 @@ pub use crate::svid::SvidSource;
 // Workload API - Common types
 //
 // WorkloadApiClient and X509Context. Available with `workload-api` feature.
+#[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
+#[doc(inline)]
+#[expect(deprecated, reason = "re-exported until removal")]
+pub use crate::workload_api::InterceptorFn;
 #[cfg(feature = "workload-api-x509")]
 #[doc(inline)]
 pub use crate::workload_api::X509Context;
 #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
 #[doc(inline)]
-pub use crate::workload_api::{InterceptorFn, WorkloadApiClient, WorkloadApiError};
+pub use crate::workload_api::{WorkloadApiClient, WorkloadApiError};
 
 // X.509 Source
 //

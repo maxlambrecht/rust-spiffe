@@ -339,6 +339,8 @@ Deprecated, and removed at the earliest in the next scheduled breaking release:
 | `spire_api::DelegatedIdentityClient::fetch_x509_svid` | `fetch_x509_svids` (see [section 7](#7-spire-api-012)) |
 | `constants::DEFAULT_SVID` | `X509Context::default_svid()`, or index `0` |
 | `constants::SPIFFE_SOCKET_ENV` | `workload_api::endpoint::WORKLOAD_API_ENDPOINT_ENV` |
+| `WorkloadApiClient::new_with_channel` | `connect_to` or `connect_env` for a Unix socket or plain TCP endpoint; for a custom transport such as TLS, a client builder planned for a 0.20.x release |
+| `WorkloadApiClient::new_with_channel_and_interceptor`, `InterceptorFn` | The same client builder, which covers per-RPC metadata; these stay until it ships |
 
 ## 6. Stricter certificates and parsing
 

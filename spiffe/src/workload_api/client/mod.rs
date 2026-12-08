@@ -47,7 +47,9 @@ use crate::{JwtSvid, SpiffeId};
 #[cfg(all(test, feature = "jwt"))]
 use std::{future::Future, pin::Pin, sync::Arc};
 
+#[expect(deprecated, reason = "re-exported until removal")]
 pub use header::InterceptorFn;
+use header::MetadataInterceptor;
 
 #[cfg(all(test, feature = "jwt"))]
 pub(crate) type JwtFetchTestHook = Arc<
@@ -157,6 +159,12 @@ impl WorkloadApiClient {
     ///
     /// For normal usage, use [`WorkloadApiClient::connect`] or [`WorkloadApiClient::connect_env`].
     ///
+    /// Deprecated because it takes a `tonic` channel, which ties this crate's API to
+    /// `tonic`'s releases. For a Unix socket or plain TCP endpoint, use
+    /// [`WorkloadApiClient::connect_to`] or [`WorkloadApiClient::connect_env`]. For a custom
+    /// transport such as TLS, a client builder without `tonic` types is planned for a
+    /// 0.20.x release; this constructor is removed only after it ships.
+    ///
     /// # Example (TCP endpoint)
     ///
     /// ```no_run
@@ -167,17 +175,20 @@ impl WorkloadApiClient {
     /// let channel = Channel::from_shared("http://127.0.0.1:8080")?
     ///     .connect()
     ///     .await?;
+    /// # #[allow(deprecated)]
     /// let client = WorkloadApiClient::new_with_channel(endpoint, channel);
     /// # Ok(())
     /// # }
     /// ```
+    #[deprecated(
+        since = "0.20.0",
+        note = "takes a `tonic` channel; use `connect_to` or `connect_env` for a Unix socket or \
+                plain TCP endpoint. A client builder without `tonic` types, for custom \
+                transports such as TLS, is planned for a 0.20.x release, and this is removed \
+                only after it ships"
+    )]
     pub fn new_with_channel(endpoint: Endpoint, channel: tonic::transport::Channel) -> Self {
-        Self {
-            endpoint,
-            client: SpiffeWorkloadApiClient::with_interceptor(channel, MetadataAdder::new(None)),
-            #[cfg(all(test, feature = "jwt"))]
-            jwt_fetch_hook: None,
-        }
+        Self::from_channel(endpoint, channel, None)
     }
 
     /// Creates a client from an existing gRPC channel with a custom
@@ -191,16 +202,41 @@ impl WorkloadApiClient {
     /// This is the primary constructor for identity-server, which requires
     /// per-RPC authentication metadata over TLS+TCP (unlike standard SPIRE
     /// which uses Unix domain sockets with implicit OS-level auth).
+    ///
+    /// Deprecated because it takes `tonic` types, which tie this crate's API to
+    /// `tonic`'s releases. A client builder without `tonic` types, covering per-RPC
+    /// metadata and custom TLS, is planned for a 0.20.x release; this constructor is removed
+    /// only after it ships.
+    #[deprecated(
+        since = "0.20.0",
+        note = "takes `tonic` types; a client builder without them, covering per-RPC metadata \
+                and custom TLS, is planned for a 0.20.x release, and this is removed only after \
+                it ships"
+    )]
+    #[expect(
+        deprecated,
+        reason = "the parameter type is the deprecated `InterceptorFn`"
+    )]
     pub fn new_with_channel_and_interceptor(
         endpoint: Endpoint,
         channel: tonic::transport::Channel,
         interceptor: InterceptorFn,
     ) -> Self {
+        Self::from_channel(endpoint, channel, Some(interceptor))
+    }
+
+    /// Creates a client from an existing gRPC channel, for this crate's tests and
+    /// the deprecated public constructors.
+    pub(crate) fn from_channel(
+        endpoint: Endpoint,
+        channel: tonic::transport::Channel,
+        interceptor: Option<MetadataInterceptor>,
+    ) -> Self {
         Self {
             endpoint,
             client: SpiffeWorkloadApiClient::with_interceptor(
                 channel,
-                MetadataAdder::new(Some(interceptor)),
+                MetadataAdder::new(interceptor),
             ),
             #[cfg(all(test, feature = "jwt"))]
             jwt_fetch_hook: None,

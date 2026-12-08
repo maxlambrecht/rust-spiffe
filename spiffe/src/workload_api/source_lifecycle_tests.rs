@@ -374,9 +374,10 @@ async fn cancellation_before_setup_and_between_phases_does_not_retry_or_record_e
                 let channel =
                     tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
                 Box::pin(async move {
-                    Ok(WorkloadApiClient::new_with_channel(
+                    Ok(WorkloadApiClient::from_channel(
                         "tcp://127.0.0.1:1".parse().unwrap(),
                         channel,
+                        None,
                     ))
                 })
             }

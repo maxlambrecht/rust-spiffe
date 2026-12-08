@@ -235,7 +235,7 @@ No feature is on by default. Each row includes the features it names.
 | `jwt-verify-aws-lc-rs` | The same with `aws-lc-rs`, which needs a C compiler |
 | `logging` | Diagnostics through [`log`](https://crates.io/crates/log) |
 | `tracing` | Diagnostics through [`tracing`](https://crates.io/crates/tracing). Includes `logging`; with both, events go through `tracing` only |
-| `transport`, `transport-grpc` | Endpoint parsing alone; the gRPC connector |
+| `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
 | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing, for a custom client |
 | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md) client and server bindings |
 

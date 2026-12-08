@@ -83,7 +83,8 @@ async fn source(
         }))
         .await
         .unwrap();
-    let client = WorkloadApiClient::new_with_channel("tcp://127.0.0.1:1".parse().unwrap(), channel);
+    let client =
+        WorkloadApiClient::from_channel("tcp://127.0.0.1:1".parse().unwrap(), channel, None);
     let (error_tx, error_rx) = mpsc::unbounded_channel();
     let builder = JwtSource::builder()
         .client_factory(Arc::new(move || {
