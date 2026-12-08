@@ -96,7 +96,7 @@ There are three ways to handle a token you receive, and two of them authenticate
 | | Function | Checks the signature | Needs |
 | --- | --- | --- | --- |
 | Validate with the agent | `WorkloadApiClient::validate_jwt_token` | The agent does. The client also checks `aud`, `exp`, `nbf` and that the agent's answer names the token's subject | `workload-api-jwt` |
-| Validate locally | `JwtSvid::parse_and_validate` | Yes, against a JWT bundle source | a `jwt-verify-*` feature |
+| Validate locally | `JwtSvid::parse_and_validate` | Yes, against a JWT bundle source | a `jwt-verify-*` feature, or `jwt-verify` with your own verifier |
 | Parse only | `JwtSvid::parse_insecure` | No | `jwt` |
 
 ```rust
@@ -232,9 +232,9 @@ No feature is on by default. Each row includes the features it names.
 | `x509` | `X509Svid`, `X509Bundle` and DER parsing. No async runtime |
 | `jwt` | `JwtSvid`, `JwtBundle` and token parsing, without signature verification |
 | `x509-verify` | `svid::x509::verify_chain`. Includes `x509`; adds `rustls-webpki` with no crypto backend |
-| `jwt-verify-rust-crypto` | `JwtSvid::parse_and_validate` with the RustCrypto backend. Includes `jwt` |
+| `jwt-verify` | `JwtSvid::parse_and_validate_with_verifier` with a caller-supplied `JwtSignatureVerifier`; no signature backend compiled in. Includes `jwt` |
+| `jwt-verify-rust-crypto` | `JwtSvid::parse_and_validate` with the RustCrypto backend. Includes `jwt-verify` |
 | `jwt-verify-aws-lc-rs` | The same with `aws-lc-rs`, which needs a C compiler |
-| `jwt-verify-openssl` | The same with the process-default provider: no backend is compiled in, the embedder installs one (e.g. OpenSSL-backed) before first use |
 | `logging` | Diagnostics through [`log`](https://crates.io/crates/log) |
 | `tracing` | Diagnostics through [`tracing`](https://crates.io/crates/tracing). Includes `logging`; with both, events go through `tracing` only |
 | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |

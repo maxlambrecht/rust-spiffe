@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 pub(super) fn validate(jwk: &Value, algorithm: JwtAlg) -> Result<(), JwtSvidError> {
     if jwk.get("alg").is_some() {
         let declared = JwtAlg::parse(string(jwk, "alg")?)
-            .filter(|alg| alg.to_jsonwebtoken().is_some())
+            // ES512 is rejected by the shared policy for every verification
+            // path; a declared ES512 `alg` is invalid authority metadata.
+            .filter(|alg| !matches!(alg, JwtAlg::ES512))
             .ok_or(JwtSvidError::InvalidAuthorityMetadata("alg"))?;
         if declared != algorithm {
             return Err(JwtSvidError::AuthorityAlgorithmMismatch {

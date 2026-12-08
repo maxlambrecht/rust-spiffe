@@ -157,17 +157,25 @@ broker-api = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:prost-types"]
 # provider in a broker's tests. Experimental, like `broker-api`.
 broker-api-server = ["broker-api"]
 
-# --- JWT signature verification backends (select exactly one) ---
+# --- JWT signature verification ---
 
-jwt-verify-rust-crypto = ["jwt", "dep:jsonwebtoken", "jsonwebtoken/rust_crypto"]
-jwt-verify-aws-lc-rs = ["jwt", "dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs"]
-# No jsonwebtoken crypto backend is compiled in here. The embedder must call
-# `jsonwebtoken::crypto::CryptoProvider::install_default()` with its own
-# provider (e.g. an OpenSSL-backed one) before the first JWT-SVID
-# verification, or jsonwebtoken's own fallback provider panics on first use.
-# `decode`/`DecodingKey::from_jwk` are provider-agnostic in jsonwebtoken 10,
-# so this crate's JWT verification code needs no change either way.
-jwt-verify-openssl = ["jwt", "dep:jsonwebtoken"]
+# Offline verification machinery with no signature backend compiled in: the
+# policy checks plus the `JwtSignatureVerifier` trait used by
+# `JwtSvid::parse_and_validate_with_verifier`. The embedder supplies the
+# crypto (for example the system OpenSSL module).
+jwt-verify = ["jwt"]
+
+# The same machinery with jsonwebtoken's rust-crypto backend compiled in for
+# `JwtSvid::parse_and_validate`.
+jwt-verify-rust-crypto = [
+    "jwt-verify",
+    "dep:jsonwebtoken",
+    "jsonwebtoken/rust_crypto",
+]
+
+# The same machinery with jsonwebtoken's aws-lc-rs backend compiled in for
+# `JwtSvid::parse_and_validate`.
+jwt-verify-aws-lc-rs = ["jwt-verify", "dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs"]
 
 # --- Observability backends (optional) ---
 

@@ -2,9 +2,11 @@
 //!
 //! [`JwtSvid::parse_insecure`] and [`JwtSvid::from_workload_api_token`] parse
 //! tokens for structured access. For token authentication, use the trusted
-//! Workload API endpoint's validation RPC or enable a JWT verification backend
-//! (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`, or `jwt-verify-openssl`) for
-//! `JwtSvid::parse_and_validate`.
+//! Workload API endpoint's validation RPC or enable the `jwt-verify` feature
+//! for offline verification: [`JwtSvid::parse_and_validate`] with a compiled-in
+//! backend (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`), or
+//! [`JwtSvid::parse_and_validate_with_verifier`] with a caller-supplied
+//! [`JwtSignatureVerifier`].
 //!
 //! ## Verification modes
 //!
@@ -58,18 +60,18 @@ use time::OffsetDateTime;
 use zeroize::Zeroize;
 
 use crate::spiffe_id::{SpiffeId, SpiffeIdError, TrustDomain};
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[cfg(feature = "jwt-verify")]
 use crate::JsonError;
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(feature = "jwt-verify")]
 use crate::bundle::jwt::{JwtAuthority, JwtBundle};
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(feature = "jwt-verify")]
 use crate::bundle::BundleSource;
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 use jsonwebtoken::{DecodingKey, Validation};
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(feature = "jwt-verify")]
 mod authority;
 
 mod claims;
@@ -77,22 +79,27 @@ mod claims;
 use claims::ClaimSet;
 pub use claims::JwtClaimError;
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(feature = "jwt-verify")]
 mod verification;
 
 #[cfg(any(
-    feature = "jwt-verify-rust-crypto",
-    feature = "jwt-verify-aws-lc-rs",
+    feature = "jwt-verify",
     feature = "workload-api-x509",
     feature = "workload-api-jwt"
 ))]
 mod temporal;
 
+#[cfg(feature = "jwt-verify")]
+mod verifier;
+
+#[cfg(feature = "jwt-verify")]
+pub use verifier::{JwtSignatureError, JwtSignatureVerifier};
+
 /// The kind of failure encountered during offline JWT verification.
 ///
 /// Verification reports the first failure encountered. A token may have other
 /// problems, and the order of validation checks is unspecified.
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(feature = "jwt-verify")]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum JwtVerificationErrorKind {
@@ -111,35 +118,87 @@ pub enum JwtVerificationErrorKind {
 
 /// An error encountered during offline JWT verification.
 ///
-/// Use [`Self::kind`] to classify the failure. This wrapper is transparent.
-/// Formatting it formats the underlying verification error, and
-/// [`std::error::Error::source`] returns that error's source. The underlying
-/// error type is not part of this crate's public API and may change between
+/// Use [`Self::kind`] to classify the failure. `Display` describes the failure
+/// by kind only and never includes text derived from the token. When a
+/// verification backend reported the failure, the backend's own error is kept
+/// as the [`source`](std::error::Error::source) so callers can inspect it; its
+/// type is not part of this crate's public API and may change between
 /// releases.
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
-#[derive(Debug, Error)]
-#[error(transparent)]
+#[cfg(feature = "jwt-verify")]
 pub struct JwtVerificationError {
-    source: jsonwebtoken::errors::Error,
+    kind: JwtVerificationErrorKind,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
-#[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+#[cfg(feature = "jwt-verify")]
 impl JwtVerificationError {
-    const fn new(source: jsonwebtoken::errors::Error) -> Self {
-        Self { source }
+    fn from_kind(kind: JwtVerificationErrorKind) -> Self {
+        Self { kind, source: None }
     }
 
-    /// Returns the kind of verification failure.
-    pub fn kind(&self) -> JwtVerificationErrorKind {
+    fn with_source(
+        kind: JwtVerificationErrorKind,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    ) -> Self {
+        Self {
+            kind,
+            source: Some(source.into()),
+        }
+    }
+
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    fn from_jsonwebtoken(source: jsonwebtoken::errors::Error) -> Self {
         use jsonwebtoken::errors::ErrorKind;
 
-        match self.source.kind() {
+        let kind = match source.kind() {
             ErrorKind::ExpiredSignature => JwtVerificationErrorKind::Expired,
             ErrorKind::ImmatureSignature => JwtVerificationErrorKind::NotYetValid,
             ErrorKind::InvalidAudience => JwtVerificationErrorKind::AudienceMismatch,
             ErrorKind::InvalidSignature => JwtVerificationErrorKind::InvalidSignature,
             _ => JwtVerificationErrorKind::Other,
-        }
+        };
+        Self::with_source(kind, source)
+    }
+
+    /// Returns the kind of verification failure.
+    pub const fn kind(&self) -> JwtVerificationErrorKind {
+        self.kind
+    }
+}
+
+#[cfg(feature = "jwt-verify")]
+impl fmt::Display for JwtVerificationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self.kind {
+            JwtVerificationErrorKind::Expired => "token expired",
+            JwtVerificationErrorKind::NotYetValid => "token not yet valid",
+            JwtVerificationErrorKind::AudienceMismatch => "audience mismatch",
+            JwtVerificationErrorKind::InvalidSignature => "invalid signature",
+            JwtVerificationErrorKind::Other => "verification failed",
+        };
+        f.write_str(what)
+    }
+}
+
+#[cfg(feature = "jwt-verify")]
+impl std::error::Error for JwtVerificationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source.as_ref().map(|source| {
+            // Drop the auto-trait bounds; plain coercion, no cast.
+            let source: &(dyn std::error::Error + 'static) = source.as_ref();
+            source
+        })
+    }
+}
+
+// Written by hand so the backend's error text stays out of `Debug` output. The
+// backend error, when there is one, remains available through `source`.
+#[cfg(feature = "jwt-verify")]
+impl fmt::Debug for JwtVerificationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("JwtVerificationError")
+            .field(&self.kind)
+            .finish()
     }
 }
 
@@ -222,12 +281,9 @@ impl std::error::Error for JwtSvidJsonError {}
 ///
 /// Represents the subset of JWT signature algorithms compliant with the SPIFFE JWT-SVID specification.
 ///
-/// ES512 (P-521) JWT-SVIDs can be parsed, but cannot currently be verified by
-/// [`JwtSvid::parse_and_validate`]. With either `jwt-verify-rust-crypto` or
-/// `jwt-verify-aws-lc-rs` enabled, verification returns
-/// [`JwtSvidError::BackendUnsupportedAlgorithm`] for ES512 tokens. With
-/// `jwt-verify-openssl`, ES512 support depends on the installed
-/// `jsonwebtoken::crypto::CryptoProvider`.
+/// ES512 (P-521) JWT-SVIDs can be parsed, but cannot currently be verified:
+/// the shared authority policy rejects P-521 keys, so every verification path
+/// returns [`JwtSvidError::BackendUnsupportedAlgorithm`] for ES512 tokens.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum JwtAlg {
@@ -267,7 +323,7 @@ impl JwtAlg {
         })
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     const fn to_jsonwebtoken(self) -> Option<jsonwebtoken::Algorithm> {
         match self {
             Self::RS256 => Some(jsonwebtoken::Algorithm::RS256),
@@ -275,8 +331,7 @@ impl JwtAlg {
             Self::RS512 => Some(jsonwebtoken::Algorithm::RS512),
             Self::ES256 => Some(jsonwebtoken::Algorithm::ES256),
             Self::ES384 => Some(jsonwebtoken::Algorithm::ES384),
-            // ES512 is valid per SPIFFE JWT-SVID, but is unavailable in the
-            // jsonwebtoken verification backend used here.
+            // Rejected earlier by the shared authority policy; see `JwtAlg`.
             Self::ES512 => None,
             Self::PS256 => Some(jsonwebtoken::Algorithm::PS256),
             Self::PS384 => Some(jsonwebtoken::Algorithm::PS384),
@@ -373,7 +428,7 @@ pub enum JwtSvidError {
     /// The offline JOSE header contains unsupported fields or invalid field types.
     ///
     /// The error holds no text from the token. See [`JwtSvidJsonError`].
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("invalid JWT-SVID JOSE header")]
     InvalidJoseHeader(#[source] JwtSvidJsonError),
 
@@ -438,7 +493,7 @@ pub enum JwtSvidError {
     BundleSourceError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 
     /// Offline verification backend is not enabled.
-    #[error("jwt offline verification not enabled (enable feature: jwt-verify-rust-crypto, jwt-verify-aws-lc-rs, or jwt-verify-openssl)")]
+    #[error("jwt offline verification not enabled (enable feature: jwt-verify-rust-crypto or jwt-verify-aws-lc-rs, or verify with a JwtSignatureVerifier)")]
     JwtVerifyNotEnabled,
 
     /// Offline verification cannot run because its JWT library has more than
@@ -457,17 +512,17 @@ pub enum JwtSvidError {
     AmbiguousCryptoProvider,
 
     /// The authority JWK JSON could not be parsed.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("cannot parse authority JWK JSON: {0}")]
     InvalidAuthorityJwk(#[source] JsonError),
 
     /// A required JWK field is absent, incorrectly typed, unsupported, or inconsistent.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("invalid authority JWK metadata: {0}")]
     InvalidAuthorityMetadata(&'static str),
 
     /// The selected authority explicitly restricts verification to another algorithm.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("authority JWK algorithm {authority:?} does not match token algorithm {token:?}")]
     #[non_exhaustive]
     AuthorityAlgorithmMismatch {
@@ -478,37 +533,37 @@ pub enum JwtSvidError {
     },
 
     /// The explicit JWK purpose does not authorize JWT signature verification.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("authority JWK purpose does not authorize JWT verification")]
     UnsupportedAuthorityPurpose,
 
     /// The explicit JWK operations do not include verification permission.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("authority JWK key_ops does not permit verification")]
     AuthorityVerificationNotPermitted,
 
     /// The declared EC curve does not match the token's verification algorithm.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("authority JWK curve does not match token algorithm {0:?}")]
     AuthorityCurveMismatch(JwtAlg),
 
     /// A public component has invalid encoding or shape; no component bytes are included.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("invalid authority JWK public component: {0}")]
     InvalidAuthorityKeyComponent(&'static str),
 
     /// An RSA component contains unnecessary leading zero octets.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("noncanonical authority RSA component: {0}")]
     NonCanonicalRsaComponent(&'static str),
 
     /// The significant RSA modulus size is below the 2048-bit minimum.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("authority RSA modulus is too weak: {0} bits (minimum 2048)")]
     WeakRsaAuthority(usize),
 
     /// Offline JWT verification failed.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     #[error("cannot decode token")]
     InvalidToken(#[source] JwtVerificationError),
 }
@@ -530,7 +585,7 @@ impl fmt::Debug for JwtSvidError {
             Self::InvalidJwtFormat => f.write_str("InvalidJwtFormat"),
             Self::InvalidBase64 => f.write_str("InvalidBase64"),
             Self::InvalidJson(inner) => f.debug_tuple("InvalidJson").field(inner).finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::InvalidJoseHeader(inner) => {
                 f.debug_tuple("InvalidJoseHeader").field(inner).finish()
             }
@@ -555,44 +610,44 @@ impl fmt::Debug for JwtSvidError {
             Self::JwtVerifyNotEnabled => f.write_str("JwtVerifyNotEnabled"),
             #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
             Self::AmbiguousCryptoProvider => f.write_str("AmbiguousCryptoProvider"),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::InvalidAuthorityJwk(inner) => {
                 f.debug_tuple("InvalidAuthorityJwk").field(inner).finish()
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::InvalidAuthorityMetadata(field) => f
                 .debug_tuple("InvalidAuthorityMetadata")
                 .field(field)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::AuthorityAlgorithmMismatch { authority, token } => f
                 .debug_struct("AuthorityAlgorithmMismatch")
                 .field("authority", authority)
                 .field("token", token)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::UnsupportedAuthorityPurpose => f.write_str("UnsupportedAuthorityPurpose"),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::AuthorityVerificationNotPermitted => {
                 f.write_str("AuthorityVerificationNotPermitted")
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::AuthorityCurveMismatch(alg) => {
                 f.debug_tuple("AuthorityCurveMismatch").field(alg).finish()
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::InvalidAuthorityKeyComponent(component) => f
                 .debug_tuple("InvalidAuthorityKeyComponent")
                 .field(component)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::NonCanonicalRsaComponent(component) => f
                 .debug_tuple("NonCanonicalRsaComponent")
                 .field(component)
                 .finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::WeakRsaAuthority(bits) => f.debug_tuple("WeakRsaAuthority").field(bits).finish(),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+            #[cfg(feature = "jwt-verify")]
             Self::InvalidToken(inner) => f.debug_tuple("InvalidToken").field(inner).finish(),
         }
     }
@@ -864,18 +919,27 @@ impl JwtSvid {
         Ok((svid, not_before))
     }
 
-    /// Parses and validates `token` offline:
-    /// - verifies the signature using the provided bundle source,
+    /// Parses and validates `token` offline, checking its signature with
+    /// `verifier`:
+    /// - looks up the JWT authority for the token's `kid` in the provided
+    ///   bundle source and checks that authority against this crate's JWK
+    ///   policy,
+    /// - delegates the signature check to `verifier`
+    ///   ([`JwtSignatureVerifier`] documents what an implementation receives
+    ///   and what is already checked on its behalf),
     /// - validates the audience against `expected_audience`,
     /// - validates expiration (`exp`) and a present not-before claim (`nbf`),
     /// - rejects unsupported JOSE header fields and semantics.
     ///
-    /// Requires a JWT verification backend feature (`jwt-verify-rust-crypto`, `jwt-verify-aws-lc-rs`, or `jwt-verify-openssl`).
+    /// Requires the `jwt-verify` feature. This path compiles no signature
+    /// backend into the crate; use it to verify with the embedder's own crypto
+    /// stack, for example the system OpenSSL module.
     ///
     /// ## Validation Policy
     ///
     /// This method validates:
-    /// - **Signature**: Verified using the JWT authority from the bundle
+    /// - **Signature**: Verified by `verifier` using the JWT authority from the
+    ///   bundle
     /// - **Expiration (`exp`)**: Requires `now < exp`; equality is expired
     /// - **Not before (`nbf`)**: Optional; when present, requires `now >= nbf`
     /// - **JOSE header**: Only `alg`, required `kid`, and optional `typ` are allowed.
@@ -884,7 +948,7 @@ impl JwtSvid {
     ///   `expected_audience` value, including case
     /// - **Required claims**: `sub`, `aud`, `exp` must be present and valid
     /// - **Algorithm**: Must be supported by the SPIFFE JWT-SVID profile and by
-    ///   the configured offline verification backend
+    ///   the verifier
     /// - **Trusted authority**: An explicit JWK `alg` must match the token. EC
     ///   curves and coordinate widths must match ES256/P-256 or ES384/P-384.
     ///   Explicit `use` must be `sig` or `jwt-svid`; explicit `key_ops` must be
@@ -896,9 +960,9 @@ impl JwtSvid {
     ///
     /// JWK `alg`, `use`, and `key_ops` may be omitted. In particular, an RSA key
     /// without `alg` is not bound to a single algorithm; provision explicit
-    /// trusted `alg` metadata when that restriction is required. Backend key
-    /// validity and capacity checks still apply. Both backends verify RSA
-    /// signatures up to the token signature limit of 8192 bits.
+    /// trusted `alg` metadata when that restriction is required. The verifier's
+    /// own key validity and capacity checks still apply; it receives the
+    /// signature under the same token signature limit of 8192 bits.
     ///
     /// Both temporal checks use one observation of [`std::time::SystemTime`] with
     /// nanosecond precision and no clock-skew leeway. A pre-epoch or out-of-range
@@ -928,15 +992,54 @@ impl JwtSvid {
     ///   labeled for another trust domain counts as not found,
     /// - the selected authority has invalid or incompatible metadata, malformed
     ///   public components, noncanonical RSA integers, or a weak RSA modulus,
-    /// - the signature verification fails,
+    /// - `verifier` rejects the signature or cannot use the authority key,
     /// - the token is expired or not yet active, or its audience does not match,
     /// - a present `nbf` is malformed or outside the supported precision/range,
     /// - the JOSE header contains unsupported fields or invalid field types,
     /// - the verification clock cannot be represented safely,
-    /// - the bundle source returns an error while fetching bundles,
-    /// - the build enables a second crypto backend of the JWT library through
-    ///   another crate ([`JwtSvidError::AmbiguousCryptoProvider`]).
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    /// - the bundle source returns an error while fetching bundles.
+    #[cfg(feature = "jwt-verify")]
+    pub fn parse_and_validate_with_verifier<B, T>(
+        token: &str,
+        bundle_source: &B,
+        expected_audience: &[T],
+        verifier: &dyn JwtSignatureVerifier,
+    ) -> Result<Self, JwtSvidError>
+    where
+        B: BundleSource<Item = JwtBundle>,
+        B::Error: std::error::Error + Send + Sync + 'static,
+        T: AsRef<str> + fmt::Debug,
+    {
+        Self::parse_and_validate_verified(
+            token,
+            bundle_source,
+            expected_audience,
+            SystemTime::now,
+            Some(verifier),
+        )
+    }
+
+    /// Parses and validates `token` offline:
+    /// - verifies the signature using the compiled-in jsonwebtoken backend,
+    /// - validates the audience against `expected_audience`,
+    /// - validates expiration (`exp`) and a present not-before claim (`nbf`),
+    /// - rejects unsupported JOSE header fields and semantics.
+    ///
+    /// Requires a compiled-in JWT verification backend feature
+    /// (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`).
+    ///
+    /// Applies the same policy as
+    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier),
+    /// with the signature check run by the compiled-in backend instead of a
+    /// caller-supplied verifier. In particular, the build must not enable a
+    /// second crypto backend of the JWT library through another crate
+    /// ([`JwtSvidError::AmbiguousCryptoProvider`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JwtSvidError`] under the same conditions as
+    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier).
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     pub fn parse_and_validate<B, T>(
         token: &str,
         bundle_source: &B,
@@ -955,7 +1058,7 @@ impl JwtSvid {
         )
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     fn parse_and_validate_with_clock<B, T>(
         token: &str,
         bundle_source: &B,
@@ -967,8 +1070,6 @@ impl JwtSvid {
         B::Error: std::error::Error + Send + Sync + 'static,
         T: AsRef<str> + fmt::Debug,
     {
-        use jsonwebtoken::jwk::Jwk;
-
         // jsonwebtoken panics on every call when its crate features leave it
         // without a provider. spiffe enables exactly one backend, so this means
         // another crate enabled the other one. Check first, so the result does
@@ -981,6 +1082,25 @@ impl JwtSvid {
             return Err(JwtSvidError::AmbiguousCryptoProvider);
         }
 
+        Self::parse_and_validate_verified(token, bundle_source, expected_audience, clock, None)
+    }
+
+    /// Shared offline-verification pipeline. `verifier` selects the signature
+    /// check: `Some` delegates to the caller's implementation, `None` uses the
+    /// compiled-in jsonwebtoken backend.
+    #[cfg(feature = "jwt-verify")]
+    fn parse_and_validate_verified<B, T>(
+        token: &str,
+        bundle_source: &B,
+        expected_audience: &[T],
+        clock: impl FnOnce() -> SystemTime,
+        verifier: Option<&dyn JwtSignatureVerifier>,
+    ) -> Result<Self, JwtSvidError>
+    where
+        B: BundleSource<Item = JwtBundle>,
+        B::Error: std::error::Error + Send + Sync + 'static,
+        T: AsRef<str> + fmt::Debug,
+    {
         let now = temporal::clock_timestamp(clock())?;
         // Parse untrusted token to extract trust domain, kid, and alg.
         // Note: The `aud` claim size limit is enforced during Claims deserialization,
@@ -989,10 +1109,12 @@ impl JwtSvid {
         let not_before = temporal::parse_not_before(&claims_json)?;
         drop(claims_json);
 
-        let jw_alg = untrusted
-            .alg
-            .to_jsonwebtoken()
-            .ok_or(JwtSvidError::BackendUnsupportedAlgorithm(untrusted.alg))?;
+        // Reject ES512 before the bundle lookup, so the result does not depend
+        // on bundle state. The shared authority policy rejects P-521 keys; see
+        // `JwtAlg`.
+        if untrusted.alg == JwtAlg::ES512 {
+            return Err(JwtSvidError::BackendUnsupportedAlgorithm(untrusted.alg));
+        }
 
         let jwt_authority = Self::find_jwt_authority(
             bundle_source,
@@ -1000,33 +1122,100 @@ impl JwtSvid {
             &untrusted.kid,
         )?;
 
+        let expected: Vec<&str> = expected_audience.iter().map(AsRef::as_ref).collect();
+
+        // Check the exact selected authority before backend conversion discards metadata.
+        let jwk_json: serde_json::Value = serde_json::from_slice(jwt_authority.jwk_json())
+            .map_err(|source| JwtSvidError::InvalidAuthorityJwk(JsonError::new(source)))?;
+        authority::validate(&jwk_json, untrusted.alg)?;
+
+        match verifier {
+            Some(verifier) => {
+                let (signed_bytes, signature) = Self::split_signature(token)?;
+                verifier
+                    .verify_signature(
+                        untrusted.alg,
+                        &jwt_authority,
+                        signed_bytes.as_bytes(),
+                        &signature,
+                    )
+                    .map_err(|source| {
+                        JwtSvidError::InvalidToken(JwtVerificationError::with_source(
+                            JwtVerificationErrorKind::InvalidSignature,
+                            source,
+                        ))
+                    })?;
+            }
+            None => {
+                // Only reachable through `parse_and_validate*`, which the
+                // built-in backend features gate.
+                #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+                Self::verify_with_builtin(token, jwk_json, untrusted.alg, &expected)?;
+
+                #[cfg(not(any(
+                    feature = "jwt-verify-rust-crypto",
+                    feature = "jwt-verify-aws-lc-rs"
+                )))]
+                return Err(JwtSvidError::JwtVerifyNotEnabled);
+            }
+        }
+
+        // Enforce the audience independently of the dependency's claim parsing.
+        verification::validate_audience(&expected, untrusted.audience())?;
+        verification::validate_times(untrusted.expiry, not_before, now)?;
+        Ok(untrusted)
+    }
+
+    /// Splits a compact token whose format `parse_with_header` already accepted
+    /// into the bytes covered by the signature and the decoded signature.
+    #[cfg(feature = "jwt-verify")]
+    fn split_signature(token: &str) -> Result<(&str, Vec<u8>), JwtSvidError> {
+        // The last separator precedes the signature segment; earlier
+        // separators belong to the signed bytes.
+        let (signed_bytes, signature_b64) = token
+            .rsplit_once('.')
+            .ok_or(JwtSvidError::InvalidJwtFormat)?;
+        let signature = decode_b64url_to_vec(signature_b64)?;
+        Ok((signed_bytes, signature))
+    }
+
+    /// Runs the signature check through the compiled-in jsonwebtoken backend.
+    ///
+    /// `jwk_json` is the authority key after the shared JWK policy check. The
+    /// audience claim check inside `decode` is redundant with this crate's own
+    /// audience policy, which runs after the signature check either way.
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    fn verify_with_builtin(
+        token: &str,
+        jwk_json: serde_json::Value,
+        algorithm: JwtAlg,
+        expected_audience: &[&str],
+    ) -> Result<(), JwtSvidError> {
+        use jsonwebtoken::jwk::Jwk;
+
+        let jw_alg = algorithm
+            .to_jsonwebtoken()
+            .ok_or(JwtSvidError::BackendUnsupportedAlgorithm(algorithm))?;
+
+        let jwk: Jwk = serde_json::from_value(jwk_json)
+            .map_err(|source| JwtSvidError::InvalidAuthorityJwk(JsonError::new(source)))?;
+        let dec_key = DecodingKey::from_jwk(&jwk).map_err(|source| {
+            JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
+        })?;
+
         let mut validation = Validation::new(jw_alg);
         validation.set_required_spec_claims(&["exp", "aud"]);
         // Compare times locally against the single captured clock.
         validation.validate_exp = false;
         validation.validate_nbf = false;
         validation.leeway = 0;
-
-        let expected: Vec<&str> = expected_audience.iter().map(AsRef::as_ref).collect();
-        validation.set_audience(&expected);
-
-        // Check the exact selected authority before backend conversion discards metadata.
-        let jwk_json: serde_json::Value = serde_json::from_slice(jwt_authority.jwk_json())
-            .map_err(|source| JwtSvidError::InvalidAuthorityJwk(JsonError::new(source)))?;
-        authority::validate(&jwk_json, untrusted.alg)?;
-        let jwk: Jwk = serde_json::from_value(jwk_json)
-            .map_err(|source| JwtSvidError::InvalidAuthorityJwk(JsonError::new(source)))?;
-        let dec_key = DecodingKey::from_jwk(&jwk)
-            .map_err(|source| JwtSvidError::InvalidToken(JwtVerificationError::new(source)))?;
+        validation.set_audience(expected_audience);
 
         // Authenticate the original bytes and validate required exp and aud.
-        jsonwebtoken::decode::<RequiredClaims>(token, &dec_key, &validation)
-            .map_err(|source| JwtSvidError::InvalidToken(JwtVerificationError::new(source)))?;
-
-        // Enforce the audience independently of the dependency's claim parsing.
-        verification::validate_audience(&expected, untrusted.audience())?;
-        verification::validate_times(untrusted.expiry, not_before, now)?;
-        Ok(untrusted)
+        jsonwebtoken::decode::<RequiredClaims>(token, &dec_key, &validation).map_err(|source| {
+            JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
+        })?;
+        Ok(())
     }
 
     /// Returns a copy of this JWT-SVID with the given usage hint attached.
@@ -1105,7 +1294,7 @@ impl JwtSvid {
         Ok(())
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs", feature = "jwt-verify-openssl"))]
+    #[cfg(feature = "jwt-verify")]
     fn find_jwt_authority<B>(
         bundle_source: &B,
         trust_domain: &TrustDomain,
