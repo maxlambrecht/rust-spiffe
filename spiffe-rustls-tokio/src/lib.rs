@@ -16,13 +16,21 @@
 //! use std::sync::Arc;
 //!
 //! let source = X509Source::new().await?;
-//! let client_config = mtls_client(source, authorizer::any())
-//!     .build()?;
+//! // Accept only this server's SPIFFE ID.
+//! let client_config = mtls_client(
+//!     source,
+//!     authorizer::exact(["spiffe://example.org/my-service"])?,
+//! )
+//! .build()?;
 //!
 //! let connector = TlsConnector::new(Arc::new(client_config));
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! Build the configurations with `spiffe-rustls`. [`TlsAcceptor`] and [`TlsConnector`]
+//! accept any rustls configuration, and [`PeerIdentity`] only reports the URI SAN of the
+//! certificate that the configured verifier let through.
 
 #![expect(clippy::multiple_crate_versions, reason = "transitive")]
 #![cfg_attr(

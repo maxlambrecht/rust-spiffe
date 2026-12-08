@@ -37,13 +37,38 @@ rustls = { version = "0.23", default-features = false, features = ["std"] }
 
 ```rust
 use spiffe::X509Source;
-use spiffe_rustls::{authorizer, mtls_client};
+use spiffe_rustls::{authorizer, mtls_client, mtls_server};
+use std::time::Duration;
 
-let source = X509Source::new().await?;
+// `X509Source::new()` waits for the agent with no timeout, as go-spiffe does;
+// this fails after 30 seconds instead.
+let source = X509Source::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
+
+// Client: accept only this server's SPIFFE ID.
 // Clones share one source; keep one to shut it down.
-let client_config = mtls_client(source.clone(), authorizer::any())
-    .build()?;
+let client_config = mtls_client(
+    source.clone(),
+    authorizer::exact(["spiffe://example.org/my-service"])?,
+)
+.build()?;
+
+// Server: accept clients from the trust domain `example.org`.
+let server_config = mtls_server(
+    source.clone(),
+    authorizer::trust_domains(["example.org"])?,
+)
+.build()?;
 ```
+
+Build the configurations with `spiffe-rustls`, as here. `TlsAcceptor::new` and
+`TlsConnector::new` accept any rustls configuration, and `PeerIdentity` only reports the
+URI SAN of the certificate that the configured verifier let through: with another verifier,
+`PeerIdentity::require_spiffe_id()` can return an ID that no trust-domain bundle vouched for.
+See the [`spiffe-rustls` authorization docs](../spiffe-rustls/README.md#authorization) for
+the authorizers.
 
 ### 2. Use `TlsConnector` or `TlsAcceptor`
 
@@ -54,6 +79,9 @@ use std::sync::Arc;
 let connector = TlsConnector::new(Arc::new(client_config));
 // ... use connector.connect() or connector.connect_addr()
 ```
+
+The `ServerName` passed to `connect` and `connect_addr` is sent as SNI only: the server is
+authenticated by its SPIFFE ID, so any valid name works, such as the host you dial.
 
 When constructing an identity in application code, use `PeerIdentity::new`
 instead of a struct literal; read the identity through `spiffe_id()`:
@@ -74,15 +102,25 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client};
 use spiffe_rustls_tokio::TlsConnector;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let source = X509Source::new().await?;
+    // Fails after 30 seconds if no SVID arrives; `X509Source::new()` would wait.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
+    // Accept only this server's SPIFFE ID.
     // Clones share one source; keep one to shut it down.
-    let client_config = mtls_client(source.clone(), authorizer::any())
-        .build()?;
+    let client_config = mtls_client(
+        source.clone(),
+        authorizer::exact(["spiffe://example.org/my-service"])?,
+    )
+    .build()?;
 
     let connector = TlsConnector::new(Arc::new(client_config));
+    // Sent as SNI only; the server is authenticated by its SPIFFE ID.
     let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
 
     // connect_addr combines TCP connection and TLS handshake

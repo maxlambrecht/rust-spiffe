@@ -26,12 +26,17 @@ use tokio_rustls::TlsConnector as TokioTlsConnector;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let source = X509Source::new().await?;
-/// let client_config = mtls_client(source, authorizer::any())
-///     .build()?;
+/// // Accept only this server's SPIFFE ID.
+/// let client_config = mtls_client(
+///     source,
+///     authorizer::exact(["spiffe://example.org/my-service"])?,
+/// )
+/// .build()?;
 ///
 /// let connector = TlsConnector::new(Arc::new(client_config));
 /// let stream = TcpStream::connect("127.0.0.1:8443").await?;
 ///
+/// // Sent as SNI only; the server is authenticated by its SPIFFE ID.
 /// let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
 /// match connector.connect(server_name, stream).await {
 ///     Ok((tls_stream, peer_identity)) => {
@@ -58,6 +63,13 @@ impl std::fmt::Debug for TlsConnector {
 
 impl TlsConnector {
     /// Creates a new `TlsConnector` from a `ClientConfig`.
+    ///
+    /// Build `config` with [`spiffe-rustls`](https://docs.rs/spiffe-rustls)'s
+    /// `mtls_client` or `tls_client`. This constructor accepts any rustls configuration,
+    /// and [`PeerIdentity`] only reports the URI SAN of the server certificate that the
+    /// configured verifier let through. With a verifier that is not from `spiffe-rustls`,
+    /// [`PeerIdentity::require_spiffe_id`] can return an ID that no trust-domain bundle
+    /// vouched for and no authorizer checked.
     pub fn new(config: Arc<ClientConfig>) -> Self {
         Self::from(config)
     }
@@ -72,9 +84,9 @@ impl TlsConnector {
     ///
     /// # Arguments
     ///
-    /// * `server_name` - The server name to use for SNI (Server Name Indication).
-    ///   Note: With SPIFFE, authentication is based on SPIFFE ID, not hostname.
-    ///   The `ServerName` is required by rustls for the TLS protocol (SNI).
+    /// * `server_name` - Sent as SNI (Server Name Indication) only. With the
+    ///   `spiffe-rustls` verifiers the server is authenticated by its SPIFFE ID, not by
+    ///   this name, so any valid name works, such as the host you dial.
     /// * `stream` - The transport to wrap with TLS.
     ///
     /// See [`PeerIdentity`] for post-handshake extraction outcomes.
@@ -112,7 +124,7 @@ impl TlsConnector {
     ///
     /// # Arguments
     ///
-    /// * `server_name` - The server name to use for SNI (Server Name Indication).
+    /// * `server_name` - Sent as SNI only; any valid name works, as in [`Self::connect`].
     /// * `addr` - The address to connect to: anything [`ToSocketAddrs`] accepts,
     ///   such as a `SocketAddr`, `"127.0.0.1:8443"` or `("service.internal", 8443)`.
     ///   Each resolved address is tried in turn, as in `TcpStream::connect`.

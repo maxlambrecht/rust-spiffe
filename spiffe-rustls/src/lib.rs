@@ -24,6 +24,7 @@
 //! use spiffe_rustls::{authorizer, mtls_client, mtls_server, peer_spiffe_id, TrustDomainPolicy};
 //! use std::error::Error;
 //! use std::sync::Arc;
+//! use std::time::Duration;
 //! use tokio::net::{TcpListener, TcpStream};
 //! use tokio_rustls::{TlsAcceptor, TlsConnector};
 //!
@@ -59,7 +60,12 @@
 //! }
 //!
 //! # async fn example() -> Result<(), BoxError> {
-//! let source = X509Source::new().await?;
+//! // Waits for the agent to deliver an SVID. `X509Source::new()` waits with no timeout,
+//! // as go-spiffe does; this fails after 30 seconds instead.
+//! let source = X509Source::builder()
+//!     .initial_sync_timeout(Duration::from_secs(30))
+//!     .build()
+//!     .await?;
 //! // Bind first so the client can connect, then serve in a task of its own: the
 //! // handshake needs both sides running. Clones share one source; keep one to
 //! // shut it down.

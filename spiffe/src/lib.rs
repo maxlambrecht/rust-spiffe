@@ -74,6 +74,9 @@
 //! | `logging` | Log-based observability |
 //! | `tracing` | Tracing-based observability |
 //!
+//! The two `jwt-verify-*` backends are mutually exclusive: enabling both fails to compile.
+//! Libraries should not enable a `jwt-verify-*` backend; leave it to the application.
+//!
 //! ### Workload API bundles
 //!
 //! These features enable the async Workload API client (`WorkloadApiClient`). Choose the smallest

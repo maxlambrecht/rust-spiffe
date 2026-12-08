@@ -459,8 +459,10 @@ impl JwtSourceBuilder {
     ///
     /// # Errors
     ///
-    /// Returns a [`JwtSourceError`] if the Workload API endpoint cannot be resolved
-    /// or connected to, or the initial synchronization fails or times out.
+    /// Returns a [`JwtSourceError`] if the endpoint configuration is invalid, the
+    /// initial synchronization fails with a terminal error, or the optional
+    /// initial synchronization timeout elapses. An unreachable endpoint is retried, not
+    /// returned.
     /// Invalid fixed endpoint syntax returns `Source(WorkloadApiError::Endpoint(_))`
     /// before initialization. Without `endpoint()` or `client_factory()`,
     /// `SPIFFE_ENDPOINT_SOCKET` is read once: unset, non-Unicode, or invalid values

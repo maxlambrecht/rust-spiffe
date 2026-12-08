@@ -74,7 +74,7 @@ async fn hello(Extension(peer): Extension<PeerIdentity>) -> Result<String, Statu
 let source = spiffe::X509Source::new().await?;
 let config = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?)
     .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
-    .alpn_protocols([b"h2".as_ref(), b"http/1.1".as_ref()])
+    .alpn_protocols(["h2", "http/1.1"])
     .build()?;
 let acceptor = TlsAcceptor::new(Arc::new(config));
 let app = Router::new().route("/", get(hello));
@@ -122,7 +122,7 @@ let tls = mtls_client(
     authorizer::exact(["spiffe://example.org/api"])?,
 )
 .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
-.alpn_protocols([b"h2".as_ref(), b"http/1.1".as_ref()])
+.alpn_protocols(["h2", "http/1.1"])
 .build()?;
 
 let client = reqwest::Client::builder()

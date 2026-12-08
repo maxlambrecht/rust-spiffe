@@ -19,9 +19,11 @@ use std::sync::Arc;
 /// block. Implementations must be thread-safe.
 ///
 /// Closures and functions of type `Fn(&SpiffeId) -> bool` implement this trait;
-/// `false` rejects the peer with a generic [`AuthorizationError`]. For a closure
-/// that takes the whole [`PeerContext`] and returns its own reason, use
-/// [`from_fn`].
+/// `false` rejects the peer with a generic [`AuthorizationError`]. Annotate the
+/// closure's parameter, as in `|id: &SpiffeId| id.path().starts_with("/api/")`:
+/// passed straight to a builder without it, the closure's type can't be inferred
+/// (E0282). For a closure that takes the whole [`PeerContext`] and returns its own
+/// reason, use [`from_fn`].
 ///
 /// # Examples
 ///

@@ -362,14 +362,43 @@ impl JwtSource {
     ///
     /// The endpoint is resolved from `SPIFFE_ENDPOINT_SOCKET`.
     ///
+    /// This waits until `FetchJWTBundles` returns an accepted bundle set, with no timeout;
+    /// go-spiffe's `NewJWTSource` also waits for the first update unless its context is
+    /// cancelled. An agent that is not running, a socket that does not exist, and a denied
+    /// `FetchJWTBundles` are retried with backoff, so `new()` does not return in those cases.
+    /// To bound the wait, build the source with [`JwtSourceBuilder::initial_sync_timeout`]:
+    ///
+    /// ```no_run
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// use spiffe::JwtSource;
+    /// use std::time::Duration;
+    ///
+    /// let source = JwtSource::builder()
+    ///     .initial_sync_timeout(Duration::from_secs(30))
+    ///     .build()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// On success, the returned source is already synchronized with the agent and will keep
-    /// updating in the background until it is closed.
+    /// updating in the background until it is closed. Readiness means JWT bundles only: an
+    /// agent that serves bundles to unregistered workloads (SPIRE's
+    /// `allow_unauthenticated_verifiers`) lets `new()` return, and
+    /// [`JwtSource::fetch_jwt_svid`] then fails with `FetchJwtSvid(NoIdentityIssued)` or
+    /// `FetchJwtSvid(PermissionDenied(_))`. The
+    /// [module documentation](crate::jwt_source#startup) describes startup in full.
     ///
     /// # Errors
     ///
-    /// Returns a [`JwtSourceError`] if:
-    /// - the Workload API endpoint cannot be resolved or connected to,
-    /// - the initial synchronization with the Workload API does not complete successfully.
+    /// Returns a [`JwtSourceError`] only for failures that retrying can't fix:
+    /// - `SPIFFE_ENDPOINT_SOCKET` is unset, not Unicode, or not a valid endpoint URI
+    ///   ([`JwtSourceError::Source`], before any connection attempt),
+    /// - the agent answers `FetchJWTBundles` with gRPC `INVALID_ARGUMENT`
+    ///   ([`JwtSourceError::Source`]),
+    /// - or the agent doesn't implement `FetchJWTBundles` ([`JwtSourceError::UnsupportedRpc`]).
+    ///
+    /// Failing to connect to the endpoint is retried rather than returned.
     pub async fn new() -> Result<Self, JwtSourceError> {
         JwtSourceBuilder::new().build().await
     }

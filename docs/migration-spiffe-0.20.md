@@ -1,5 +1,12 @@
 # Migration guide: `spiffe` 0.19 → 0.20
 
+> **Coming from an older version?** This guide covers one version step. On `spiffe` 0.18 or
+> earlier, or `spire-api` 0.10 or earlier, first apply the
+> [`spiffe` 0.19.0](../spiffe/CHANGELOG.md#0190---2026-10-28) and
+> [`spire-api` 0.11.0](../spire-api/CHANGELOG.md#0110---2026-10-28) CHANGELOG entries
+> (and any older ones you skipped); `spire-api` 0.11.0 changed
+> `DelegateAttestationRequest::Selectors` to take a validated `DelegateSelectors`.
+
 This guide covers the changes in `spiffe` 0.20 that need code changes or change what
 an application sees at runtime: the X.509 and JWT sources, JWT-SVIDs, certificates and
 errors. The
@@ -252,6 +259,7 @@ Deprecated, and removed at the earliest in the next scheduled breaking release:
 | --- | --- |
 | `X509Source::shutdown_configured`, `JwtSource::shutdown_configured` | `shutdown()` |
 | `JwtSource::fetch_jwt_svid_with_id` | `fetch_jwt_svid` or `fetch_jwt_svid_for` |
+| `spire_api::DelegatedIdentityClient::fetch_x509_svid` | `fetch_x509_svids` (see [section 6](#6-spire-api-012)) |
 
 ## 5. Stricter certificates and parsing
 
@@ -283,8 +291,8 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   for a `WebPkiServerVerifier` or `WebPkiClientVerifier`, neither these anchor rules nor
   the authority's `pathLenConstraint` apply: an expired authority still anchors paths,
   and so does one that is not a CA.
-  Use `verify_chain` or the `spiffe-rustls` verifiers instead (`SpiffeServerCertVerifier`
-  and `SpiffeClientCertVerifier` can be used in a rustls config you build yourself).
+  Use `verify_chain` or the `spiffe-rustls` verifiers instead; see
+  [If you build your own rustls verifier](#if-you-build-your-own-rustls-verifier).
 * `X509Svid::parse_from_der` and `parse_from_der_with_hint` check that the private key
   matches the leaf certificate's public key. A key that doesn't match, including one of
   another type or curve, fails with `X509SvidError::PrivateKeyMismatch`. A key whose
@@ -307,11 +315,81 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   keys name the same trust domain. X.509 contexts also reject a federated bundle for the
   local trust domain. The source keeps its last accepted material.
 
+### If you build your own rustls verifier
+
+A rustls `RootCertStore` built from `X509Bundle::authorities()`, given to a
+`WebPkiServerVerifier` or `WebPkiClientVerifier`, gets none of the anchor rules above. One
+store that holds several trust domains' authorities has a second gap: a CA of one trust
+domain can issue an SVID with another trust domain's SPIFFE ID, and a verifier built on
+that store accepts it unless it also checks that the chain ends at an authority of the
+peer's own trust domain. Two routes apply the anchor rules and that check.
+
+**Route A: the `spiffe-rustls` verifiers in your own configuration.**
+`spiffe_rustls::server_cert_verifier(source, authorizer)` builds a verifier for a
+`ClientConfig`, and `client_cert_verifier(source, authorizer)` one for a `ServerConfig`.
+You keep your crypto provider (pass it with `.crypto_provider(..)`), certificate, ALPN and
+the rest of the configuration, and the verifier follows bundle rotation without being
+rebuilt. Your current checks map as follows:
+
+| With a `RootCertStore` | With `spiffe-rustls` |
+| --- | --- |
+| The trust domains whose authorities you add | `.trust_domain_policy(TrustDomainPolicy::allow_list([...])?)` |
+| A pinned SPIFFE ID | `authorizer::exact([...])?` |
+| Any other pin, for example on a DNS SAN | `authorizer::from_fn`, reading `peer.leaf()` |
+
+The configuration must disable session resumption and use the verifier's crypto provider;
+[Verifiers and resolvers for your own configuration](../spiffe-rustls/README.md#verifiers-and-resolvers-for-your-own-configuration)
+has an example. The client-certificate verifier sends no CA names in the certificate
+request, where `WebPkiClientVerifier` sends the subjects of its roots; SPIFFE clients don't
+need them. This route needs an `X509Source`.
+
+**Route B: `spiffe::svid::x509::verify_chain` inside your own verifier.** With the
+`x509-verify` feature, call it from `verify_server_cert` or `verify_client_cert`. Pass the
+chain as the end-entity certificate followed by the intermediates rustls gives you, any
+`BundleSource<Item = X509Bundle>`, and `X509VerifyOptions` holding your provider's signature
+algorithms, the handshake time (rustls passes a `UnixTime`; the options take a
+`SystemTime`) and the key purpose: `X509KeyPurpose::ServerAuth` when verifying a server,
+`ClientAuth` when verifying a client. The default, `Any`, accepts any extended key usage,
+which the `spiffe-rustls` verifiers don't. Then authorize the returned SPIFFE ID. It
+enforces the X509-SVID leaf profile, so a listener that also accepts non-SVID certificates
+must decide which check a peer gets before calling it.
+
+You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the alerts the
+`spiffe-rustls` verifiers send (see [Handshake errors](../spiffe-rustls/README.md#handshake-errors)):
+
+| `X509SvidError` | `rustls::Error` | Alert |
+| --- | --- | --- |
+| `InvalidChain` whose `kind()` is `Expired`, `NotYetValid`, `UnknownIssuer`, `InvalidSignature`, `UnsupportedSignatureAlgorithm` or `KeyPurposeNotAllowed` | `InvalidCertificate` with the matching `CertificateError` (`Expired`, `NotValidYet`, `UnknownIssuer`, `BadSignature`, `UnsupportedSignatureAlgorithm`, `InvalidPurpose`) | the one rustls sends for that error |
+| `InvalidChain` of any other kind, such as `PathTooLong` or `IssuerNotCa`; a leaf that violates the profile (`Certificate`, a `Leaf*` variant, `UnparseableExtension`); `BundleNotFound` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+| `BundleSourceError`, `InvalidVerificationTime` | `Other(_)` | `handshake_failure` |
+
 ## 6. `spire-api` 0.12
 
-`spire-api` 0.12 builds on `spiffe` 0.20 and has breaking changes of its own. The main
-ones:
+`spire-api` 0.12 builds on `spiffe` 0.20 and has breaking changes of its own:
 
+* `DelegatedIdentityClient::stream_x509_svids` yields `DelegatedX509Svids` instead of
+  `X509Svid`. Each item holds every X.509-SVID of the agent's response, in agent order,
+  and the trust domains the workload federates with (`federates_with()`); 0.11 returned
+  only the first SVID and dropped the rest. Replace your previous value with each new
+  item. `svids().first()` matches the old behavior, but which entry comes first can
+  change when registration entries change. Choose an SVID by the SPIFFE ID or hint you
+  expect instead; neither is unique (SPIRE allows two entries with the same SPIFFE ID, and
+  hints are often empty), so decide how to handle several matches.
+* An item with no SVID means the workload has no identity. SPIRE sends one as the first
+  response when no registration entry matches, and on an open stream when the workload's
+  last entry is deleted. It is now `Ok` with `is_empty()` set, not `Err(EmptyResponse)`.
+  Stop serving every SVID of that workload when you see it. `EmptyResponse` now means only
+  that the stream ended before
+  its first response (or, for the deprecated `fetch_x509_svid`, that there was no SVID),
+  and an entry with no `X509SVID` message fails with `MissingRequiredField`.
+* `connect`, `connect_to`, `connect_env` and `admin_endpoint_from_env` reject a `tcp:`
+  endpoint with `DelegatedIdentityError::NonUnixEndpoint`, before any connection
+  attempt. Point `SPIRE_ADMIN_ENDPOINT_SOCKET`, or the argument, at the agent's admin Unix
+  socket. To use another transport on purpose, build a `tonic::transport::Channel` and
+  pass it to `DelegatedIdentityClient::new`, which doesn't check the transport.
+* `fetch_x509_svid` is deprecated in favor of `fetch_x509_svids`, which returns a
+  `DelegatedX509Svids`. Choose from `svids()`, and read `federates_with()` to scope the
+  trust store. A workload with no identity gets an empty result, not an error.
 * `DelegatedIdentityClient::fetch_jwt_svids` applies the audience rules above: it
   rejects more than 32 audiences before the request, rejects a returned token whose
   `aud` holds a value you didn't request, and fails with `MissingRequiredField` on a
