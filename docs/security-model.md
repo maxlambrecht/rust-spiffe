@@ -331,9 +331,13 @@ anchor is outside the protection this library can provide.
 
 - The resolvers and verifiers load the converted TLS material, then the source's
   current revision, and refuse an older revision. Once the source publishes revision
-  N, no new handshake uses material converted from N-1, even if the watcher is
-  stalled. If converting new material fails, handshakes fail until a later revision
-  converts, and cached verifiers can't skip that check.
+  N, no new handshake uses material converted from N-1. An acquisition that finds N
+  not yet converted converts N itself and publishes it only over an older revision,
+  so a stalled watcher neither lets N-1 through nor fails the handshake. Like the
+  watcher, it converts until the watcher terminates, also a final revision first
+  seen after the source closed; the terminal policy then decides whether that
+  material is used. After the watcher terminates, nothing converts. If converting new material fails, handshakes fail
+  until a later revision converts, and cached verifiers can't skip that check.
 - Terminal source or TLS watcher closure has an explicit `TerminalSourcePolicy`.
   `FailClosed` (the default) denies new acquisitions when refresh ends, so new
   handshakes fail after the source is shut down or fails permanently.

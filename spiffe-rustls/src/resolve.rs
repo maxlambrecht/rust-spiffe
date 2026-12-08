@@ -9,7 +9,7 @@ use spiffe::x509_source::X509UpdateRejection;
 use spiffe::X509Source;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -42,20 +42,95 @@ struct MaterialState {
     material: std::result::Result<Arc<MaterialSnapshot>, Arc<Error>>,
 }
 
-/// Read-only TLS material and refresh status. Clone to subscribe independently.
+/// Converts source revisions and publishes the results, for the watcher task and for
+/// acquisitions that find the source ahead of the applied revision.
+#[derive(Debug)]
+struct Publisher {
+    // `None` once the watcher has terminated: nothing is converted or published after.
+    // Held while converting, so one revision is converted once, and publications
+    // only move forward. Nothing logs or runs caller code while it is held: a log
+    // subscriber may format a `TlsStatus`, which must never wait for this lock.
+    tx: Mutex<Option<watch::Sender<Arc<MaterialState>>>>,
+    live: AtomicBool,
+    crypto: Arc<CryptoProvider>,
+}
+
+impl Publisher {
+    fn lock(&self) -> MutexGuard<'_, Option<watch::Sender<Arc<MaterialState>>>> {
+        // A panic while converting leaves the sender and the published state intact.
+        self.tx.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Converts `material` for `source_revision` and publishes it, unless the applied
+    /// revision is already at least as new. Returns the applied state, or `None` once
+    /// the watcher has terminated.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is held while converting, so concurrent conversions publish in order"
+    )]
+    fn publish(
+        &self,
+        source_revision: u64,
+        material: SourceMaterial,
+    ) -> Option<Arc<MaterialState>> {
+        let published = {
+            let guard = self.lock();
+            let tx = guard.as_ref()?;
+            let applied = Arc::clone(&tx.borrow());
+            if applied.source_revision >= source_revision {
+                return Some(applied);
+            }
+            let material = build_material(material, source_revision + 1, &self.crypto)
+                .map(Arc::new)
+                .map_err(Arc::new);
+            let published = Arc::new(MaterialState {
+                source_revision,
+                material,
+            });
+            // Only wakes waiting tasks; it runs no caller code.
+            tx.send_replace(Arc::clone(&published));
+            published
+        };
+        if let Err(cause) = &published.material {
+            error!("TLS material blocked at source revision {source_revision}: {cause}");
+        }
+        Some(published)
+    }
+
+    /// Ends refresh: later acquisitions neither convert nor publish. Notifies
+    /// subscribers, then closes the channel.
+    fn terminate(&self) {
+        let tx = {
+            let mut tx = self.lock();
+            self.live.store(false, Ordering::Release);
+            tx.take()
+        };
+        if let Some(tx) = tx {
+            tx.send_modify(|_| {});
+        }
+    }
+}
+
+/// TLS material and refresh status. Clone to subscribe independently.
 /// Retains the source for revision checks, but does not keep the TLS watcher alive.
+///
+/// [`Self::current`] converts a source revision the watcher hasn't converted yet, as
+/// a handshake would. `Debug` shows the last converted revision and the source's
+/// current one without converting.
 #[derive(Clone)]
 pub struct TlsStatus {
     rx: watch::Receiver<Arc<MaterialState>>,
     source: Arc<dyn X509MaterialSource>,
-    live: Arc<AtomicBool>,
+    publisher: Arc<Publisher>,
     policy: TerminalSourcePolicy,
 }
 
 impl std::fmt::Debug for TlsStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never converts or publishes: formatting must not change state or wait for
+        // a conversion in progress.
         f.debug_struct("TlsStatus")
-            .field("current", &self.current())
+            .field("last_converted", &self.snapshot(false))
             .finish_non_exhaustive()
     }
 }
@@ -63,7 +138,10 @@ impl std::fmt::Debug for TlsStatus {
 /// One observation of current TLS availability and conversion progress.
 ///
 /// Obtain it from [`TlsStatus::current`]. All values come from one source
-/// observation, so they are consistent with each other.
+/// observation, so they are consistent with each other. The exception is when a
+/// concurrent acquisition converted a newer revision than that observation: then
+/// [`Self::source_revision`] and [`Self::applied_revision`] report that newer
+/// revision, which the source has reached too.
 #[derive(Clone, Debug)]
 pub struct TlsStatusSnapshot {
     source_revision: u64,
@@ -80,7 +158,8 @@ impl TlsStatusSnapshot {
         self.source_revision
     }
 
-    /// Latest revision processed by the existing material watcher.
+    /// Latest source revision converted to TLS material, or found unconvertible, by
+    /// the material watcher or by an acquisition.
     pub const fn applied_revision(&self) -> u64 {
         self.applied_revision
     }
@@ -128,22 +207,29 @@ impl TlsStatusSnapshot {
 
 impl TlsStatus {
     /// Observes availability using the same revision gate as TLS callbacks.
+    ///
+    /// Like a TLS callback, it converts a source revision that the watcher has not
+    /// converted yet, so the result is what a new handshake would get now. Such a
+    /// conversion is published, so it notifies [`Self::changed`].
     pub fn current(&self) -> TlsStatusSnapshot {
+        self.snapshot(true)
+    }
+
+    fn snapshot(&self, convert: bool) -> TlsStatusSnapshot {
         let applied = self.rx.borrow().clone();
         let source = self.source.observe();
-        let refreshing = self.live.load(Ordering::Acquire) && !source.closed;
+        let refreshing = self.publisher.live.load(Ordering::Acquire) && !source.closed;
         let source_revision = source.revision;
         let last_rejection = source.last_rejection;
         let consecutive_rejections = source.consecutive_rejections;
-        let error = self
-            .acquire_from(&applied, source, refreshing)
-            .err()
-            .map(Arc::new);
+        let (applied, result) = self.acquire_from(applied, source, refreshing, convert);
         TlsStatusSnapshot {
-            source_revision,
+            // A concurrent acquisition may have converted a revision newer than this
+            // observation; the source has reached that revision too.
+            source_revision: source_revision.max(applied.source_revision),
             applied_revision: applied.source_revision,
             refreshing,
-            error,
+            error: result.err().map(Arc::new),
             last_rejection,
             consecutive_rejections,
         }
@@ -171,32 +257,56 @@ impl TlsStatus {
         // A source change after this observation may affect the next acquisition.
         let applied = self.rx.borrow().clone();
         let source = self.source.observe();
-        let refreshing = self.live.load(Ordering::Acquire) && !source.closed;
-        self.acquire_from(&applied, source, refreshing)
+        let refreshing = self.publisher.live.load(Ordering::Acquire) && !source.closed;
+        self.acquire_from(applied, source, refreshing, true).1
     }
 
+    /// Returns the applied state this acquisition used, and its result. Without
+    /// `convert`, a revision the watcher hasn't converted is reported as pending.
     fn acquire_from(
         &self,
-        applied: &MaterialState,
+        applied: Arc<MaterialState>,
         source: SourceObservation,
         refreshing: bool,
-    ) -> Result<Arc<MaterialSnapshot>> {
-        // Permission/usability takes precedence over terminal retention.
-        source.material?;
-        if source.revision != applied.source_revision {
-            return Err(Error::PendingRevision {
-                source_revision: source.revision,
-                applied_revision: applied.source_revision,
-            });
-        }
+        convert: bool,
+    ) -> (Arc<MaterialState>, Result<Arc<MaterialSnapshot>>) {
+        // Permission/usability takes precedence over conversion and terminal retention.
+        let material = match source.material {
+            Ok(material) => material,
+            Err(error) => return (applied, Err(error)),
+        };
+        let applied = if source.revision == applied.source_revision {
+            applied
+        } else {
+            // The watcher has not converted this revision yet. Convert exactly the
+            // observed revision here rather than fail. The result is never older than
+            // the observation: a concurrent conversion can only have published it or
+            // a newer revision. Like the watcher, this converts while the watcher
+            // lives, also a final revision first seen after the source closed. After
+            // the watcher terminates nothing converts, and the revision stays pending.
+            let published = if convert {
+                self.publisher.publish(source.revision, Ok(material))
+            } else {
+                None
+            };
+            let Some(published) = published else {
+                let pending = Error::PendingRevision {
+                    source_revision: source.revision,
+                    applied_revision: applied.source_revision,
+                };
+                return (applied, Err(pending));
+            };
+            published
+        };
         if !refreshing && self.policy == TerminalSourcePolicy::FailClosed {
-            return Err(Error::SourceClosed);
+            return (applied, Err(Error::SourceClosed));
         }
-        applied
+        let result = applied
             .material
             .as_ref()
             .map(Arc::clone)
-            .map_err(|error| Error::MaterialUnavailable(Arc::clone(error)))
+            .map_err(|error| Error::MaterialUnavailable(Arc::clone(error)));
+        (applied, result)
     }
 }
 
@@ -210,23 +320,23 @@ pub(crate) struct MaterialWatcher {
 struct WatcherGuard {
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<()>,
+    publisher: Arc<Publisher>,
 }
 impl Drop for WatcherGuard {
     fn drop(&mut self) {
         self.cancel.cancel();
         self.task.abort();
+        // Also when the runtime never polls the task again: a retained `TlsStatus`
+        // must not keep converting for a dropped configuration.
+        self.publisher.terminate();
     }
 }
 
 // Captured before spawning: terminal status must survive task destruction without a poll.
-struct TerminationGuard {
-    live: Arc<AtomicBool>,
-    tx: watch::Sender<Arc<MaterialState>>,
-}
+struct TerminationGuard(Arc<Publisher>);
 impl Drop for TerminationGuard {
     fn drop(&mut self) {
-        self.live.store(false, Ordering::Release);
-        self.tx.send_modify(|_| {});
+        self.0.terminate();
     }
 }
 
@@ -259,21 +369,29 @@ impl MaterialWatcher {
             return Err(Error::SourceClosed);
         }
         let revision = initial_source.revision;
-        let initial = Arc::new(build_material(initial_source, revision + 1, &crypto)?);
+        let initial = Arc::new(build_material(
+            initial_source.material,
+            revision + 1,
+            &crypto,
+        )?);
         let (tx, rx) = watch::channel(Arc::new(MaterialState {
             source_revision: revision,
             material: Ok(initial),
         }));
-        let live = Arc::new(AtomicBool::new(true));
-        let termination = TerminationGuard {
-            live: Arc::clone(&live),
-            tx: tx.clone(),
-        };
+        let publisher = Arc::new(Publisher {
+            tx: Mutex::new(Some(tx)),
+            live: AtomicBool::new(true),
+            crypto,
+        });
+        let termination = TerminationGuard(Arc::clone(&publisher));
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let task_source = Arc::clone(&source);
+        // Converts each new revision ahead of the next acquisition. Acquisitions convert
+        // a revision themselves if they observe it first, so handshakes don't wait for
+        // this task to be scheduled.
         let task = handle.spawn(async move {
-            let _termination = termination;
+            let termination = termination;
             loop {
                 let closed = tokio::select! {
                     () = token.cancelled() => break,
@@ -281,17 +399,12 @@ impl MaterialWatcher {
                 };
                 // Reread even on closure: the final notification may have coalesced.
                 let observation = task_source.observe();
-                let source_revision = observation.revision;
-                let material = build_material(observation, source_revision + 1, &crypto)
-                    .map(Arc::new)
-                    .map_err(Arc::new);
-                let published = Arc::new(MaterialState {
-                    source_revision,
-                    material,
-                });
-                tx.send_replace(Arc::clone(&published));
-                if let Err(cause) = &published.material {
-                    error!("TLS material blocked at source revision {source_revision}: {cause}");
+                if termination
+                    .0
+                    .publish(observation.revision, observation.material)
+                    .is_none()
+                {
+                    break;
                 }
                 if closed {
                     info!("x509 source closed; material watcher stopped");
@@ -303,10 +416,14 @@ impl MaterialWatcher {
             status: TlsStatus {
                 rx,
                 source,
-                live,
+                publisher: Arc::clone(&publisher),
                 policy,
             },
-            _guard: Arc::new(WatcherGuard { cancel, task }),
+            _guard: Arc::new(WatcherGuard {
+                cancel,
+                task,
+                publisher,
+            }),
         })
     }
 
@@ -318,12 +435,14 @@ impl MaterialWatcher {
     }
 }
 
+type SourceMaterial = Result<(Arc<spiffe::X509Svid>, Arc<spiffe::X509BundleSet>)>;
+
 struct SourceObservation {
     revision: u64,
     closed: bool,
     last_rejection: Option<X509UpdateRejection>,
     consecutive_rejections: u64,
-    material: Result<(Arc<spiffe::X509Svid>, Arc<spiffe::X509BundleSet>)>,
+    material: SourceMaterial,
 }
 
 trait X509MaterialSource: Send + Sync {
@@ -348,11 +467,11 @@ impl X509MaterialSource for X509Source {
 }
 
 fn build_material(
-    observation: SourceObservation,
+    material: SourceMaterial,
     generation: u64,
     crypto: &CryptoProvider,
 ) -> Result<MaterialSnapshot> {
-    let (svid, bundle_set) = observation.material?;
+    let (svid, bundle_set) = material?;
     let cert_chain = cert_chain_from_der_bytes(
         svid.cert_chain()
             .iter()
@@ -421,7 +540,6 @@ impl X509WatchSource for X509Source {
 mod tests {
     use super::*;
     use spiffe::{TrustDomain, X509BundleSet};
-    use std::sync::Mutex;
 
     fn ensure_provider() {
         crate::crypto::install_test_default();
@@ -578,7 +696,8 @@ mod tests {
             Some(Arc::new(make_bundle(td.clone()))),
         );
 
-        let mat = build_material(src.observe(), 1, &crate::crypto::test_provider()).unwrap();
+        let mat =
+            build_material(src.observe().material, 1, &crate::crypto::test_provider()).unwrap();
 
         assert_ne!(mat.certified_key.cert, []);
         assert!(!mat.roots_by_td.is_empty());
@@ -592,7 +711,8 @@ mod tests {
         let td = TrustDomain::new("example.org").unwrap();
         let src = FakeSource::new(None, Some(Arc::new(make_bundle(td))));
 
-        let err = build_material(src.observe(), 1, &crate::crypto::test_provider()).unwrap_err();
+        let err =
+            build_material(src.observe().material, 1, &crate::crypto::test_provider()).unwrap_err();
         assert!(matches!(
             err,
             Error::Source(spiffe::x509_source::X509SourceError::NoSuitableSvid)
@@ -605,7 +725,8 @@ mod tests {
 
         let src = FakeSource::new(Some(Arc::new(make_svid())), None);
 
-        let err = build_material(src.observe(), 1, &crate::crypto::test_provider()).unwrap_err();
+        let err =
+            build_material(src.observe().material, 1, &crate::crypto::test_provider()).unwrap_err();
         assert!(matches!(err, Error::NoUsableRootStores));
     }
 
@@ -956,10 +1077,7 @@ mod tests {
     )]
     async fn stalled_watcher_coalesced_revisions_and_late_subscribers_cannot_use_old_cache() {
         ensure_provider();
-        let mut fake = make_fake_source();
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        fake.gate = Some(Arc::clone(&gate));
-        let src = Arc::new(fake);
+        let (src, gate) = gated_fake_source();
         let watcher = MaterialWatcher::spawn_watching(
             Arc::clone(&src),
             TerminalSourcePolicy::RetainFinal,
@@ -967,58 +1085,398 @@ mod tests {
         )
         .unwrap();
         let (client, server) = configs_for_watcher(&watcher);
-        let peer_src = Arc::new(make_fake_source());
-        let peer_watcher = MaterialWatcher::spawn_watching(
-            peer_src,
-            TerminalSourcePolicy::RetainFinal,
-            crate::crypto::test_provider(),
-        )
-        .unwrap();
-        let (peer_client, peer_server) = configs_for_watcher(&peer_watcher);
+        let (_peer, peer_client, peer_server) = peer_configs();
         handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap();
         handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap(); // populate both verifier caches
+
+        // The source withdraws the SVID while the watcher is stalled. Nothing converts
+        // it, and the cached verifiers of revision 0 no longer authenticate.
+        src.set_svid(None);
         src.notify_update();
         let mut late = watcher.status();
         assert_eq!(late.current().source_revision, 1);
         assert_eq!(late.current().applied_revision, 0);
-        assert!(matches!(
-            watcher.current(),
-            Err(Error::PendingRevision { .. })
-        ));
+        assert!(matches!(watcher.current(), Err(Error::Source(_))));
         handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap_err();
         handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap_err();
-        src.set_svid(None);
-        src.notify_update(); // coalesced failure remains authoritative
         gate.add_permits(1);
-        late.changed().await.unwrap();
-        assert_eq!(late.current().applied_revision, 2);
+        late.changed().await.unwrap(); // the watcher publishes the blocked revision
+        assert_eq!(late.current().applied_revision, 1);
         assert!(!late.current().is_available());
+
+        // The next revision is converted by the first acquisition, ahead of the watcher.
         src.set_svid(Some(Arc::new(make_svid())));
         src.notify_update();
-        gate.add_permits(1);
-        late.changed().await.unwrap();
-        assert_eq!(late.current().applied_revision, 3);
         handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap();
         handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap();
+        assert_eq!(late.current().applied_revision, 2);
+        assert_eq!(watcher.current().unwrap().generation, 3);
 
-        // A stopped watcher must not retain the superseded Ready revision forever.
-        src.notify_update();
-        assert_eq!(late.current().source_revision, 4);
-        assert_eq!(late.current().applied_revision, 3);
+        // A stopped watcher must not retain the superseded Ready revision forever, and
+        // nothing converts after it stops.
         watcher._guard.task.abort();
-        late.changed().await.unwrap(); // task-drop guard acknowledges watcher termination
+        while late.current().refreshing {
+            late.changed().await.unwrap(); // task-drop guard acknowledges termination
+        }
+        src.notify_update();
         let stopped = late.current();
         assert!(!stopped.refreshing);
         assert!(!stopped.is_available());
         assert!(matches!(
             stopped.error.as_deref(),
             Some(Error::PendingRevision {
-                source_revision: 4,
-                applied_revision: 3,
+                source_revision: 3,
+                applied_revision: 2,
             })
         ));
         handshake(client, peer_server).unwrap_err();
         handshake(peer_client, server).unwrap_err();
+    }
+
+    /// A source whose watcher task stalls after each notification until the returned
+    /// semaphore receives a permit.
+    fn gated_fake_source() -> (Arc<FakeSource>, Arc<tokio::sync::Semaphore>) {
+        let mut fake = make_fake_source();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        fake.gate = Some(Arc::clone(&gate));
+        (Arc::new(fake), gate)
+    }
+
+    fn peer_configs() -> (
+        MaterialWatcher,
+        Arc<rustls::ClientConfig>,
+        Arc<rustls::ServerConfig>,
+    ) {
+        let peer = MaterialWatcher::spawn_watching(
+            Arc::new(make_fake_source()),
+            TerminalSourcePolicy::FailClosed,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
+        let (client, server) = configs_for_watcher(&peer);
+        (peer, client, server)
+    }
+
+    #[tokio::test]
+    async fn pending_revision_converts_inline_while_the_watcher_is_stalled() {
+        ensure_provider();
+        let (src, _gate) = gated_fake_source();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::FailClosed,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
+        let status = watcher.status();
+        let (client, server) = configs_for_watcher(&watcher);
+        let (_peer, peer_client, peer_server) = peer_configs();
+        src.notify_update();
+        tokio::task::yield_now().await; // the watcher wakes and stalls at the gate
+
+        handshake(client, peer_server).unwrap();
+        handshake(peer_client, server).unwrap();
+        assert_eq!(watcher.current().unwrap().generation, 2);
+        let current = status.current();
+        assert_eq!(current.source_revision(), 1);
+        assert_eq!(current.applied_revision(), 1);
+        assert!(current.is_available());
+        assert!(current.is_refreshing());
+        assert!(
+            status.rx.has_changed().unwrap(),
+            "an inline conversion notifies subscribers"
+        );
+    }
+
+    #[tokio::test]
+    async fn inline_conversion_failure_and_withdrawal_block_without_falling_back() {
+        ensure_provider();
+        let (src, _gate) = gated_fake_source();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::RetainFinal,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
+        let status = watcher.status();
+        let (client, server) = configs_for_watcher(&watcher);
+        let (_peer, peer_client, peer_server) = peer_configs();
+        handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap();
+        handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap();
+        let no_usable_roots = |result: Result<Arc<MaterialSnapshot>>| {
+            matches!(result, Err(Error::MaterialUnavailable(cause))
+                if matches!(cause.as_ref(), Error::NoUsableRootStores))
+        };
+
+        // Revision 1 cannot be converted: it is blocked, and revision 0 is not used.
+        src.material.lock().unwrap().2 = X509BundleSet::new();
+        src.notify_update();
+        assert!(no_usable_roots(watcher.current()));
+        assert!(no_usable_roots(watcher.current()), "still blocked");
+        handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap_err();
+        handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap_err();
+        let current = status.current();
+        assert_eq!(current.applied_revision(), 1);
+        assert!(!current.is_available());
+
+        // Revision 2 withdraws the SVID: refused before conversion, nothing is published.
+        let td = TrustDomain::new("example.org").unwrap();
+        src.material.lock().unwrap().2.add_bundle(make_bundle(td));
+        src.set_svid(None);
+        src.notify_update();
+        assert!(matches!(
+            watcher.current(),
+            Err(Error::Source(
+                spiffe::x509_source::X509SourceError::NoSuitableSvid
+            ))
+        ));
+        handshake(Arc::clone(&client), Arc::clone(&peer_server)).unwrap_err();
+        handshake(Arc::clone(&peer_client), Arc::clone(&server)).unwrap_err();
+        let current = status.current();
+        assert_eq!(current.source_revision(), 2);
+        assert_eq!(current.applied_revision(), 1);
+        assert!(!current.is_available());
+
+        // Revision 3 is usable again.
+        src.set_svid(Some(Arc::new(make_svid())));
+        src.notify_update();
+        handshake(client, peer_server).unwrap();
+        handshake(peer_client, server).unwrap();
+        assert_eq!(watcher.current().unwrap().generation, 4);
+    }
+
+    #[tokio::test]
+    async fn debug_formatting_neither_converts_nor_notifies() {
+        ensure_provider();
+        let (src, _gate) = gated_fake_source();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::FailClosed,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
+        let status = watcher.status();
+        src.notify_update();
+        tokio::task::yield_now().await; // the watcher wakes and stalls at the gate
+
+        let formatted = format!("{status:?}");
+        assert!(formatted.contains("PendingRevision"), "{formatted}");
+        assert!(!status.rx.has_changed().unwrap(), "Debug published");
+        assert_eq!(status.rx.borrow().source_revision, 0);
+        let current = status.current();
+        assert_eq!(current.applied_revision(), 1);
+        assert!(current.is_available());
+        assert!(status.rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn a_revision_first_seen_after_source_closure_converts_while_the_watcher_lives() {
+        ensure_provider();
+        for policy in [
+            TerminalSourcePolicy::RetainFinal,
+            TerminalSourcePolicy::FailClosed,
+        ] {
+            // The watcher never runs, so only the acquisition can convert the final
+            // revision, which it first observes with the source already closed.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let src = Arc::new(make_fake_source());
+            let watcher = {
+                let _entered = runtime.enter();
+                MaterialWatcher::spawn_watching(
+                    Arc::clone(&src),
+                    policy,
+                    crate::crypto::test_provider(),
+                )
+                .unwrap()
+            };
+            src.notify_update();
+            src.close_updates();
+            let current = watcher.status().current();
+            assert!(!current.is_refreshing());
+            assert_eq!(current.source_revision(), 1);
+            assert_eq!(current.applied_revision(), 1);
+            if policy == TerminalSourcePolicy::RetainFinal {
+                assert!(current.is_available());
+                assert_eq!(watcher.current().unwrap().generation, 2);
+            } else {
+                assert!(matches!(current.error(), Some(Error::SourceClosed)));
+                assert!(matches!(watcher.current(), Err(Error::SourceClosed)));
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_the_watcher_on_an_undriven_runtime_ends_refresh_for_retained_status() {
+        ensure_provider();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let src = Arc::new(make_fake_source());
+        let status = {
+            let _entered = runtime.enter();
+            let watcher = MaterialWatcher::spawn_watching(
+                Arc::clone(&src),
+                TerminalSourcePolicy::RetainFinal,
+                crate::crypto::test_provider(),
+            )
+            .unwrap();
+            watcher.status()
+            // The last watcher handle drops here; the runtime never polls the task.
+        };
+        assert!(!status.current().is_refreshing());
+        src.notify_update();
+        let current = status.current();
+        assert!(!current.is_refreshing());
+        assert_eq!(current.applied_revision(), 0, "converted after termination");
+        assert!(matches!(
+            current.error(),
+            Some(Error::PendingRevision {
+                source_revision: 1,
+                applied_revision: 0,
+                ..
+            })
+        ));
+        // The channel closed without a poll of the watcher task.
+        status.rx.has_changed().unwrap_err();
+    }
+
+    /// Counts key loads and delegates to the backend's key provider.
+    #[derive(Debug)]
+    struct CountingKeys {
+        loads: std::sync::atomic::AtomicUsize,
+    }
+    impl rustls::crypto::KeyProvider for CountingKeys {
+        fn load_private_key(
+            &self,
+            key_der: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> std::result::Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            crate::crypto::test_provider()
+                .key_provider
+                .load_private_key(key_der)
+        }
+    }
+
+    #[tokio::test]
+    async fn coalesced_updates_are_converted_once_at_the_latest_revision() {
+        static KEYS: CountingKeys = CountingKeys {
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        ensure_provider();
+        let provider = Arc::new(CryptoProvider {
+            key_provider: &KEYS,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        });
+        let (src, gate) = gated_fake_source();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::FailClosed,
+            provider,
+        )
+        .unwrap();
+        let mut status = watcher.status();
+        assert_eq!(KEYS.loads.load(Ordering::SeqCst), 1);
+        src.notify_update();
+        src.notify_update();
+        gate.add_permits(1); // one watcher wakeup for both updates
+        status.changed().await.unwrap();
+        assert_eq!(status.rx.borrow().source_revision, 2);
+        assert_eq!(
+            KEYS.loads.load(Ordering::SeqCst),
+            2,
+            "revision 1 was converted"
+        );
+        let current = status.current();
+        assert_eq!(current.source_revision(), 2);
+        assert_eq!(current.applied_revision(), 2);
+        assert_eq!(watcher.current().unwrap().generation, 3);
+        assert_eq!(KEYS.loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_late_conversion_of_an_older_revision_publishes_nothing() {
+        ensure_provider();
+        let (src, _gate) = gated_fake_source();
+        let watcher = MaterialWatcher::spawn_watching(
+            Arc::clone(&src),
+            TerminalSourcePolicy::FailClosed,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
+        let stale = src.observe();
+        src.notify_update();
+        src.notify_update();
+        assert_eq!(watcher.current().unwrap().generation, 3);
+        let mut status = watcher.status();
+        status.rx.mark_unchanged();
+
+        // A conversion of revision 0 or 1 that loses the race to revision 2.
+        for revision in [0, 1] {
+            let applied = status
+                .publisher
+                .publish(revision, src.observe().material)
+                .unwrap();
+            assert_eq!(applied.source_revision, 2);
+        }
+        let applied = status.publisher.publish(1, stale.material).unwrap();
+        assert_eq!(applied.source_revision, 2);
+        assert!(!status.rx.has_changed().unwrap());
+        assert_eq!(watcher.current().unwrap().generation, 3);
+        assert_eq!(status.current().applied_revision(), 2);
+    }
+
+    #[test]
+    fn concurrent_acquisitions_on_an_undriven_runtime_never_go_back_a_revision() {
+        use std::sync::atomic::AtomicU64;
+        const REVISIONS: u64 = 64;
+        ensure_provider();
+        // The watcher is spawned on a runtime that is never driven, so every new
+        // revision is converted by the acquisitions themselves.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let src = Arc::new(make_fake_source());
+        let watcher = {
+            let _entered = runtime.enter();
+            MaterialWatcher::spawn_watching(
+                Arc::clone(&src),
+                TerminalSourcePolicy::FailClosed,
+                crate::crypto::test_provider(),
+            )
+            .unwrap()
+        };
+        let published = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let status = watcher.status();
+                    let mut last_generation = 0;
+                    loop {
+                        let floor = published.load(Ordering::Acquire);
+                        let generation = watcher.current().unwrap().generation;
+                        assert!(generation >= last_generation, "went back a revision");
+                        assert!(generation > floor, "used a superseded revision");
+                        last_generation = generation;
+                        let current = status.current();
+                        assert!(current.applied_revision() <= current.source_revision());
+                        if floor == REVISIONS {
+                            break;
+                        }
+                    }
+                });
+            }
+            for revision in 1..=REVISIONS {
+                src.notify_update();
+                published.store(revision, Ordering::Release);
+            }
+        });
+        let current = watcher.status().current();
+        assert_eq!(current.source_revision(), REVISIONS);
+        assert_eq!(current.applied_revision(), REVISIONS);
+        assert!(current.is_available());
+        assert!(current.is_refreshing());
+        assert_eq!(watcher.current().unwrap().generation, REVISIONS + 1);
     }
 
     #[tokio::test]

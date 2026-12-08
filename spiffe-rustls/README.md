@@ -204,14 +204,20 @@ identity remains usable; it no longer receives rotations or bundle removals. Nei
 policy resurrects withdrawn, pending, expired, or failed material.
 
 The TLS material watcher runs on the Tokio runtime that is current when `build()` is
-called. If that runtime shuts down, the watcher stops and, under the default
-`FailClosed`, new handshakes fail. The handshake reports a generic rustls error, not
-the cause: use `build_with_status()` and read `TlsStatus::current().error()`, which
-reports `Error::SourceClosed`, or `Error::PendingRevision` once the source publishes
-another revision. Build the config on a runtime that outlives it. `RetainFinal` does
-not replace the watcher: it keeps the last converted revision only until the source
-publishes another revision or the SVID expires; after that, new handshakes fail and do
-not recover.
+called. It only converts new source revisions ahead of time: a handshake that finds a
+revision the watcher hasn't converted yet converts it itself. Handshakes therefore
+don't wait for the watcher to be scheduled, and a config built under a runtime that is
+entered but never driven still follows rotations. The `X509Source` needs a driven
+runtime of its own to receive them.
+
+The build-time runtime must outlive the config. If it shuts down, the watcher stops,
+which ends refresh: under the default `FailClosed`, new handshakes fail. The handshake
+reports a generic rustls error, not the cause: use `build_with_status()` and read
+`TlsStatus::current().error()`, which reports `Error::SourceClosed`, or
+`Error::PendingRevision` once the source publishes another revision. `RetainFinal`
+does not replace the watcher: it keeps the last converted revision only until the
+source publishes another revision or the SVID expires; after that, new handshakes fail
+and do not recover.
 
 ```rust
 use spiffe_rustls::{authorizer, mtls_client, TerminalSourcePolicy};
@@ -235,9 +241,10 @@ accepted response clears them. Rejections do not notify `changed()`; read them w
 `current()`. The exception is an SVID with an empty `bundle` (above): it advances the
 source revision, so `changed()` fires once the new material is applied.
 
-`current()` always reflects whether material is available now. `changed()` fires
-when the watcher publishes, so a stalled watcher can delay notifications but never
-lets old trust through. `is_refreshing()` describes the watcher's lifecycle, not
+`current()` always reflects whether material is available now: like a handshake, it
+converts a revision the watcher hasn't converted yet. `changed()` fires when material
+for a new revision is published, by the watcher or by such an acquisition, so a
+stalled watcher can delay notifications but never lets old trust through. `is_refreshing()` describes the watcher's lifecycle, not
 connectivity. A status subscription keeps a reference to the source until you drop
 it, but doesn't keep the TLS watcher alive after its configuration is dropped.
 

@@ -140,7 +140,7 @@ impl ServerCertResolverBuilder {
         self.build_with_status().map(|(resolver, _)| resolver)
     }
 
-    /// Builds the resolver and a read-only material and refresh status subscription.
+    /// Builds the resolver and a material and refresh status subscription.
     ///
     /// # Errors
     ///
@@ -247,7 +247,7 @@ impl ClientCertResolverBuilder {
         self.build_with_status().map(|(resolver, _)| resolver)
     }
 
-    /// Builds the resolver and a read-only material and refresh status subscription.
+    /// Builds the resolver and a material and refresh status subscription.
     ///
     /// # Errors
     ///

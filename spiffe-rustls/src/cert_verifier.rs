@@ -175,7 +175,7 @@ impl ServerCertVerifierBuilder {
         self.build_with_status().map(|(verifier, _)| verifier)
     }
 
-    /// Builds the verifier and a read-only material and refresh status subscription.
+    /// Builds the verifier and a material and refresh status subscription.
     ///
     /// # Errors
     ///
@@ -304,7 +304,7 @@ impl ClientCertVerifierBuilder {
         self.build_with_status().map(|(verifier, _)| verifier)
     }
 
-    /// Builds the verifier and a read-only material and refresh status subscription.
+    /// Builds the verifier and a material and refresh status subscription.
     ///
     /// # Errors
     ///
