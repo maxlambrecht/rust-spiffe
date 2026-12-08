@@ -153,8 +153,8 @@ anchor is outside the protection this library can provide.
 - Offline validation authenticates the SPIFFE subject in `sub`. It leaves
   `iat` and `iss` unchecked, including issuer format and ownership of the
   verification key. Applications relying on `iss` must establish that binding.
-  Additional private claims remain permitted. Workload API token parsing adds
-  no local temporal policy. [RFC 8725 §3.8](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.8)
+  Additional private claims remain permitted. Typed Workload API fetches add
+  no local temporal policy; `validate_jwt_token` checks `exp` (below). [RFC 8725 §3.8](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.8)
 - Workload API JWKS input is a purpose-specific JWT bundle. JWKs must have a
   `kid`; cryptographic key validity is checked by the verification backend when
   the key is used.
@@ -193,6 +193,19 @@ anchor is outside the protection this library can provide.
   unchecked raw-token fetch; the bearer token is `JwtSvid::token` on a checked
   result. spire-api's delegated `fetch_jwt_svids` applies the same audience
   rule (it takes no SPIFFE ID).
+- `validate_jwt_token` checks the agent's `ValidateJWTSVID` answer instead of
+  trusting it. After the agent accepts the token, the token's `aud` must
+  contain the requested audience (any other values are allowed, as for a
+  receiver in go-spiffe and SPIRE), it must be within its validity window under
+  the offline temporal policy above (`now < exp` and, when present,
+  `now >= nbf`, from one clock reading; a present `nbf` that offline
+  verification would reject fails closed, although `parse_insecure` accepts
+  it), and the response's required `spiffe_id` must be the token's `sub`,
+  compared as parsed SPIFFE IDs. The signature is left to the agent. go-spiffe's
+  `ValidateJWTSVID` re-parses the token with the audience and the clock in the
+  same way, with go-jose's one-minute leeway, and ignores the response. SPIRE
+  applies that leeway too, so a token in the minute after `exp` or before `nbf`
+  is accepted by the agent and rejected here.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
   responses do not partially replace SVIDs or bundles. An empty required value
