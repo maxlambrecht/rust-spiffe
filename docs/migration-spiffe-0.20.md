@@ -272,6 +272,19 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   `X509VerificationErrorKind::PathTooLong` when that is the most specific failure, and
   another path may still verify. An authority whose path length can't be read is
   skipped.
+* `svid::x509::verify_chain` uses a bundle authority as a trust anchor only while it may
+  issue certificates: its validity period covers the verification time, its
+  `BasicConstraints` has `cA=true` (a version 1 certificate may omit it), and its
+  `KeyUsage`, if present, includes `keyCertSign`. Other authorities are skipped, and
+  a chain that reaches only those fails with `X509VerificationErrorKind::UnknownIssuer`.
+  The `spiffe-rustls` verifiers apply the same rules.
+* `X509Bundle::authorities()` still returns every authority in the bundle. If you build
+  your own verifier from them, for example by adding them to a rustls `RootCertStore`
+  for a `WebPkiServerVerifier` or `WebPkiClientVerifier`, neither these anchor rules nor
+  the authority's `pathLenConstraint` apply: an expired authority still anchors paths,
+  and so does one that is not a CA.
+  Use `verify_chain` or the `spiffe-rustls` verifiers instead (`SpiffeServerCertVerifier`
+  and `SpiffeClientCertVerifier` can be used in a rustls config you build yourself).
 * `X509Svid::parse_from_der` and `parse_from_der_with_hint` check that the private key
   matches the leaf certificate's public key. A key that doesn't match, including one of
   another type or curve, fails with `X509SvidError::PrivateKeyMismatch`. A key whose

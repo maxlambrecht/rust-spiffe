@@ -144,6 +144,15 @@ impl X509Bundle {
 
     /// Returns the X.509 authorities in the bundle.
     ///
+    /// These are the bundle's contents as received, not vetted trust anchors: an
+    /// authority can be expired, not yet valid, not a CA, or not allowed to sign
+    /// certificates. To authenticate a peer, use `svid::x509::verify_chain`
+    /// (feature `x509-verify`) or the verifiers in `spiffe-rustls`. They use an
+    /// authority as a trust anchor only while it may issue certificates, and they
+    /// apply its `pathLenConstraint`. A trust store filled directly from these
+    /// authorities, such as a rustls `RootCertStore` behind a
+    /// `WebPkiServerVerifier`, skips those checks.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -153,7 +162,7 @@ impl X509Bundle {
     /// let trust_domain = TrustDomain::new("example.org")?;
     /// let bundle = X509Bundle::new(trust_domain);
     /// for authority in bundle.authorities() {
-    ///     // Use authority to verify X.509-SVID signatures
+    ///     // The authority's DER-encoded certificate.
     ///     let _cert_bytes = authority.as_bytes();
     /// }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
