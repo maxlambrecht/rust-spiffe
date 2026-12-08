@@ -62,9 +62,22 @@ pub(crate) type JwtFetchTestHook = Arc<
 
 /// Client for the SPIFFE Workload API.
 ///
-/// Provides one-shot calls and streaming updates for X.509 and JWT SVIDs and bundles.
-/// For an always-up-to-date, shareable source of X.509 material with automatic reconnection,
-/// see [`crate::X509Source`].
+/// Makes single requests and opens streams for X.509 and JWT SVIDs and bundles, without
+/// caching or reconnecting. For material that is kept current, use
+/// [`X509Source`](crate::X509Source) or [`JwtSource`](crate::JwtSource).
+///
+/// ```no_run
+/// # #[cfg(feature = "workload-api-x509")]
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// use spiffe::WorkloadApiClient;
+///
+/// // Or `connect_to("unix:/tmp/spire-agent/public/api.sock")`.
+/// let client = WorkloadApiClient::connect_env().await?;
+/// let context = client.fetch_x509_context().await?;
+/// println!("{} SVIDs", context.svids().len());
+/// # Ok(())
+/// # }
+/// ```
 #[cfg_attr(not(all(test, feature = "jwt")), derive(Debug))]
 #[derive(Clone)]
 pub struct WorkloadApiClient {

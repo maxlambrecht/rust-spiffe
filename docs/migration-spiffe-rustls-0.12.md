@@ -63,8 +63,17 @@ rustls::crypto::ring::default_provider()
     .expect("no process-default crypto provider is installed yet");
 ```
 
-[Upgrading from 0.11 with ring](../spiffe-rustls/README.md#upgrading-from-011-with-ring)
-in the README walks through the cases.
+`spiffe-rustls` itself looks only at its own features: with its default `aws-lc-rs`
+feature it uses aws-lc-rs even when `rustls` also has ring, unless a provider is passed
+to the builder or installed as the process default. If something also enables
+`spiffe-rustls`'s own `ring` feature, its builders return `Error::AmbiguousCryptoProvider`
+until you do one of the two.
+
+To keep aws-lc-rs out of the build instead, depend on `spiffe-rustls` with
+`default-features = false, features = ["ring"]`. That removes only the aws-lc-rs that
+`spiffe-rustls` adds: a default `rustls = "0.23"` dependency, or another crate that depends
+on `spiffe-rustls` with default features, still brings it in. Run the `cargo tree` command
+again to check.
 
 ### The provider is chosen per configuration
 
@@ -398,7 +407,7 @@ built-in configurations. Your configuration must:
 
 If you used `config_customizer` in 0.11 to replace the verifier or resolver, or to turn
 resumption back on, build your own configuration with these pieces instead. See
-[Verifiers and resolvers for your own configuration](../spiffe-rustls/README.md#verifiers-and-resolvers-for-your-own-configuration).
+[Your own rustls configuration](../spiffe-rustls/README.md#your-own-rustls-configuration).
 
 ### Other builder changes
 

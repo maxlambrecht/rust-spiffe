@@ -236,7 +236,7 @@ impl ClientConfigBuilder {
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let source = spiffe::X509Source::new().await?;
     /// let config = mtls_client(source, authorizer::any())
-    ///     .alpn_protocols([b"h2"])
+    ///     .alpn_protocols(["h2"])
     ///     .build()?;
     /// # Ok(())
     /// # }

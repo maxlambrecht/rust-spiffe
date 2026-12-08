@@ -1,4 +1,4 @@
-# Workload API source startup policy
+# Workload API startup
 
 `X509SourceBuilder::build()` and `JwtSourceBuilder::build()` wait for accepted
 initial material before publishing a source or spawning its supervisor. The
@@ -96,9 +96,7 @@ task, is cancellation-safe. No source supervisor exists before accepted initial
 material, and source-owned work (client creation, the stream, and backoff timers)
 is dropped with the future. This does not guarantee the immediate termination of
 dependency-owned transport workers, such as connection tasks spawned by the gRPC
-stack, or of tasks spawned by custom factories. The existing cancellation-aware
-supervisor setup, shared shutdown join ownership, and pre-first-poll closure guard
-are unchanged.
+stack, or of tasks spawned by custom factories.
 
 ## Application-managed retries
 

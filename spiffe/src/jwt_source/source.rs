@@ -138,18 +138,35 @@ impl JwtSourceUpdates {
     }
 }
 
-/// Live source of JWT bundles from the SPIFFE Workload API.
+/// JWT bundles from the Workload API, kept current, and JWT-SVIDs fetched on demand.
 ///
-/// `JwtSource` performs an initial sync before returning from [`JwtSource::new`] or
-/// [`JwtSourceBuilder::build`]. Updates are applied atomically and material changes are
-/// signaled via [`JwtSource::updated`]. Malformed and over-limit updates are rejected and
-/// retain the current bundles and revision. A response with an empty `bundles` map is
-/// also rejected (Workload API §4.5), but drops the held bundles (§4.4): the source then holds an
-/// empty set, so JWT-SVID validation fails closed until a valid complete response arrives. A
-/// zero-length value in the map is rejected the same way and drops the held bundle of its
-/// trust domain only.
-/// Read [`JwtSource::state`] to see the latest rejection and count since the last accepted
-/// response, including when the bundle revision stays the same.
+/// Construction waits for the first JWT bundles. After that, a background task follows
+/// bundle rotations and reconnects with backoff, and the getters return the current
+/// bundles without waiting. Clones share that task. JWT-SVIDs are not streamed: each
+/// [`JwtSource::fetch_jwt_svid`] call asks the agent for one with the given audience.
+///
+/// ```no_run
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// use spiffe::JwtSource;
+/// use std::time::Duration;
+///
+/// let source = JwtSource::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
+/// let svid = source.fetch_jwt_svid(&["https://api.example.org"]).await?;
+/// let bearer_token: &str = svid.token();
+/// # let _ = bearer_token;
+/// source.shutdown().await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A ready source holds JWT bundles; it does not mean the workload can be issued a
+/// JWT-SVID. [`JwtSource::updated`] signals bundle changes, and [`JwtSource::state`]
+/// returns one coherent revision with its withdrawal reason and the latest rejection.
+///
+/// # Startup
 ///
 /// During initial sync, `InvalidArgument` from the client factory or the
 /// material stream RPC fails construction without retry. `Unimplemented`
@@ -164,14 +181,21 @@ impl JwtSourceUpdates {
 ///
 /// [SPIFFE Workload Endpoint §6]: https://github.com/spiffe/spiffe/blob/88f6cddc4a6ab7998d9664f692fced0290d18f53/standards/SPIFFE_Workload_Endpoint.md#6-error-codes
 ///
-/// The source automatically:
-/// - Maintains a cached view of the latest JWT bundles
-/// - Handles bundle rotation transparently
-/// - Reconnects with exponential backoff on transient failures
-/// - Validates resource limits before publishing updates
+/// # Updates, rejections and withdrawal
 ///
-/// Unlike X.509 SVIDs which are streamed continuously, JWT SVIDs are fetched on-demand
-/// with specific audiences. Use [`JwtSource::fetch_jwt_svid`] to fetch JWT SVIDs as needed.
+/// Updates are applied atomically. `PermissionDenied` on the bundle stream withdraws the
+/// bundles until a valid complete response reauthorizes it; a denied JWT-SVID fetch does
+/// not.
+///
+/// Malformed and over-limit updates are rejected and retain the current bundles and
+/// revision. A response with an empty `bundles` map is also rejected (Workload API §4.5),
+/// but drops the held bundles (§4.4): the source then holds an empty set, so JWT-SVID
+/// validation fails closed until a valid complete response arrives. A zero-length value in
+/// the map is rejected the same way and drops the held bundle of its trust domain only.
+/// Read [`JwtSource::state`] to see the latest rejection and count since the last accepted
+/// response, including when the bundle revision stays the same.
+///
+/// # Shutdown
 ///
 /// Use [`JwtSource::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`JwtSource::shutdown_with_timeout`] for an explicit one.

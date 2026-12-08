@@ -1,115 +1,106 @@
-//! Client library for the [SPIFFE Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md),
-//! with experimental bindings for the [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md).
+//! Core SPIFFE identity types, Workload API sources, and experimental Broker API bindings.
 //!
-//! Provides standards-compliant access to SPIFFE identities and trust material.
-//! Supports fetching and watching X.509 and JWT SVIDs and trust bundles using
-//! strongly typed APIs aligned with the SPIFFE specifications.
+//! The crate fetches a workload's X.509-SVIDs, JWT-SVIDs and trust bundles from a
+//! [SPIFFE Workload API] endpoint, such as a SPIRE agent, and keeps them current as they
+//! rotate. The identity types ([`SpiffeId`], [`TrustDomain`], [`X509Svid`], [`JwtSvid`] and
+//! the bundles) also work without the Workload API.
 //!
-//! ## Quick Start
+//! It does not do TLS: [`spiffe-rustls`] builds rustls configurations from an
+//! [`X509Source`].
 //!
-//! For X.509-based workloads, use [`X509Source`] (requires the `x509-source` feature):
+//! # Quick start
+//!
+//! [`X509Source`] (feature `x509-source`) connects to the endpoint in
+//! `SPIFFE_ENDPOINT_SOCKET`, waits for the first SVID, and follows rotations in the
+//! background.
 //!
 //! ```no_run
 //! # #[cfg(feature = "x509-source")]
 //! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! use spiffe::{BundleSource, TrustDomain, X509Source};
+//! use std::time::Duration;
 //!
-//! let source = X509Source::new().await?;
-//! let _svid = source.svid()?;
-//! let trust_domain = TrustDomain::try_from("example.org")?;
-//! let _bundle = source
+//! // `X509Source::new()` waits for the agent with no timeout, as go-spiffe's
+//! // `workloadapi.NewX509Source` does. This fails after 30 seconds instead.
+//! let source = X509Source::builder()
+//!     .initial_sync_timeout(Duration::from_secs(30))
+//!     .build()
+//!     .await?;
+//!
+//! let svid = source.svid()?;
+//! println!("I am {}", svid.spiffe_id());
+//!
+//! let trust_domain = TrustDomain::new("example.org")?;
+//! let bundle = source
 //!     .bundle_for_trust_domain(&trust_domain)?
-//!     .ok_or("missing bundle")?;
+//!     .ok_or("no bundle for example.org")?;
+//! println!("{} X.509 authorities", bundle.authorities().len());
+//!
+//! source.shutdown().await?;
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! For JWT-based workloads, use [`JwtSource`] (requires the `jwt-source` feature):
+//! [`JwtSource`] (feature `jwt-source`) keeps the JWT bundles current and fetches JWT-SVIDs
+//! on demand:
 //!
 //! ```no_run
 //! # #[cfg(feature = "jwt-source")]
 //! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! use spiffe::{BundleSource, TrustDomain, JwtSource};
+//! use spiffe::JwtSource;
 //!
 //! let source = JwtSource::new().await?;
-//! let _jwt_svid = source.fetch_jwt_svid(&["service-a", "service-b"]).await?;
-//! let trust_domain = TrustDomain::try_from("example.org")?;
-//! let _bundle = source
-//!     .bundle_for_trust_domain(&trust_domain)?
-//!     .ok_or("missing bundle")?;
+//! let svid = source.fetch_jwt_svid(&["https://api.example.org"]).await?;
+//! let bearer_token: &str = svid.token();
+//! # let _ = bearer_token;
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! For direct Workload API access, use [`WorkloadApiClient`] (requires a `workload-api-*` feature):
+//! # Where to look
 //!
-//! ```no_run
-//! # #[cfg(feature = "workload-api-jwt")]
-//! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! use spiffe::WorkloadApiClient;
+//! | To | Use | Feature |
+//! |----|-----|---------|
+//! | Keep X.509-SVIDs and bundles current | [`X509Source`], [`x509_source`] | `x509-source` |
+//! | Keep JWT bundles current and fetch JWT-SVIDs | [`JwtSource`], [`jwt_source`] | `jwt-source` |
+//! | Make single Workload API requests or open streams | [`WorkloadApiClient`] | `workload-api` |
+//! | Validate a JWT-SVID received from a peer | [`JwtSvid::parse_and_validate`], or [`WorkloadApiClient::validate_jwt_token`] | a `jwt-verify-*` feature, or `workload-api-jwt` |
+//! | Verify an X.509-SVID chain outside rustls | [`svid::x509::verify_chain`] | `x509-verify` |
+//! | Parse and compare identities | [`SpiffeId`], [`TrustDomain`] | none |
 //!
-//! let client = WorkloadApiClient::connect_env().await?;
-//! let _jwt_svid = client.fetch_jwt_svid(&["audience"]).await?;
-//! # Ok(())
-//! # }
-//! ```
+//! The [`x509_source`] and [`jwt_source`] module documentation and the
+//! [Workload API startup] guide describe startup, retries and timeouts. The
+//! [Observability] guide says what the sources log and count.
 //!
-//! ## Feature Matrix
+//! # Feature flags
 //!
-//! The crate has **no default features** — everything is opt-in.
+//! No feature is on by default. Each row includes the features it names.
 //!
-//! Most users should enable `x509-source` (for X.509 workloads), `jwt-source` (for JWT workloads),
-//! or a `workload-api-*` bundle (for direct Workload API access). The granular features exist to
-//! let you minimize dependency surface when you only need X.509 or only need JWT.
+//! | Feature | Enables |
+//! |---------|---------|
+//! | `x509-source` | [`X509Source`]. Includes `workload-api-x509` |
+//! | `jwt-source` | [`JwtSource`]. Includes `workload-api-jwt` |
+//! | `workload-api` | [`WorkloadApiClient`] with X.509 and JWT calls: `workload-api-x509` plus `workload-api-jwt` |
+//! | `workload-api-x509`, `workload-api-jwt` | [`WorkloadApiClient`] with one of the two. Each includes `workload-api-core` and `x509` or `jwt` |
+//! | `x509` | [`X509Svid`], [`X509Bundle`] and DER parsing. No async runtime |
+//! | `jwt` | [`JwtSvid`], [`JwtBundle`] and token parsing, without signature verification |
+//! | `x509-verify` | [`svid::x509::verify_chain`]. Includes `x509`; adds `rustls-webpki` with no crypto backend |
+//! | `jwt-verify-rust-crypto` | [`JwtSvid::parse_and_validate`] with the `RustCrypto` backend. Includes `jwt` |
+//! | `jwt-verify-aws-lc-rs` | The same with `aws-lc-rs` |
+//! | `logging` | Diagnostics through `log` |
+//! | `tracing` | Diagnostics through `tracing`. Includes `logging`; with both, events go through `tracing` only |
+//! | `transport`, `transport-grpc` | Endpoint parsing alone; the gRPC connector |
+//! | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing |
+//! | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API] bindings ([`broker_api`]) |
 //!
-//! | Feature | Description |
-//! |---------|-------------|
-//! | `x509` | X.509 SVID and bundle types + parsing (gates heavy ASN.1/X.509 deps) |
-//! | `x509-verify` | Peer X.509-SVID chain verification (`svid::x509::verify_chain`) with `rustls-webpki`; the caller supplies the signature algorithms |
-//! | `transport` | Endpoint parsing (no runtime deps) |
-//! | `transport-grpc` | gRPC connector |
-//! | `jwt` | JWT SVID and bundle types + parsing |
-//! | `jwt-verify-rust-crypto` | Offline JWT verification (rust-crypto backend) |
-//! | `jwt-verify-aws-lc-rs` | Offline JWT verification (aws-lc-rs backend) |
-//! | `logging` | Log-based observability |
-//! | `tracing` | Tracing-based observability |
+//! Enable at most one `jwt-verify-*` backend: enabling both does not compile. A library
+//! should leave the choice to the application.
 //!
-//! The two `jwt-verify-*` backends are mutually exclusive: enabling both fails to compile.
-//! Libraries should not enable a `jwt-verify-*` backend; leave it to the application.
-//!
-//! ### Workload API bundles
-//!
-//! These features enable the async Workload API client (`WorkloadApiClient`). Choose the smallest
-//! bundle that matches your use case:
-//!
-//! | Feature | Includes |
-//! |---------|----------|
-//! | `workload-api-x509` | Workload API client + X.509 support (no JWT) |
-//! | `workload-api-jwt` | Workload API client + JWT support (no X.509) |
-//! | `workload-api` | Workload API client with both X.509 + JWT support |
-//!
-//! ### Advanced / compositional
-//!
-//! | Feature | Description |
-//! |---------|-------------|
-//! | `workload-api-core` | Workload API infrastructure only (transport/proto/client plumbing; no X.509/JWT parsing/types) |
-//! | `x509-source` | High-level X.509 watcher/caching built on the Workload API |
-//! | `jwt-source` | High-level JWT watcher/caching built on the Workload API |
-//!
-//! ### Experimental
-//!
-//! | Feature | Description |
-//! |---------|-------------|
-//! | `broker-api` | SPIFFE Broker API bindings: generated client and messages, the security-header interceptor, and workload-reference helpers |
-//! | `broker-api-server` | `broker-api` plus the generated server trait and service, for a provider or for a fake provider in a broker's tests |
-//!
-//! **Notes:**
-//!
-//! - The `x509` feature gates heavy X.509 parsing dependencies.
-//! - For direct Workload API usage, use `workload-api-x509` or `workload-api-jwt` when you only need one,
-//!   and `workload-api` when you need both.
-//!
-//! For advanced configuration, see the [`x509_source`] and [`jwt_source`] modules.
+//! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md
+//! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md
+//! [`spiffe-rustls`]: https://docs.rs/spiffe-rustls
+//! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/workload-api-startup.md
+//! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/observability.md
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -172,45 +163,58 @@ pub mod jwt_source;
 pub mod fuzzing;
 
 // Core identifiers
+#[doc(inline)]
 pub use crate::spiffe_id::{SpiffeId, SpiffeIdError, TrustDomain};
 
 // Shared errors
 #[cfg(feature = "jwt")]
+#[doc(inline)]
 pub use crate::error::JsonError;
 
 // SVIDs
 #[cfg(feature = "jwt")]
+#[doc(inline)]
 pub use crate::svid::jwt::{JwtSvid, JwtSvidError, JwtSvidJsonError, JwtSvidJsonErrorKind};
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+#[doc(inline)]
 pub use crate::svid::jwt::{JwtVerificationError, JwtVerificationErrorKind};
 #[cfg(feature = "x509-verify")]
+#[doc(inline)]
 pub use crate::svid::x509::{
     VerifiedX509Svid, X509KeyPurpose, X509VerificationError, X509VerificationErrorKind,
     X509VerifyOptions,
 };
 #[cfg(feature = "x509")]
+#[doc(inline)]
 pub use crate::svid::x509::{X509Svid, X509SvidError};
 
 // Bundles
 #[cfg(feature = "jwt")]
+#[doc(inline)]
 pub use crate::bundle::jwt::{JwtBundle, JwtBundleError, JwtBundleSet};
 #[cfg(feature = "x509")]
+#[doc(inline)]
 pub use crate::bundle::x509::{X509Bundle, X509BundleError, X509BundleSet};
 
 // Certificate and private key types
 #[cfg(feature = "x509")]
+#[doc(inline)]
 pub use crate::cert::{Certificate, PrivateKey};
 
 // Source traits
+#[doc(inline)]
 pub use crate::bundle::BundleSource;
+#[doc(inline)]
 pub use crate::svid::SvidSource;
 
 // Workload API - Common types
 //
 // WorkloadApiClient and X509Context. Available with `workload-api` feature.
 #[cfg(feature = "workload-api-x509")]
+#[doc(inline)]
 pub use crate::workload_api::X509Context;
 #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
+#[doc(inline)]
 pub use crate::workload_api::{InterceptorFn, WorkloadApiClient, WorkloadApiError};
 
 // X.509 Source
@@ -220,6 +224,7 @@ pub use crate::workload_api::{InterceptorFn, WorkloadApiClient, WorkloadApiError
 // `X509`-prefixed names (mirroring the `Jwt`-prefixed JWT aliases) so the two sources do not
 // collide at the crate root; the unprefixed names remain available via the [`x509_source`] module.
 #[cfg(feature = "x509-source")]
+#[doc(inline)]
 pub use crate::x509_source::{
     ResourceLimits as X509ResourceLimits, X509Source, X509SourceBuilder, X509SourceError,
     X509SourceUpdates,
@@ -232,6 +237,7 @@ pub use crate::x509_source::{
 // `Jwt`-prefixed names (mirroring the `X509`-prefixed X.509 aliases) so the two sources do not
 // collide at the crate root; the unprefixed names remain available via the [`jwt_source`] module.
 #[cfg(feature = "jwt-source")]
+#[doc(inline)]
 pub use crate::jwt_source::{
     JwtSource, JwtSourceBuilder, JwtSourceError, JwtSourceUpdates,
     ResourceLimits as JwtResourceLimits,

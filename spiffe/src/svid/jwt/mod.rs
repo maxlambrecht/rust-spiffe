@@ -6,6 +6,26 @@
 //! (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`) for
 //! `JwtSvid::parse_and_validate`.
 //!
+//! ## Verification modes
+//!
+//! | | Parse only | Agent validation | Local validation |
+//! | --- | --- | --- | --- |
+//! | Entry point | [`JwtSvid::parse_insecure`], [`JwtSvid::from_workload_api_token`], the Workload API fetches | `WorkloadApiClient::validate_jwt_token` | `JwtSvid::parse_and_validate` |
+//! | Authentication | None: structure only | The Workload API endpoint verifies the signature; the client parses the submitted token and checks its audience, validity times and subject | Signature, expected audience and validity times, against a trusted JWT bundle |
+//! | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` | Parsed | Parsed after the agent accepts the token | Verified by both backend features |
+//! | `ES512` | Parsed | Parsed after the agent accepts the token | Rejected by both backend features |
+//! | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` and every other algorithm name | Rejected | Rejected by the local parser | Rejected |
+//! | `kid` | Required string | Required by the local parser | Required, and used to select the key |
+//! | `exp` | Required integer Unix seconds in the parser's date range | The same, for the submitted token | The same, and enforced |
+//!
+//! The current JWT-SVID profile lists ES512 and the ML-DSA algorithms and makes `kid`
+//! optional, and JWT `NumericDate` permits fractional seconds. The table describes this
+//! crate's limits, so an agent can accept a token that the client then rejects. See
+//! [JWT-SVID §§2–3] and [RFC 7519 §2].
+//!
+//! [JWT-SVID §§2–3]: https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md#2-jose-header
+//! [RFC 7519 §2]: https://www.rfc-editor.org/rfc/rfc7519.html#section-2
+//!
 //! ## Input-size limits
 //!
 //! Parse-only APIs (including Workload API token parsing) and offline

@@ -1,24 +1,25 @@
-//! Client bindings for SPIRE gRPC APIs.
+//! Client for the SPIRE agent's Delegated Identity API.
 //!
-//! Provides wrappers around SPIRE's gRPC APIs (generated from protobuf)
-//! with strongly-typed request helpers.
+//! The [Delegated Identity API] lets an authorized workload, such as a proxy or a node
+//! agent, obtain X.509-SVIDs, JWT-SVIDs and bundles on behalf of other workloads on the
+//! same node. [`DelegatedIdentityClient`] wraps it and returns the types of the
+//! [`spiffe`] crate. This is the only SPIRE API the crate covers.
 //!
-//! SPIRE exposes multiple gRPC APIs over a local endpoint (typically a Unix domain socket).
-//! High-level clients accept a pre-built `tonic::transport::Channel` for
-//! explicit transport configuration (timeouts, TLS, interceptors, etc).
+//! The API is served on the agent's admin socket (`admin_socket_path` in the agent
+//! configuration), not on the Workload API socket, and only to workloads listed in the
+//! agent's `authorized_delegates`. The crate emits no logs: every failure is returned as an
+//! error or a stream item.
 //!
-//! ## Quick start
+//! # Quick start
 //!
 //! ```no_run
 //! use spire_api::{DelegatedIdentityClient, DelegateAttestationRequest};
 //! use spire_api::selectors;
 //!
 //! # async fn demo() -> Result<(), spire_api::DelegatedIdentityError> {
-//! // Connect using the SPIRE_ADMIN_ENDPOINT_SOCKET environment variable
+//! // Reads the socket from SPIRE_ADMIN_ENDPOINT_SOCKET, or use
+//! // `connect_to("unix:/tmp/spire-agent/private/admin.sock")`.
 //! let client = DelegatedIdentityClient::connect_env().await?;
-//!
-//! // Or connect to a specific endpoint
-//! // let client = DelegatedIdentityClient::connect_to("unix:///tmp/spire-agent/public/admin.sock").await?;
 //!
 //! let request = DelegateAttestationRequest::for_selectors(vec![
 //!     selectors::Selector::Unix(selectors::Unix::Uid(selectors::UnixId::new(1000))),
@@ -34,10 +35,17 @@
 //! # }
 //! ```
 //!
-//! ## Generated protobuf types
+//! # Main types
 //!
-//! Protobuf-generated types are available under [`pb`]. Most users should not need to use these
-//! directly, but they are exposed for advanced use-cases.
+//! * [`DelegatedIdentityClient`]: the client. `fetch_*` methods make one request,
+//!   `stream_*` methods follow updates.
+//! * [`DelegateAttestationRequest`]: names the workload, by [`selectors`] or by PID.
+//! * [`DelegatedX509Svids`]: every X.509-SVID of a workload and the trust domains it
+//!   federates with.
+//! * [`pb`]: the generated protobuf types, for callers that need the raw messages.
+//!
+//! [Delegated Identity API]: https://spiffe.io/docs/latest/deploying/spire_agent/#delegated-identity-api
+//! [`spiffe`]: https://docs.rs/spiffe
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -114,7 +122,6 @@ pub mod pb {
 
 mod protobuf_debug;
 
-/// SPIRE Agent API clients.
 pub mod agent;
 
 /// Selector types used by SPIRE APIs.
@@ -130,6 +137,7 @@ pub mod prelude {
     pub use crate::selectors;
 }
 
+#[doc(inline)]
 pub use agent::delegated_identity::{
     DelegateAttestationRequest, DelegateAttestationRequestError, DelegatePid, DelegateSelectors,
     DelegatedIdentityClient, DelegatedIdentityError, DelegatedX509Svids,

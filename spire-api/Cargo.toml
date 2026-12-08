@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/spire-api"
 readme = "README.md"
-description = "Rust gRPC client for the SPIRE APIs"
+description = "Client for the SPIRE agent's Delegated Identity API"
 categories = ["authentication", "network-programming"]
 keywords = ["spiffe", "spire", "identity", "authentication", "grpc"]
 # An allow-list, so the spire-api-sdk submodule (codegen input only) is not

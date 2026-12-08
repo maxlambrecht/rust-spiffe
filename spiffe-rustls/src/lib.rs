@@ -1,16 +1,11 @@
-//! # spiffe-rustls
+//! SPIFFE-based mutual TLS integration for rustls.
 //!
-//! `spiffe-rustls` integrates [`rustls`] with SPIFFE/SPIRE using a live
-//! [`spiffe::X509Source`] (SPIFFE Workload API).
-//!
-//! Provides builders for [`rustls::ClientConfig`] and
-//! [`rustls::ServerConfig`] backed by an `X509Source`. When the SPIRE
-//! agent rotates X.509 SVIDs or trust bundles, **new TLS handshakes automatically
-//! use the updated material**, without restarting the application.
-//!
-//! Focuses on TLS authentication and **connection-level authorization
-//! via SPIFFE IDs**, while delegating all cryptography and TLS mechanics to
-//! `rustls`.
+//! The crate builds [`rustls::ClientConfig`] and [`rustls::ServerConfig`] values from a
+//! [`spiffe::X509Source`]. A configuration presents the workload's X.509-SVID, verifies the
+//! peer's chain against the bundle of the peer's trust domain, and accepts the peer only if
+//! an [`Authorizer`] you supply accepts its SPIFFE ID. Each new handshake uses the source's
+//! current SVID and bundles, so rotation needs no restart. Cryptography and the TLS
+//! protocol are left to [`rustls`].
 //!
 //! ## Quick start
 //!
@@ -112,9 +107,9 @@
 //!
 //! ## Behavior
 //!
-//! When SPIFFE federation is configured, the crate automatically selects the correct
-//! trust domain bundle based on the peer's SPIFFE ID. Authorization is applied **after**
-//! cryptographic verification succeeds.
+//! A peer is verified against the bundle of the trust domain in its SPIFFE ID, so
+//! federation needs no configuration here. Authorization runs after the chain has been
+//! verified.
 //!
 //! Every peer-authenticating builder requires an explicit [`Authorizer`]; there is no
 //! implicit default. Use [`authorizer::exact`], [`authorizer::id_prefix`] or
@@ -248,6 +243,7 @@ mod verifier;
 pub mod fuzzing;
 
 // Public re-exports
+#[doc(inline)]
 pub use authorizer::{Authorizer, PeerContext, PeerRole};
 pub use cert_resolver::{ClientCertResolverBuilder, ServerCertResolverBuilder};
 pub use cert_verifier::{ClientCertVerifierBuilder, ServerCertVerifierBuilder};
@@ -268,7 +264,8 @@ pub use spiffe::{SpiffeId, TrustDomain};
 pub use trust_domain_entry::TrustDomainEntry;
 pub use verifier::{peer_spiffe_id, SpiffeClientCertVerifier, SpiffeServerCertVerifier};
 
-/// Builds one-way TLS client configurations from a live SPIFFE source.
+/// Starts a TLS client configuration that authorizes the server and presents no
+/// certificate.
 ///
 /// Uses the same server verification, authorization, and source policies as
 /// [`mtls_client`], without presenting a client certificate. The `authorizer`
@@ -304,7 +301,8 @@ pub fn tls_client<A: Authorizer>(source: spiffe::X509Source, authorizer: A) -> C
     ClientConfigBuilder::without_client_auth(source, authorizer)
 }
 
-/// Builds one-way TLS server configurations from a live SPIFFE source.
+/// Starts a TLS server configuration that presents the workload's X.509-SVID and
+/// requests no client certificate.
 ///
 /// The server presents its current X.509 SVID. It does not request a client
 /// certificate. Use [`mtls_server`] to authenticate clients by SPIFFE ID.
@@ -313,7 +311,8 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
     TlsServerConfigBuilder::new(source)
 }
 
-/// Constructor for the mTLS client builder.
+/// Starts an mTLS client configuration that presents the workload's X.509-SVID and
+/// authorizes the server.
 ///
 /// The `authorizer` decides which server SPIFFE IDs are accepted and is required.
 /// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
@@ -365,7 +364,8 @@ pub fn mtls_client<A: Authorizer>(
     ClientConfigBuilder::new(source, authorizer)
 }
 
-/// Constructor for the mTLS server builder.
+/// Starts an mTLS server configuration that presents the workload's X.509-SVID and
+/// requires and authorizes a client certificate.
 ///
 /// The `authorizer` decides which client SPIFFE IDs are accepted and is required.
 /// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.

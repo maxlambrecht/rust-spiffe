@@ -417,7 +417,7 @@ rebuilt. Your current checks map as follows:
 | Any other pin, for example on a DNS SAN | `authorizer::from_fn`, reading `peer.leaf()` |
 
 The configuration must disable session resumption and use the verifier's crypto provider;
-[Verifiers and resolvers for your own configuration](../spiffe-rustls/README.md#verifiers-and-resolvers-for-your-own-configuration)
+[Your own rustls configuration](../spiffe-rustls/README.md#your-own-rustls-configuration)
 has an example. The client-certificate verifier sends no CA names in the certificate
 request, where `WebPkiClientVerifier` sends the subjects of its roots; SPIFFE clients don't
 need them. This route needs an `X509Source`.
