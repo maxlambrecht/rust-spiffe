@@ -244,9 +244,11 @@ pub(crate) fn get_x509_extension<'a>(
     }
 }
 
-pub(crate) fn extract_spiffe_ids_from_uri_san(
+/// Returns the SPIFFE ID in the certificate's only URI SAN, or `None` if that URI isn't a
+/// SPIFFE ID or there is no URI SAN. A second URI SAN of any scheme is an error.
+pub(crate) fn extract_spiffe_id_from_uri_san(
     cert: &X509Certificate<'_>,
-) -> Result<Vec<SpiffeId>, CertificateError> {
+) -> Result<Option<SpiffeId>, CertificateError> {
     let ext = get_x509_extension(cert, &oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME)?;
 
     let san = match ext {
@@ -265,8 +267,7 @@ pub(crate) fn extract_spiffe_ids_from_uri_san(
         }
     };
 
-    // Conservative preallocation. Usually 0–1 in practice.
-    let mut ids = Vec::new();
+    let mut id = None;
 
     let mut uri_count = 0usize;
     for name in &san.general_names {
@@ -300,8 +301,8 @@ pub(crate) fn extract_spiffe_ids_from_uri_san(
         }
 
         // Strict: any SPIFFE-scheme URI must parse as a valid SPIFFE ID.
-        ids.push(SpiffeId::new(uri)?);
+        id = Some(SpiffeId::new(uri)?);
     }
 
-    Ok(ids)
+    Ok(id)
 }

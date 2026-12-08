@@ -4,7 +4,7 @@
 
 use crate::cert::error::{CertificateError, Pkcs8DecodeError, PrivateKeyError};
 use crate::cert::parsing::{
-    extract_spiffe_ids_from_uri_san, parse_der_encoded_bytes_as_x509_certificate,
+    extract_spiffe_id_from_uri_san, parse_der_encoded_bytes_as_x509_certificate,
 };
 use crate::SpiffeId;
 use pkcs8::PrivateKeyInfoRef;
@@ -141,14 +141,5 @@ pub fn spiffe_id_from_der(der: &[u8]) -> Result<SpiffeId, CertificateError> {
 pub(crate) fn extract_single_spiffe_id_from_uri_san(
     cert: &x509_parser::certificate::X509Certificate<'_>,
 ) -> Result<SpiffeId, CertificateError> {
-    let mut ids = extract_spiffe_ids_from_uri_san(cert)?.into_iter();
-
-    let Some(first) = ids.next() else {
-        return Err(CertificateError::MissingSpiffeId);
-    };
-    if ids.next().is_some() {
-        return Err(CertificateError::MultipleSpiffeIds);
-    }
-
-    Ok(first)
+    extract_spiffe_id_from_uri_san(cert)?.ok_or(CertificateError::MissingSpiffeId)
 }

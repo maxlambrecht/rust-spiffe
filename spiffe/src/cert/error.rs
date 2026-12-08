@@ -101,18 +101,21 @@ pub enum CertificateError {
 
     /// The certificate contains more than one URI SAN that parses as a SPIFFE ID.
     ///
-    /// Kept for compatibility with callers that match this variant specifically.
+    /// Never returned: a second URI SAN of any scheme returns
+    /// [`MultipleUriSanEntries`](Self::MultipleUriSanEntries).
+    #[deprecated(since = "0.20.0", note = "never returned; see `MultipleUriSanEntries`")]
     #[error("certificate contains multiple SPIFFE IDs in URI SAN")]
     MultipleSpiffeIds,
 
-    /// The certificate has too many URI SAN entries to process safely.
+    /// Reported a URI SAN entry count over a limit. No such limit is applied any more.
+    ///
+    /// Never returned: a second URI SAN of any scheme returns
+    /// [`MultipleUriSanEntries`](Self::MultipleUriSanEntries).
+    #[deprecated(since = "0.20.0", note = "never returned; see `MultipleUriSanEntries`")]
     #[error("certificate has too many URI SAN entries (max {max})")]
     #[non_exhaustive]
     TooManyUriSanEntries {
-        /// Maximum number of URI SAN entries that will be inspected before aborting.
-        ///
-        /// This bound exists to prevent excessive resource usage when processing
-        /// malformed or adversarial certificates.
+        /// The URI SAN entry limit. Unused, because the variant is never returned.
         max: usize,
     },
 

@@ -152,9 +152,10 @@ impl std::fmt::Display for UnixPid {
 /// An error indicating that a process ID is zero.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, thiserror::Error)]
 #[error("Unix PID must be greater than zero")]
+#[non_exhaustive]
 pub struct InvalidUnixPid;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 /// Represents SPIFFE identity selectors based on Unix process-related attributes.
 pub enum Unix {

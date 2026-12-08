@@ -2026,3 +2026,26 @@ async fn validate_jwt_accepts_token_already_valid_or_without_not_before() {
         );
     }
 }
+
+/// Every public stream is `Send + Unpin`, so it can be moved into `tokio::spawn` and
+/// polled with `StreamExt::next` without pinning. Never called; it only has to compile.
+#[expect(dead_code, reason = "a compile-time check")]
+async fn streams_are_send_and_unpin(client: &WorkloadApiClient) {
+    fn send_unpin<T: Send + Unpin>(_: &T) {}
+    #[cfg(feature = "x509")]
+    {
+        if let Ok(stream) = client.stream_x509_contexts().await {
+            send_unpin(&stream);
+        }
+        if let Ok(stream) = client.stream_x509_svids().await {
+            send_unpin(&stream);
+        }
+        if let Ok(stream) = client.stream_x509_bundles().await {
+            send_unpin(&stream);
+        }
+    }
+    #[cfg(feature = "jwt")]
+    if let Ok(stream) = client.stream_jwt_bundles().await {
+        send_unpin(&stream);
+    }
+}

@@ -308,7 +308,9 @@ Patterns need `..`, and code outside the crate can't construct them:
 
 * `WorkloadApiError::MissingRequiredField`, `InvalidResponseField`
 * `TransportError::UnsupportedEndpointTransport`
-* `CertificateError::OversizedUriSan`, `TooManyUriSanEntries`, `TooManyCertificates`
+* `CertificateError::OversizedUriSan`, `TooManyCertificates` (`TooManyUriSanEntries` is
+  non-exhaustive too, but it is never returned and is deprecated: remove the arm, see
+  [section 5](#5-removed-items))
 * `SpiffeIdError::SpiffeIdTooLong`, `TrustDomainTooLong`
 * `X509SvidError::UnparseableExtension`
 * `JwtSvidError::AuthorityAlgorithmMismatch`
@@ -341,6 +343,7 @@ Deprecated, and removed at the earliest in the next scheduled breaking release:
 | `constants::SPIFFE_SOCKET_ENV` | `workload_api::endpoint::WORKLOAD_API_ENDPOINT_ENV` |
 | `WorkloadApiClient::new_with_channel` | `connect_to` or `connect_env` for a Unix socket or plain TCP endpoint; for a custom transport such as TLS, a client builder planned for a 0.20.x release |
 | `WorkloadApiClient::new_with_channel_and_interceptor`, `InterceptorFn` | The same client builder, which covers per-RPC metadata; these stay until it ships |
+| `CertificateError::MultipleSpiffeIds`, `CertificateError::TooManyUriSanEntries` (never returned) | `CertificateError::MultipleUriSanEntries` |
 
 ## 6. Stricter certificates and parsing
 
@@ -487,6 +490,11 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
   `UnixPid::get()`.
 * `Selector::Generic` is a struct variant: write `Generic { kind, value }` instead of
   `Generic((kind, value))`.
+* `selectors::Unix` is no longer `Copy`, so a later release can add selectors with
+  string values. Call `.clone()` where a `Unix` is used after it was moved, and where
+  `*unix` copied one out of a `&Selector` or `&Unix`, for example in a `match`.
+* `selectors::InvalidUnixPid` is non-exhaustive: get it from `UnixPid::try_from(0)`
+  instead of writing it, and match it as `InvalidUnixPid { .. }`.
 * `DelegatedIdentityError::InvalidBundleKey`, `DuplicateTrustDomain`,
   `MissingRequiredField` and `InvalidResponseField` are non-exhaustive: patterns need
   `..` (section 4).
