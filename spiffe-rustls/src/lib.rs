@@ -138,9 +138,12 @@
 //! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
 //! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
 //!
-//! Accepted source revisions immediately gate both resolvers and verifiers. New material
-//! acquisitions fail while conversion is pending or blocked; old verifier caches cannot
-//! authorize a superseded revision. Temporary transport failures retain accepted material.
+//! Accepted source revisions immediately gate both resolvers and verifiers. A background
+//! watcher converts each new revision ahead of time, and an acquisition that finds a
+//! revision not yet converted converts it itself, so handshakes don't wait for the
+//! watcher. New material acquisitions fail while the current revision's material is
+//! blocked; old verifier caches cannot authorize a superseded revision. Temporary
+//! transport failures retain accepted material.
 //! After terminal closure, the default [`TerminalSourcePolicy::FailClosed`] denies new
 //! acquisitions; [`TerminalSourcePolicy::RetainFinal`] is an opt-in that keeps the final
 //! permitted material.

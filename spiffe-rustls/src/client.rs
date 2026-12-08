@@ -347,14 +347,20 @@ impl ClientConfigBuilder {
     /// # Runtime
     ///
     /// The TLS material watcher runs on the Tokio runtime that is current when
-    /// `build` is called. If that runtime shuts down, the watcher stops and, under the
-    /// default [`crate::TerminalSourcePolicy::FailClosed`], new handshakes fail. The
-    /// handshake reports a generic rustls error, not the cause: use `build_with_status`
-    /// and read `TlsStatus::current().error()`, which reports
-    /// [`crate::Error::SourceClosed`], or [`crate::Error::PendingRevision`] once the
-    /// source publishes another revision. Build the config on a runtime that outlives
-    /// it. [`crate::TerminalSourcePolicy::RetainFinal`] does not replace the watcher:
-    /// it keeps the last converted revision only until the source publishes another
+    /// `build` is called. It only converts new source revisions ahead of time: a
+    /// handshake that finds a revision the watcher hasn't converted yet converts it
+    /// itself. Handshakes therefore don't wait for the watcher to be scheduled, and a
+    /// config built under a runtime that is entered but never driven still follows
+    /// rotations. The `X509Source` needs a driven runtime of its own to receive them.
+    ///
+    /// The build-time runtime must outlive the config. If it shuts down, the watcher
+    /// stops, which ends refresh: under the default
+    /// [`crate::TerminalSourcePolicy::FailClosed`], new handshakes fail. The handshake
+    /// reports a generic rustls error, not the cause: use `build_with_status` and read
+    /// `TlsStatus::current().error()`, which reports [`crate::Error::SourceClosed`], or
+    /// [`crate::Error::PendingRevision`] once the source publishes another revision.
+    /// [`crate::TerminalSourcePolicy::RetainFinal`] does not replace the watcher: it
+    /// keeps the last converted revision only until the source publishes another
     /// revision or the SVID expires; after that, new handshakes fail and do not
     /// recover.
     pub fn build(self) -> Result<ClientConfig> {
@@ -373,7 +379,7 @@ impl ClientConfigBuilder {
         self
     }
 
-    /// Builds a configuration and a read-only material/refresh status subscription.
+    /// Builds a configuration and a material and refresh status subscription.
     ///
     /// # Errors
     /// Returns the same initialization errors as [`Self::build`].
@@ -435,11 +441,11 @@ pub(crate) mod resolve_client {
     /// [`crate::client_cert_resolver`] to install it in a [`rustls::ClientConfig`]
     /// you build yourself.
     ///
-    /// Each handshake gets the SVID of the newest source revision the resolver has
-    /// converted, so rotation needs no reconfiguration. While no usable material is
-    /// available (a revision still converting, a withdrawn or unconvertible SVID, or
-    /// a closed source under [`crate::TerminalSourcePolicy::FailClosed`]), it
-    /// presents no certificate, and a server that requires client authentication
+    /// Each handshake gets the SVID of the source's current revision, so rotation
+    /// needs no reconfiguration. While no usable material is available (a withdrawn
+    /// or unconvertible SVID, a revision published after the material watcher
+    /// stopped, or a closed source under [`crate::TerminalSourcePolicy::FailClosed`]),
+    /// it presents no certificate, and a server that requires client authentication
     /// rejects the handshake.
     ///
     /// Clones share their source material.

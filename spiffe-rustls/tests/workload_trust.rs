@@ -1561,6 +1561,117 @@ mod probes {
     }
 
     #[tokio::test]
+    async fn rotation_fails_no_handshake_that_runs_before_the_tls_watcher() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const TASKS: u32 = 32;
+        ensure_provider();
+        let (source, tx, _metrics, server) = source(response(A, KA, CA, "", false), false).await;
+        // Each task waits for the next source revision and handshakes as soon as it
+        // wakes. The tasks subscribe before the configurations exist, so on this
+        // current_thread runtime they are woken before the TLS material watcher.
+        let ready = Arc::new(tokio::sync::Semaphore::new(0));
+        let failures = Arc::new(AtomicUsize::new(0));
+        let configs = Arc::new(tokio::sync::OnceCell::new());
+        let tasks: Vec<_> = std::iter::repeat_with(|| {
+            let mut updates = source.updated();
+            let (ready, failures, configs) = (
+                Arc::clone(&ready),
+                Arc::clone(&failures),
+                Arc::clone(&configs),
+            );
+            tokio::spawn(async move {
+                let changed = updates.changed();
+                ready.add_permits(1);
+                changed.await.unwrap();
+                let configs: &Configs = configs.get().unwrap();
+                for (client, server) in [
+                    (Arc::clone(&configs.client), peer_server(A, KA)),
+                    (peer_client(A, KA), Arc::clone(&configs.server)),
+                ] {
+                    if handshake(client, server).is_err() {
+                        failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            })
+        })
+        .take(TASKS as usize)
+        .collect();
+        let _permits = ready.acquire_many(TASKS).await.unwrap();
+        let built = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::FailClosed);
+        built.accept(A, KA);
+        assert!(configs.set(built).is_ok());
+        // Federation change: same identity and local CA, new revision.
+        let _previous = tx.send_replace(Ok(response(A, KA, CA, "", true)));
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+        assert_eq!(source.state().revision(), 1);
+        let configs = configs.get().unwrap();
+        configs.accept(A, KA);
+        for status in [&configs.client_status, &configs.server_status] {
+            let current = status.current();
+            assert_eq!(current.applied_revision(), 1);
+            assert!(current.is_available());
+        }
+        source.shutdown().await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn configs_built_on_an_undriven_runtime_follow_every_revision() {
+        ensure_provider();
+        let (source, tx, _metrics, server) = source(response(A, KA, CA, "", false), false).await;
+        // A synchronous server that enters a runtime only to build its configurations.
+        // That runtime is never driven, so the TLS material watcher never runs.
+        let undriven = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let configs = {
+            let _entered = undriven.enter();
+            Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::FailClosed)
+        };
+        configs.accept(A, KA);
+        let mut updates = source.updated();
+        let mut revision = 0;
+        for (update, usable) in [
+            // CA rotation to a new identity.
+            (Ok(response(B, KB, CB, "", false)), Some((B, KB))),
+            // Withdrawal: refused before conversion.
+            (Err(tonic::Status::permission_denied("withdrawn")), None),
+            // Back to A, then a key the crypto provider cannot load: blocked.
+            (Ok(response(A, KA, CA, "", false)), Some((A, KA))),
+            (
+                Ok(response(UNSUPPORTED_LEAF, UNSUPPORTED, CB, "", false)),
+                None,
+            ),
+            (Ok(response(B, KB, CB, "", false)), Some((B, KB))),
+        ] {
+            let _previous = tx.send_replace(update);
+            updates.changed().await.unwrap();
+            revision += 1;
+            assert_eq!(source.state().revision(), revision);
+            if let Some((leaf, key)) = usable {
+                configs.accept(leaf, key);
+                let (other, other_key) = if leaf == A { (B, KB) } else { (A, KA) };
+                configs.reject(other, other_key);
+            } else {
+                configs.reject(A, KA);
+                configs.reject(B, KB);
+            }
+            for status in [&configs.client_status, &configs.server_status] {
+                let current = status.current();
+                assert_eq!(current.source_revision(), revision);
+                assert!(current.is_refreshing());
+                assert_eq!(current.is_available(), usable.is_some());
+            }
+        }
+        source.shutdown().await.unwrap();
+        server.abort();
+        undriven.shutdown_background();
+    }
+
+    #[tokio::test]
     async fn retain_final_never_resurrects_withdrawal_or_failed_conversion() {
         ensure_provider();
         for deny in [true, false] {

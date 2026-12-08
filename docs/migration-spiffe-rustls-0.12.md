@@ -236,9 +236,12 @@ Build the source with `.shutdown_timeout(None)` to keep an unbounded wait. See
 [the `spiffe` 0.20 guide](migration-spiffe-0.20.md#shutdown-returns-a-result-and-honors-the-configured-timeout).
 
 The TLS material watcher runs on the Tokio runtime that is current when `build()` is
-called. If that runtime shuts down first, new handshakes fail with a generic rustls
-error; `build_with_status()` and `TlsStatus::current().error()` give the reason. Build
-configurations on a runtime that outlives them.
+called. It only converts new source revisions ahead of time, and handshakes convert a
+revision it hasn't reached yet, so a runtime that is entered but never driven is
+enough to build on. If that runtime shuts down first, the watcher stops and new
+handshakes fail with a generic rustls error; `build_with_status()` and
+`TlsStatus::current().error()` give the reason. Build configurations on a runtime that
+outlives them.
 
 ## 5. `TrustDomainPolicy` constructors
 

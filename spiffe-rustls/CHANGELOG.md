@@ -59,6 +59,7 @@ From this release on, the crates follow the [stability and versioning policy](..
 ### Fixed
 
 - Both peer verifiers reject trailing data inside a leaf Key Usage extension.
+- A source rotation no longer fails new handshakes until the background TLS material watcher has converted the new revision. On a busy `current_thread` runtime, each rotation failed nearly every handshake in flight, and a configuration built under a runtime that was entered but never driven failed every handshake after the first rotation. A handshake that finds a revision the watcher hasn't converted yet now converts it itself, and the watcher only converts ahead of time. Material from a superseded revision still never authenticates a new handshake, a revision that fails to convert still blocks handshakes until a later one converts, and nothing is converted after the watcher stops. `TlsStatus::current()` converts the same way, so `applied_revision()` can advance before the watcher runs, and `Error::PendingRevision` is reported only after the watcher has stopped. Formatting a `TlsStatus` with `Debug` never converts.
 
 ### Security
 
