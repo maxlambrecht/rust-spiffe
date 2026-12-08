@@ -204,6 +204,14 @@ pub enum JwtUpdateRejection {
 /// Error kinds for structured metrics reporting.
 ///
 /// Use these stable, low-cardinality labels when recording metrics.
+///
+/// Each event records one specific kind. `InitialSyncFailed` and `UpdateRejected` are also
+/// umbrella kinds: a failed initial synchronization attempt records its specific kind and
+/// `InitialSyncFailed`, and an update over a resource limit records the `Limit*` kind and
+/// `UpdateRejected`.
+///
+/// Label with [`MetricsErrorKind::as_str`]. Discriminant values are not stable: don't
+/// convert a kind with `as` or use it as an index.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum MetricsErrorKind {
@@ -215,21 +223,29 @@ pub enum MetricsErrorKind {
     StreamError,
     /// The Workload API stream ended unexpectedly.
     StreamEnded,
-    /// The Workload API reported that no identity is issued to this workload.
-    ///
-    /// Recorded instead of `StreamConnect` or `StreamError` when the material RPC
-    /// fails with this status, during initial synchronization and steady state.
-    NoIdentityIssued,
     /// Initial synchronization with the Workload API failed.
     InitialSyncFailed,
     /// Resource limit exceeded: maximum bundle count.
     LimitMaxBundles,
     /// Resource limit exceeded: maximum bundle JWKS bytes.
     LimitMaxBundleJwksBytes,
-    /// A JWT bundle set update was rejected (validation failed).
+    /// A JWT bundle set update was rejected (validation failed), including a response the
+    /// client could not parse, which is recorded as `UpdateRejected` instead of `StreamError`.
     UpdateRejected,
     /// Failed to join supervisor task during shutdown.
     SupervisorJoinFailed,
+    /// The Workload API reported that no identity is issued to this workload.
+    ///
+    /// Recorded instead of `StreamConnect` or `StreamError` when the material RPC
+    /// fails with this status, during initial synchronization and steady state.
+    NoIdentityIssued,
+    /// The Workload API denied permission (`PERMISSION_DENIED`) to the material RPC, which
+    /// withdraws the source's material until a valid response.
+    ///
+    /// Recorded instead of `StreamConnect` or `StreamError` when the material RPC fails with
+    /// this status, during initial synchronization and steady state. "No identity issued" is
+    /// recorded as `NoIdentityIssued` instead.
+    PermissionDenied,
 }
 
 impl MetricsErrorKind {
@@ -242,12 +258,13 @@ impl MetricsErrorKind {
             Self::StreamConnect => "stream_connect",
             Self::StreamError => "stream_error",
             Self::StreamEnded => "stream_ended",
-            Self::NoIdentityIssued => "no_identity_issued",
             Self::InitialSyncFailed => "initial_sync_failed",
             Self::LimitMaxBundles => "limit_max_bundles",
             Self::LimitMaxBundleJwksBytes => "limit_max_bundle_jwks_bytes",
             Self::UpdateRejected => "update_rejected",
             Self::SupervisorJoinFailed => "supervisor_join_failed",
+            Self::NoIdentityIssued => "no_identity_issued",
+            Self::PermissionDenied => "permission_denied",
         }
     }
 }
@@ -271,6 +288,41 @@ mod tests {
         assert_eq!(
             MetricsErrorKind::NoIdentityIssued.to_string(),
             "no_identity_issued"
+        );
+    }
+
+    /// Discriminants are not a stable contract (use `as_str()`), but 0.20.0 keeps every
+    /// 0.19.0 value so that `kind as usize` in an exporter does not silently shift; kinds
+    /// added since then come last.
+    #[test]
+    fn discriminants_keep_the_0_19_values() {
+        let actual = [
+            (MetricsErrorKind::ClientCreation as u8, 0),
+            (MetricsErrorKind::StreamConnect as u8, 1),
+            (MetricsErrorKind::StreamError as u8, 2),
+            (MetricsErrorKind::StreamEnded as u8, 3),
+            (MetricsErrorKind::InitialSyncFailed as u8, 4),
+            (MetricsErrorKind::LimitMaxBundles as u8, 5),
+            (MetricsErrorKind::LimitMaxBundleJwksBytes as u8, 6),
+            (MetricsErrorKind::UpdateRejected as u8, 7),
+            (MetricsErrorKind::SupervisorJoinFailed as u8, 8),
+            (MetricsErrorKind::NoIdentityIssued as u8, 9),
+            (MetricsErrorKind::PermissionDenied as u8, 10),
+        ];
+        for (index, (discriminant, expected)) in actual.into_iter().enumerate() {
+            assert_eq!(discriminant, expected, "kind at position {index}");
+        }
+    }
+
+    #[test]
+    fn permission_denied_metrics_label_is_stable() {
+        assert_eq!(
+            MetricsErrorKind::PermissionDenied.as_str(),
+            "permission_denied"
+        );
+        assert_eq!(
+            MetricsErrorKind::PermissionDenied.to_string(),
+            "permission_denied"
         );
     }
 }

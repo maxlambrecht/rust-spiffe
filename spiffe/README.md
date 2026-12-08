@@ -915,8 +915,9 @@ This layered design allows you to use only what you need, minimizing dependencie
   registration entry matches the workload's selectors. On Kubernetes, registration
   may lag pod start. Sources retry this during startup, so an unbounded `build()`
   keeps waiting.
-- **Diagnose**: enable the `logging` or `tracing` feature (a rate-limited warning is
-  emitted), watch the `no_identity_issued` metrics kind, or set
+- **Diagnose**: enable the `logging` or `tracing` feature (the first three consecutive
+  failures are logged at `warn`, the rest at `debug`, with another `warn` every five
+  minutes while they continue), watch the `no_identity_issued` metrics kind, or set
   `initial_sync_timeout(...)` and inspect `last_error` on `InitialSyncTimeout`.
 - **Solution**: check the registration entry's selectors and parent ID against the
   workload and the agent serving it.

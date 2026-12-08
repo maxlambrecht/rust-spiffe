@@ -640,18 +640,18 @@ async fn steady_state_bundle_key_with_path_preserves_last_accepted_revision() {
     assert!(bundles
         .get(&crate::TrustDomain::new("foreign.example").unwrap())
         .is_none());
-    assert_eq!(error, MetricsErrorKind::StreamError);
+    assert_eq!(error, MetricsErrorKind::UpdateRejected);
     watchdog(source.shutdown()).await.unwrap();
 }
 
 #[tokio::test]
 async fn steady_state_unimplemented_retries_and_does_not_resurrect_withdrawn_material() {
-    assert_steady_state_retry_preserves_permission(tonic::Code::Unimplemented).await;
+    Box::pin(assert_steady_state_retry_preserves_permission(tonic::Code::Unimplemented)).await;
 }
 
 #[tokio::test]
 async fn steady_state_invalid_argument_retries_and_does_not_resurrect_withdrawn_material() {
-    assert_steady_state_retry_preserves_permission(tonic::Code::InvalidArgument).await;
+    Box::pin(assert_steady_state_retry_preserves_permission(tonic::Code::InvalidArgument)).await;
 }
 
 async fn assert_steady_state_retry_preserves_permission(status: tonic::Code) {
@@ -684,7 +684,7 @@ async fn assert_steady_state_retry_preserves_permission(status: tonic::Code) {
             if denied {
                 assert_eq!(
                     watchdog(errors.recv()).await.unwrap(),
-                    MetricsErrorKind::StreamConnect
+                    MetricsErrorKind::PermissionDenied
                 );
                 assert!(matches!(
                     source.bundle_set(),

@@ -6,11 +6,12 @@ use super::supervisor::initial_sync_with_retry;
 use super::types::ClientFactory;
 use crate::bundle::BundleSource;
 use crate::observability::error_chain;
-use crate::prelude::{debug, warn};
+use crate::prelude::{debug, info, warn};
 use crate::transport::{GrpcStatusCode, TransportError};
 use crate::workload_api::client::requested_audience;
 use crate::workload_api::supervisor_common::{
-    assert_time_driver, with_initial_deadline, SourceOwner, SupervisorTask,
+    assert_time_driver, with_initial_deadline, ClientConfig, ClientSetup, SourceOwner,
+    SupervisorTask,
 };
 use crate::workload_api::WorkloadApiClient;
 use crate::{JwtBundle, JwtBundleSet, JwtSvid, SpiffeId, TrustDomain, WorkloadApiError};
@@ -267,7 +268,7 @@ pub(super) struct Inner {
 
     // Supervisor configuration and dependencies.
     reconnect: ReconnectConfig,
-    make_client: ClientFactory,
+    client: ClientConfig<ClientFactory>,
     metrics: Option<Arc<dyn MetricsRecorder>>,
 
     // Lifecycle / shutdown.
@@ -291,8 +292,8 @@ impl Inner {
     pub(super) fn metrics(&self) -> Option<&dyn MetricsRecorder> {
         self.metrics.as_deref()
     }
-    pub(super) fn make_client(&self) -> &ClientFactory {
-        &self.make_client
+    pub(super) fn client_setup(&self) -> ClientSetup<'_, ClientFactory> {
+        self.client.setup()
     }
 
     /// Gets the cached client or creates a new one if not available.
@@ -334,7 +335,9 @@ impl Inner {
     /// Internal helper that actually creates and stores the client.
     /// Must be called while holding `client_creation_mutex`.
     async fn recreate_client_inner(&self) -> Result<Arc<WorkloadApiClient>, JwtSourceError> {
-        let client = (self.make_client)().await.map_err(JwtSourceError::Source)?;
+        let client = (self.client.make_client)()
+            .await
+            .map_err(JwtSourceError::Source)?;
         let client_arc = Arc::new(client);
         self.cached_client
             .store(Arc::new(Some(Arc::clone(&client_arc))));
@@ -354,6 +357,7 @@ impl Debug for Inner {
             .field("reconnect", &self.reconnect)
             .field("limits", &self.limits)
             .field("make_client", &"<ClientFactory>")
+            .field("endpoint", &self.client.endpoint)
             .field(
                 "metrics",
                 &self.metrics.as_ref().map(|_| "<MetricsRecorder>"),
@@ -921,7 +925,7 @@ const fn is_retryable_jwt_fetch_error(error: &WorkloadApiError) -> bool {
 }
 
 struct BuildParts {
-    make_client: ClientFactory,
+    client: ClientConfig<ClientFactory>,
     reconnect: ReconnectConfig,
     limits: ResourceLimits,
     metrics: Option<Arc<dyn MetricsRecorder>>,
@@ -937,7 +941,7 @@ impl JwtSource {
         initial_bundle_set: Arc<JwtBundleSet>,
     ) -> Self {
         let BuildParts {
-            make_client,
+            client,
             reconnect,
             limits,
             metrics,
@@ -959,7 +963,7 @@ impl JwtSource {
             cached_client: ArcSwap::from(Arc::new(None)),
             client_creation_mutex: Mutex::new(()),
             reconnect,
-            make_client,
+            client,
             limits,
             metrics,
             shutdown_timeout,
@@ -1009,7 +1013,7 @@ impl JwtSource {
     }
 
     pub(super) async fn build_with(
-        make_client: ClientFactory,
+        client: ClientConfig<ClientFactory>,
         reconnect: ReconnectConfig,
         limits: ResourceLimits,
         metrics: Option<Arc<dyn MetricsRecorder>>,
@@ -1022,14 +1026,17 @@ impl JwtSource {
         let (update_tx, _update_rx) = watch::channel(0u64);
         let cancel = CancellationToken::new();
         let shutdown_guard = Arc::new(SourceOwner::new(cancel.clone()));
-        let initial_sync_make_client = Arc::clone(&make_client);
+        let initial_sync_client = ClientConfig {
+            make_client: Arc::clone(&client.make_client),
+            endpoint: client.endpoint.clone(),
+        };
         let initial_sync_cancel = cancel.clone();
         let initial_sync_metrics = metrics.clone();
         let initial_sync = async move {
             let mut last_error = None;
             let outcome = with_initial_deadline(
                 initial_sync_with_retry(
-                    &initial_sync_make_client,
+                    initial_sync_client.setup(),
                     &initial_sync_cancel,
                     reconnect,
                     limits,
@@ -1050,7 +1057,7 @@ impl JwtSource {
         };
 
         let parts = BuildParts {
-            make_client,
+            client,
             reconnect,
             limits,
             metrics,
@@ -1113,7 +1120,10 @@ impl JwtSource {
             cached_client: ArcSwap::from(Arc::new(None)),
             client_creation_mutex: Mutex::new(()),
             reconnect,
-            make_client,
+            client: ClientConfig {
+                make_client,
+                endpoint: None,
+            },
             limits,
             metrics,
             shutdown_timeout: None,
@@ -1233,6 +1243,9 @@ impl Inner {
             closed: false,
         }));
         self.notify_update();
+        if let Some(reason) = &current.withdrawal {
+            info!("JWT bundles reauthorized by a valid response; withdrawal ({reason}) cleared");
+        }
         self.record_update();
         Ok(ApplyUpdateResult::Applied)
     }
@@ -1305,9 +1318,14 @@ impl Inner {
         }
         let mut withdrawn = current.as_ref().clone();
         withdrawn.revision += 1;
-        withdrawn.withdrawal = Some(Arc::new(reason));
+        let reason = Arc::new(reason);
+        withdrawn.withdrawal = Some(Arc::clone(&reason));
         self.snapshot.store(Arc::new(withdrawn));
         self.notify_update();
+        warn!(
+            "JWT bundles withdrawn: {reason}; bundle getters fail until a valid response \
+             reauthorizes FetchJWTBundles"
+        );
     }
 
     pub(super) fn notify_update(&self) {
@@ -1652,7 +1670,10 @@ mod tests {
             Duration::from_millis(100),
             JwtSource::build_with_initial_sync(
                 BuildParts {
-                    make_client,
+                    client: ClientConfig {
+                        make_client,
+                        endpoint: None,
+                    },
                     reconnect: ReconnectConfig {
                         min_backoff: Duration::from_millis(10),
                         max_backoff: Duration::from_millis(10),
@@ -2448,6 +2469,100 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn parse_rejection_records_update_rejected_instead_of_stream_error() {
+        let metrics = Arc::new(TestMetricsRecorder::new());
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            Some(Arc::<TestMetricsRecorder>::clone(&metrics)),
+        );
+        run_stream(
+            &source,
+            vec![Err(WorkloadApiError::InvalidResponseField {
+                field: "JWTBundlesResponse.bundles",
+            })],
+        )
+        .await;
+        assert_eq!(source.state().consecutive_rejections(), 1);
+        assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 1);
+        assert_eq!(
+            metrics.count(MetricsErrorKind::StreamError),
+            0,
+            "one kind per rejected response"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_permission_denied_records_its_own_kind() {
+        use crate::observability::capture::Level;
+        let metrics = Arc::new(TestMetricsRecorder::new());
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            Some(Arc::<TestMetricsRecorder>::clone(&metrics)),
+        );
+        let logs = crate::observability::capture::start();
+        for _ in 0..2 {
+            run_stream(
+                &source,
+                vec![Err(WorkloadApiError::PermissionDenied("denied".into()))],
+            )
+            .await;
+        }
+        assert!(source.state().withdrawal().is_some());
+        assert_eq!(metrics.count(MetricsErrorKind::PermissionDenied), 2);
+        assert_eq!(metrics.count(MetricsErrorKind::StreamError), 0);
+        assert_eq!(
+            logs.count(Level::Warn, "withdrawn"),
+            1,
+            "{:?}",
+            logs.all("")
+        );
+
+        run_stream(&source, vec![Ok(create_test_bundle_set().as_ref().clone())]).await;
+        assert!(source.state().withdrawal().is_none());
+        assert_eq!(
+            logs.count(Level::Info, "reauthorized"),
+            1,
+            "{:?}",
+            logs.all("")
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_empty_response_rejections_log_at_debug_after_three() {
+        use crate::observability::capture::Level;
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        let logs = crate::observability::capture::start();
+        run_stream(
+            &source,
+            std::iter::repeat_with(|| Err(empty_response()))
+                .take(5)
+                .collect(),
+        )
+        .await;
+        assert_eq!(
+            logs.count(Level::Warn, "missing JWTBundlesResponse.bundles"),
+            3
+        );
+        let repeated = logs.lines(Level::Debug, "missing JWTBundlesResponse.bundles");
+        assert_eq!(repeated.len(), 2, "{:?}", logs.all("bundles"));
+        assert!(
+            repeated
+                .last()
+                .is_some_and(|line| line.contains("consecutive_rejections=5")),
+            "{repeated:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn empty_response_drops_bundles_and_same_stream_recovers() {
         let metrics = Arc::new(TestMetricsRecorder::new());
         let source = JwtSource::new_for_test(
@@ -2770,6 +2885,14 @@ mod startup_tests {
     const RPC: &str = "FetchJWTBundles";
     include!("../workload_api/source_startup_tests.rs");
     include!("../workload_api/source_env_endpoint_tests.rs");
+    include!("../workload_api/source_observability_tests.rs");
+
+    /// Rejects every initial bundle set at validation: one bundle is over the limit.
+    fn reject_initial_material(
+        builder: crate::jwt_source::JwtSourceBuilder,
+    ) -> crate::jwt_source::JwtSourceBuilder {
+        builder.resource_limits(crate::jwt_source::ResourceLimits::new(Some(0), None))
+    }
 
     #[cfg(unix)]
     #[test]
