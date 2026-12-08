@@ -74,6 +74,7 @@ Deprecated items still work and are removed at the earliest in the next schedule
 - `X509Source` publishes a new context, with a new revision, when the Workload API's default SVID changes, even if a custom picker selects the same credential.
 - Workload API bundle maps are rejected when a key is a SPIFFE ID with a path (pathless IDs and bare trust domain names are still accepted) or when two keys name the same trust domain. X.509 contexts also reject a federated bundle for the local trust domain and conflicting local bundles. A source discards the whole update and keeps its last accepted material.
 - `JwtSvidError::AuthorityNotFound` no longer shows the key ID, which comes from the unverified token header, in `Display` or `Debug`; `Debug` shows `AuthorityNotFound(<redacted>)`. The `String` field is unchanged.
+- `X509Source` and `JwtSource` `build()` panic in the caller when the Tokio runtime has no time driver (a runtime built with `enable_io()` but without `enable_time()`), before contacting the Workload API. Before, `build()` returned a healthy source, and its supervisor panicked on the first reconnect: the source closed for good, and the only signal was a panic message on a worker thread. Tokio exposes no non-panicking check for the time driver, so this is a panic, not an error. Their rustdoc and the README now list the runtime requirements: the I/O and time drivers, and a build-time runtime that outlives the source and keeps being polled.
 
 ### Security
 

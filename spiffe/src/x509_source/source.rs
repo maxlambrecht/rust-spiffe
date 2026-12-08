@@ -8,7 +8,9 @@ use crate::cert::Certificate;
 use crate::prelude::warn;
 use crate::svid::SvidSource;
 use crate::workload_api::client::{EmptySvidBundleTargets, X509_SVID_BUNDLE_FIELD};
-use crate::workload_api::supervisor_common::{with_initial_deadline, SourceOwner, SupervisorTask};
+use crate::workload_api::supervisor_common::{
+    assert_time_driver, with_initial_deadline, SourceOwner, SupervisorTask,
+};
 use crate::workload_api::x509_context::X509Context;
 use crate::x509_source::types::{ClientFactory, SvidPicker};
 use crate::{TrustDomain, X509Bundle, X509BundleSet, X509SourceBuilder, X509Svid};
@@ -177,6 +179,17 @@ impl X509SourceUpdates {
 /// Use [`X509Source::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`X509Source::shutdown_with_timeout`] for an explicit one.
 ///
+/// # Runtime
+///
+/// Build and use the source under Tokio with the I/O and time drivers enabled
+/// (`#[tokio::main]` and `Builder::enable_all()` do). `build()` panics in the caller if
+/// the current runtime has no time driver, before contacting the Workload API.
+///
+/// The supervisor is spawned onto the runtime that is current when `build()` runs. That
+/// runtime must outlive the source and keep being polled: a current-thread runtime that
+/// nothing drives leaves the source stale. If the runtime is dropped, the supervisor
+/// stops and the source fails closed: getters return [`X509SourceError::Closed`] and
+/// `is_healthy()` is `false`.
 #[derive(Clone, Debug)]
 pub struct X509Source {
     inner: Arc<Inner>,
@@ -380,6 +393,11 @@ impl X509Source {
     ///
     /// Failing to connect to the endpoint, and receiving no usable SVID, are retried
     /// rather than returned.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current Tokio runtime has no time driver; see the `# Runtime` section
+    /// of [`X509Source`].
     pub async fn new() -> Result<Self, X509SourceError> {
         X509SourceBuilder::new().build().await
     }
@@ -748,6 +766,7 @@ impl X509Source {
         shutdown_timeout: Option<Duration>,
         initial_sync_timeout: Option<Duration>,
     ) -> Result<Self, X509SourceError> {
+        assert_time_driver();
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
         let (update_tx, _update_rx) = watch::channel(0u64);

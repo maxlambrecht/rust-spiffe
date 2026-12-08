@@ -6,7 +6,8 @@ following policy also applies to their default constructors.
 
 Two phases have different policies. **Initial acquisition** is the work done by
 `build()`: it either returns a ready source or an error, and no supervisor exists
-until it succeeds. **Steady-state recovery** is the supervisor's work after
+until it succeeds. (Before that, `build()` panics if the Tokio runtime has no time
+driver; see the `# Runtime` section of `X509Source` and `JwtSource`.) **Steady-state recovery** is the supervisor's work after
 `build()` returns `Ok`: it reconnects indefinitely and never returns an error to
 the caller. The "During construction" column below describes initial acquisition;
 "After readiness" describes steady-state recovery.

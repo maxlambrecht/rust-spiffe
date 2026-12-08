@@ -827,3 +827,63 @@ async fn custom_factory_unimplemented_is_not_misattributed_to_required_rpc() {
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
     watchdog(source.shutdown()).await.unwrap();
 }
+
+/// Without the time driver the supervisor would panic on its first reconnect and close
+/// the source. `build()` must fail in the caller, before any connection attempt.
+#[test]
+fn build_without_time_driver_fails_in_the_caller() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(support::server(vec![Step::Valid]));
+    let endpoint = server.endpoint.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let factory: Factory = Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let endpoint = endpoint.clone();
+        Box::pin(async move { crate::WorkloadApiClient::connect_to(endpoint).await })
+    });
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(Source::builder().client_factory(factory).build())
+    }));
+
+    let payload = outcome.expect_err("build() must not return a source that cannot reconnect");
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .expect("panic payload is a string");
+    assert!(
+        message.contains("timers are disabled"),
+        "unexpected panic: {message}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        0,
+        "the runtime check comes before the Workload API is contacted"
+    );
+}
+
+#[test]
+fn build_with_every_driver_enabled_succeeds() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let server = support::server(vec![Step::Valid]).await;
+        let endpoint = server.endpoint.clone();
+        let factory: Factory = Arc::new(move || {
+            let endpoint = endpoint.clone();
+            Box::pin(async move { crate::WorkloadApiClient::connect_to(endpoint).await })
+        });
+        let source = watchdog(Source::builder().client_factory(factory).build())
+            .await
+            .unwrap();
+        watchdog(source.shutdown()).await.unwrap();
+    });
+}
