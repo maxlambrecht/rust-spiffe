@@ -1,13 +1,13 @@
 //! Offline JWT-SVID verification when the JWT library has no unambiguous
 //! crypto provider.
 //!
-//! Another crate in the build can enable a second `jsonwebtoken` backend
-//! (`rust_crypto` next to `aws_lc_rs`, or the reverse). Cargo unifies the
-//! features, and spiffe's own feature guard cannot see it.
-//! `make spiffe-jwt-provider-conflict` runs this binary in that configuration
-//! with `SPIFFE_TEST_JWT_PROVIDER_CONFLICT=1`; the ordinary lanes run it without.
-//! Only this binary runs there, because the unit tests sign tokens through
-//! `jsonwebtoken`'s process default.
+//! Both `jsonwebtoken` backends can be compiled in at once: by enabling both
+//! of spiffe's `jwt-verify-*` features, or because another crate in the build
+//! enables `jsonwebtoken`'s other backend and Cargo unifies the features.
+//! `make spiffe-jwt-provider-conflict` runs this binary in those
+//! configurations with `SPIFFE_TEST_JWT_PROVIDER_CONFLICT=1`; the ordinary
+//! lanes run it without. Only this binary runs there, because the unit tests
+//! sign tokens through `jsonwebtoken`'s process default.
 
 #![allow(
     unused_crate_dependencies,
