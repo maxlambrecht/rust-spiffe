@@ -60,6 +60,14 @@ pub use claims::JwtClaimError;
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 mod verification;
 
+#[cfg(any(
+    feature = "jwt-verify-rust-crypto",
+    feature = "jwt-verify-aws-lc-rs",
+    feature = "workload-api-x509",
+    feature = "workload-api-jwt"
+))]
+mod temporal;
+
 /// The kind of failure encountered during offline JWT verification.
 ///
 /// Verification reports the first failure encountered. A token may have other
@@ -348,14 +356,36 @@ pub enum JwtSvidError {
     InvalidJoseHeader(#[source] JwtSvidJsonError),
 
     /// A present `nbf` is not a supported `NumericDate`.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    ///
+    /// Returned by offline verification and by the Workload API client's
+    /// `validate_jwt_token`.
     #[error("invalid token not-before ('nbf') claim")]
     InvalidNotBefore,
 
     /// The verification clock is before the Unix epoch or outside the supported range.
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    ///
+    /// Returned by offline verification and by the expiry check of the Workload
+    /// API client's `validate_jwt_token`.
     #[error("JWT verification clock is outside the supported range")]
     InvalidVerificationTime,
+
+    /// The token's `exp` is at or before the current time.
+    ///
+    /// Returned by the Workload API client's `validate_jwt_token` when the agent
+    /// accepts a token that has expired by the local clock. Offline verification
+    /// reports expiry as `InvalidToken` with the kind
+    /// `JwtVerificationErrorKind::Expired`.
+    #[error("token has expired")]
+    Expired,
+
+    /// The token's `nbf` is after the current time.
+    ///
+    /// Returned by the Workload API client's `validate_jwt_token` when the agent
+    /// accepts a token that is not yet valid by the local clock. Offline
+    /// verification reports it as `InvalidToken` with the kind
+    /// `JwtVerificationErrorKind::NotYetValid`.
+    #[error("token is not yet valid")]
+    NotYetValid,
 
     /// Cannot find a JWT bundle for the trust domain, to validate the token signature.
     #[error("cannot find JWT bundle for trust domain: {0}")]
@@ -472,10 +502,10 @@ impl fmt::Debug for JwtSvidError {
             Self::InvalidJoseHeader(inner) => {
                 f.debug_tuple("InvalidJoseHeader").field(inner).finish()
             }
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
             Self::InvalidNotBefore => f.write_str("InvalidNotBefore"),
-            #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
             Self::InvalidVerificationTime => f.write_str("InvalidVerificationTime"),
+            Self::Expired => f.write_str("Expired"),
+            Self::NotYetValid => f.write_str("NotYetValid"),
             Self::BundleNotFound(td) => f.debug_tuple("BundleNotFound").field(td).finish(),
             // The key ID comes from the unverified token header.
             Self::AuthorityNotFound(_) => f
@@ -781,11 +811,25 @@ impl JwtSvid {
     /// Optional claims are still retained for [`Self::claims`], and a malformed
     /// optional claim is reported by its accessor, not here.
     pub fn parse_insecure(token: &str) -> Result<Self, JwtSvidError> {
+        Self::parse_insecure_with_claims(token).map(|(svid, _)| svid)
+    }
+
+    fn parse_insecure_with_claims(token: &str) -> Result<(Self, Vec<u8>), JwtSvidError> {
         Self::parse_with_header(token, |json| {
             from_json_object(json)
                 .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))
         })
-        .map(|(svid, _)| svid)
+    }
+
+    /// Parses like [`Self::parse_insecure`], and reads a present `nbf` as offline
+    /// verification does, failing closed on a value it would reject.
+    #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
+    pub(crate) fn parse_insecure_with_not_before(
+        token: &str,
+    ) -> Result<(Self, Option<OffsetDateTime>), JwtSvidError> {
+        let (svid, claims_json) = Self::parse_insecure_with_claims(token)?;
+        let not_before = temporal::parse_not_before(&claims_json)?;
+        Ok((svid, not_before))
     }
 
     /// Parses and validates `token` offline:
@@ -904,12 +948,12 @@ impl JwtSvid {
             return Err(JwtSvidError::AmbiguousCryptoProvider);
         }
 
-        let now = verification::clock_timestamp(clock())?;
+        let now = temporal::clock_timestamp(clock())?;
         // Parse untrusted token to extract trust domain, kid, and alg.
         // Note: The `aud` claim size limit is enforced during Claims deserialization,
         // rejecting oversized arrays before signature verification and other expensive processing.
         let (untrusted, claims_json) = Self::parse_with_header(token, verification::parse_header)?;
-        let not_before = verification::parse_not_before(&claims_json)?;
+        let not_before = temporal::parse_not_before(&claims_json)?;
         drop(claims_json);
 
         let jw_alg = untrusted
@@ -1004,6 +1048,28 @@ impl JwtSvid {
     /// API or SPIRE Delegated Identity API when more than one SVID is available.
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_deref()
+    }
+
+    /// Rejects the token unless `now` is in its validity window, under the
+    /// temporal policy of offline verification: `now < exp` and, when `nbf` is
+    /// present, `now >= nbf`, from one clock reading with no leeway.
+    ///
+    /// For a token the Workload API validated: the agent checked the signature,
+    /// and this is the local time check of `validate_jwt_token`.
+    #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
+    pub(crate) fn ensure_valid_at(
+        &self,
+        not_before: Option<OffsetDateTime>,
+        now: SystemTime,
+    ) -> Result<(), JwtSvidError> {
+        let now = temporal::clock_timestamp(now)?;
+        if now >= self.expiry {
+            return Err(JwtSvidError::Expired);
+        }
+        if not_before.is_some_and(|activation| now < activation) {
+            return Err(JwtSvidError::NotYetValid);
+        }
+        Ok(())
     }
 
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]

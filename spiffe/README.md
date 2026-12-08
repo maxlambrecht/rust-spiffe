@@ -392,7 +392,7 @@ while let Some(update) = stream.next().await {
 | Input or operation | Parse-only APIs | Agent validation | Offline verification |
 | --- | --- | --- | --- |
 | Entry point | `JwtSvid::parse_insecure`, `JwtSvid::from_workload_api_token`, typed fetch | `WorkloadApiClient::validate_jwt_token` | `JwtSvid::parse_and_validate` |
-| Authentication | Structural parsing only | Trusted Workload API endpoint validates, then the client parses the submitted token | Local signature, expected audience, and validity checks against trusted JWT bundles |
+| Authentication | Structural parsing only | Workload API endpoint verifies the signature; the client parses the submitted token and checks its audience, validity times and subject | Local signature, expected audience, and validity checks against trusted JWT bundles |
 | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` | Parsed | Parsed after agent acceptance | Supported by both backend features |
 | `ES512` | Parsed | Parsed after agent acceptance | Rejected by both backend features |
 | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` and all other algorithm names | Rejected | Rejected by the local parser | Rejected |
@@ -422,8 +422,8 @@ Requires the `jwt` feature; no JWT verification backend is required.
 ### 2. Validation via the Workload API (recommended when available)
 
 The Workload API exposes a validation RPC.
-`WorkloadApiClient::validate_jwt_token` delegates verification to the SPIRE agent
-and returns a parsed `JwtSvid`.
+`WorkloadApiClient::validate_jwt_token` delegates signature verification to the
+SPIRE agent, checks the agent's answer, and returns a parsed `JwtSvid`.
 
 ```rust
 use spiffe::WorkloadApiClient;
@@ -438,6 +438,7 @@ let svid = client
 Characteristics:
 
 * Signature verification is performed **by the SPIRE agent**
+* The audience, expiry and subject are also checked locally
 * No local cryptography required
 * **Does not require any JWT verification feature**
 * Recommended whenever the Workload API is reachable
@@ -447,9 +448,27 @@ claims structure. The SPIFFE `sub`, `aud`, and `exp` claims must be present;
 `sub` must be a SPIFFE ID, `aud` a string or nonempty string array, and `exp`
 a finite number. Absent fields return `MissingRequiredField`; malformed claim
 values return `InvalidResponseField`, without including response values in the
-error. Other claims may be omitted or empty. These are response structure checks;
-the agent remains responsible for signatures, audience matching and validity
-times. The returned `JwtSvid` is still parsed from the supplied token.
+error. Other claims may be omitted or empty.
+
+The agent's acceptance is then checked against the supplied token, which is
+parsed without verifying its signature, as go-spiffe's `ValidateJWTSVID` does:
+
+* its `aud` must contain the requested audience (exact, case-sensitive; other
+  values are allowed), or the method returns `JwtSvidError::InvalidAudience`;
+* its `exp` must be after the current time, or the method returns
+  `JwtSvidError::Expired`;
+* a present `nbf` must be at or before the current time, or the method returns
+  `JwtSvidError::NotYetValid`, and must be a `NumericDate` offline verification
+  accepts, or the method returns `JwtSvidError::InvalidNotBefore`. As in offline
+  verification, both time checks read the clock once and have no clock-skew
+  leeway, so a token SPIRE still accepts within its one-minute leeway after
+  `exp` or before `nbf` is rejected;
+* the response's `spiffe_id` must be the token's `sub`, compared as SPIFFE IDs,
+  or the method returns `InvalidResponseField` for
+  `ValidateJWTSVIDResponse.spiffe_id`. go-spiffe ignores the response.
+
+Token errors are wrapped in `WorkloadApiError::JwtSvid`, and none includes the
+token. The returned `JwtSvid` is parsed from the supplied token.
 
 ---
 

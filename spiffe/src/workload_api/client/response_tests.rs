@@ -1601,7 +1601,8 @@ async fn validate_jwt_public_method_preserves_agent_validation_and_optional_clai
                 kind: Some(Kind::StructValue(Struct::default())),
             },
         );
-        // No client clock check or response/token equality policy is introduced.
+        // Response claims are checked for shape only. The expiry check reads the
+        // token's `exp`, not this one.
         fields.get_mut("exp").unwrap().kind = Some(Kind::NumberValue(-0.5));
         let (client, _server) = client(Responses {
             validation: Some(Ok(response)),
@@ -1724,4 +1725,304 @@ async fn validate_jwt_public_method_rejects_malformed_required_claims() {
         client.validate_jwt_token("receiver", &token()).await,
         "ValidateJWTSVIDResponse.claims.sub",
     );
+}
+
+// An unsigned token: `validate_jwt_token` leaves the signature to the agent.
+#[cfg(feature = "jwt")]
+fn agent_token(sub: &str, aud: &serde_json::Value, exp: u64) -> String {
+    use base64ct::{Base64UrlUnpadded, Encoding as _};
+    let header = serde_json::json!({ "alg": "ES256", "kid": "k1" });
+    let claims = serde_json::json!({ "sub": sub, "aud": aud, "exp": exp });
+    format!(
+        "{}.{}.sig",
+        Base64UrlUnpadded::encode_string(header.to_string().as_bytes()),
+        Base64UrlUnpadded::encode_string(claims.to_string().as_bytes())
+    )
+}
+
+#[cfg(feature = "jwt")]
+const WORKLOAD: &str = "spiffe://example.org/workload";
+
+// 2106-02-07, the `exp` of the fixture token.
+#[cfg(feature = "jwt")]
+const FAR_EXP: u64 = 0xFFFF_FFFF;
+
+// The error must not carry the token, in either format.
+#[cfg(feature = "jwt")]
+fn assert_no_token<T: std::fmt::Debug>(result: &Result<T, WorkloadApiError>, token: &str) {
+    let error = result.as_ref().unwrap_err();
+    let (display, debug) = (error.to_string(), format!("{error:?}"));
+    for part in token.split('.') {
+        assert!(!display.contains(part), "{display}");
+        assert!(!debug.contains(part), "{debug}");
+    }
+}
+
+// A buggy agent that accepts a token for another receiver must not make the
+// method return Ok. The token must contain the requested audience; other values
+// are allowed, as go-spiffe allows them.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_rejects_token_without_requested_audience() {
+    use crate::JwtSvidError;
+    use serde_json::json;
+    let (client, _server) = client(Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    })
+    .await;
+    for (aud, values) in [
+        (json!("other"), vec!["other"]),
+        (json!(["other"]), vec!["other"]),
+        (json!(["Receiver"]), vec!["Receiver"]),
+        (json!(["receiver-2", "other"]), vec!["receiver-2", "other"]),
+    ] {
+        let token = agent_token(WORKLOAD, &aud, FAR_EXP);
+        let result = client.validate_jwt_token("receiver", &token).await;
+        assert_no_token(&result, &token);
+        assert!(
+            matches!(
+                &result,
+                Err(WorkloadApiError::JwtSvid(JwtSvidError::InvalidAudience(expected, actual)))
+                    if expected == &["receiver"] && actual == &values
+            ),
+            "{aud}: {result:?}"
+        );
+    }
+}
+
+// A buggy agent that accepts an expired token must not make the method return Ok.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_rejects_expired_token() {
+    use crate::JwtSvidError;
+    let (client, _server) = client(Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    })
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for exp in [1, now - 1, now] {
+        let token = agent_token(WORKLOAD, &serde_json::json!("receiver"), exp);
+        let result = client.validate_jwt_token("receiver", &token).await;
+        assert_no_token(&result, &token);
+        assert!(
+            matches!(
+                result,
+                Err(WorkloadApiError::JwtSvid(JwtSvidError::Expired))
+            ),
+            "exp {exp}: {result:?}"
+        );
+    }
+}
+
+// The time checks use offline verification's clock policy: `exp` equal to the
+// clock is expired, `nbf` equal to the clock is valid, no leeway, and a pre-epoch
+// clock fails closed.
+#[cfg(feature = "jwt")]
+#[test]
+fn validated_token_time_boundaries_and_clock() {
+    use crate::JwtSvidError;
+    use std::time::{Duration, UNIX_EPOCH};
+    let exp = UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let nbf = UNIX_EPOCH + Duration::from_millis(500_000_500);
+    let token = agent_token_with_claims(&format!(
+        r#"{{"sub":"{WORKLOAD}","aud":"receiver","exp":1000000,"nbf":500000.5}}"#
+    ));
+    let (svid, not_before) = crate::JwtSvid::parse_insecure_with_not_before(&token).unwrap();
+    assert!(not_before.is_some());
+    let check = |now| {
+        WorkloadApiClient::check_validated_token(&svid, not_before, &validation(), "receiver", now)
+    };
+
+    check(nbf).unwrap();
+    check(exp - Duration::from_nanos(1)).unwrap();
+    for now in [nbf - Duration::from_nanos(1), UNIX_EPOCH] {
+        assert!(matches!(
+            check(now),
+            Err(WorkloadApiError::JwtSvid(JwtSvidError::NotYetValid))
+        ));
+    }
+
+    check(exp - Duration::from_nanos(1)).unwrap();
+    for now in [exp, exp + Duration::from_nanos(1)] {
+        assert!(matches!(
+            check(now),
+            Err(WorkloadApiError::JwtSvid(JwtSvidError::Expired))
+        ));
+    }
+    assert!(matches!(
+        check(UNIX_EPOCH - Duration::from_nanos(1)),
+        Err(WorkloadApiError::JwtSvid(
+            JwtSvidError::InvalidVerificationTime
+        ))
+    ));
+}
+
+// The response's required `spiffe_id` must name the token's subject. SPIFFE IDs
+// are compared parsed, so trust domain case does not matter.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_rejects_response_spiffe_id_other_than_token_subject() {
+    for (spiffe_id, accepted) in [
+        ("spiffe://example.org/other", false),
+        ("spiffe://example.org/workload/", false),
+        ("spiffe://other.org/workload", false),
+        ("not a SPIFFE ID", false),
+        (WORKLOAD, true),
+        ("spiffe://EXAMPLE.org/workload", true),
+    ] {
+        let mut response = validation();
+        response.spiffe_id = spiffe_id.into();
+        let (client, _server) = client(Responses {
+            validation: Some(Ok(response)),
+            ..Default::default()
+        })
+        .await;
+        let result = client.validate_jwt_token("receiver", &token()).await;
+        if accepted {
+            assert_eq!(
+                result.unwrap(),
+                crate::JwtSvid::parse_insecure(&token()).unwrap()
+            );
+        } else {
+            assert_no_token(&result, &token());
+            invalid(result, "ValidateJWTSVIDResponse.spiffe_id");
+        }
+    }
+}
+
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_accepts_token_containing_requested_audience() {
+    use serde_json::json;
+    let (client, _server) = client(Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    })
+    .await;
+    for aud in [
+        json!("receiver"),
+        json!(["receiver"]),
+        json!(["other", "receiver"]),
+    ] {
+        let token = agent_token(WORKLOAD, &aud, FAR_EXP);
+        assert_eq!(
+            client.validate_jwt_token("receiver", &token).await.unwrap(),
+            crate::JwtSvid::parse_insecure(&token).unwrap()
+        );
+    }
+}
+
+// An unsigned token with the claim set given as JSON text, so it can hold
+// duplicate or malformed members.
+#[cfg(feature = "jwt")]
+fn agent_token_with_claims(claims: &str) -> String {
+    use base64ct::{Base64UrlUnpadded, Encoding as _};
+    format!(
+        "{}.{}.sig",
+        Base64UrlUnpadded::encode_string(br#"{"alg":"ES256","kid":"k1"}"#),
+        Base64UrlUnpadded::encode_string(claims.as_bytes())
+    )
+}
+
+#[cfg(feature = "jwt")]
+fn claims_with(extra: &str) -> String {
+    format!(r#"{{"sub":"{WORKLOAD}","aud":"receiver","exp":{FAR_EXP}{extra}}}"#)
+}
+
+// A buggy agent that accepts a token before its `nbf` must not make the method
+// return Ok. go-spiffe's re-parse checks `nbf` too.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_rejects_token_not_yet_valid() {
+    let (client, _server) = client(Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    })
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for nbf in [now + 3600, FAR_EXP - 1] {
+        let token = agent_token_with_claims(&claims_with(&format!(r#","nbf":{nbf}"#)));
+        let result = client.validate_jwt_token("receiver", &token).await;
+        assert_no_token(&result, &token);
+        assert!(
+            matches!(
+                result,
+                Err(WorkloadApiError::JwtSvid(crate::JwtSvidError::NotYetValid))
+            ),
+            "nbf {nbf}: {result:?}"
+        );
+    }
+}
+
+// A present `nbf` that offline verification would reject is rejected here too,
+// even though `parse_insecure` accepts it and only `Claims::nbf` reports it.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_rejects_malformed_not_before() {
+    let (client, _server) = client(Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    })
+    .await;
+    for nbf in [
+        r#""1""#,
+        "null",
+        "true",
+        "[1]",
+        r#"{"x":1}"#,
+        "1.0000000001",
+        "1e400",
+        "253402300800",
+        r#"1,"nbf":2"#,
+    ] {
+        let token = agent_token_with_claims(&claims_with(&format!(r#","nbf":{nbf}"#)));
+        crate::JwtSvid::parse_insecure(&token).unwrap();
+        let result = client.validate_jwt_token("receiver", &token).await;
+        assert_no_token(&result, &token);
+        assert!(
+            matches!(
+                result,
+                Err(WorkloadApiError::JwtSvid(
+                    crate::JwtSvidError::InvalidNotBefore
+                ))
+            ),
+            "nbf {nbf}: {result:?}"
+        );
+    }
+}
+
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_accepts_token_already_valid_or_without_not_before() {
+    let (client, _server) = client(Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    })
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for extra in [
+        String::new(),
+        format!(r#","nbf":{now}"#),
+        r#","nbf":0"#.to_owned(),
+        r#","nbf":-1.5"#.to_owned(),
+        r#","nbf":1e9"#.to_owned(),
+    ] {
+        let token = agent_token_with_claims(&claims_with(&extra));
+        assert_eq!(
+            client.validate_jwt_token("receiver", &token).await.unwrap(),
+            crate::JwtSvid::parse_insecure(&token).unwrap(),
+            "{extra}"
+        );
+    }
 }

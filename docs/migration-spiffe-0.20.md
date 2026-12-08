@@ -215,6 +215,17 @@ after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload AP
   `WorkloadApiError::TooManyAudiences { count, .. }`. `JwtSource` wraps both in
   `FetchJwtSvid`. Filter out empty values before the call.
 * Typed fetches also reject a token whose subject differs from the requested SPIFFE ID.
+* **`validate_jwt_token`** checks the token after the agent accepts it, instead of
+  returning any token the agent accepts. It fails with `JwtSvidError::InvalidAudience`
+  when the token's `aud` doesn't contain the requested audience (other values are
+  allowed), with the new `JwtSvidError::Expired` when its `exp` is at or before the
+  current time, with the new `JwtSvidError::NotYetValid` when a present `nbf` is after
+  it, with `JwtSvidError::InvalidNotBefore` when a present `nbf` is malformed, and with
+  `InvalidResponseField` for `ValidateJWTSVIDResponse.spiffe_id` when the response names
+  another identity than the token's `sub`. The token errors are wrapped in
+  `WorkloadApiError::JwtSvid`. SPIRE checks the audience and times itself, but with a
+  one-minute leeway after `exp` and before `nbf`, which this check doesn't allow: a token
+  in that minute is now rejected. Handle these errors like a rejection by the agent.
 
 ### Other JWT changes
 

@@ -5,10 +5,14 @@ use crate::workload_api::pb::workload::{
     JwtBundlesRequest, JwtBundlesResponse, Jwtsvid, JwtsvidRequest, JwtsvidResponse,
     ValidateJwtsvidRequest, ValidateJwtsvidResponse,
 };
-use crate::{JwtBundle, JwtBundleSet, JwtSvid, SpiffeId, WorkloadApiClient, WorkloadApiError};
+use crate::{
+    JwtBundle, JwtBundleSet, JwtSvid, JwtSvidError, SpiffeId, WorkloadApiClient, WorkloadApiError,
+};
 use futures::{Stream, StreamExt as _};
 use std::str::FromStr as _;
 use std::sync::Arc;
+use std::time::SystemTime;
+use time::OffsetDateTime;
 
 impl WorkloadApiClient {
     /// Fetches the current set of JWT bundles from the SPIFFE Workload API.
@@ -263,27 +267,65 @@ impl WorkloadApiClient {
 
     /// Validates a JWT-SVID token for the given audience and returns the parsed [`JwtSvid`].
     ///
-    /// The trusted Workload API endpoint performs validation. After a successful
-    /// RPC and response structure checks, [`JwtSvid::parse_insecure`] parses the
-    /// submitted token for structured access. Agent acceptance can still be
-    /// followed by a local parse error.
+    /// The Workload API endpoint verifies the token's signature against the
+    /// workload's JWT bundles. Its answer is then checked, not trusted: after a
+    /// successful RPC, the response must carry the required fields, and the
+    /// token, parsed with [`JwtSvid::parse_insecure`], must:
+    ///
+    /// - have `audience` among the values of its `aud` claim (exact match,
+    ///   including case; other values are allowed),
+    /// - be valid now: its `exp` must be after the current time and a present
+    ///   `nbf` at or before it, read from one clock observation with no
+    ///   clock-skew leeway, as in offline verification. A present `nbf` must be
+    ///   a `NumericDate` offline verification accepts,
+    /// - have the subject that the response's `spiffe_id` names.
+    ///
+    /// The signature is left to the agent.
+    ///
+    /// SPIRE accepts a token up to one minute after its `exp` or before its
+    /// `nbf`. This method rejects such a token.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if validation fails, the successful response
-    /// omits mandatory identity/claims or has malformed required claims, or the
-    /// token cannot be parsed. Response structure checks do not perform local
-    /// signature, audience-match, or temporal verification.
+    /// Returns a [`WorkloadApiError`] if:
+    /// - the Workload API rejects the token or the RPC fails,
+    /// - the response omits its `spiffe_id` or required claims, or a required
+    ///   claim is malformed ([`WorkloadApiError::MissingRequiredField`],
+    ///   [`WorkloadApiError::InvalidResponseField`]),
+    /// - the token cannot be parsed ([`WorkloadApiError::JwtSvid`]),
+    /// - the response's `spiffe_id` is not the token's subject
+    ///   ([`WorkloadApiError::InvalidResponseField`] for
+    ///   `ValidateJWTSVIDResponse.spiffe_id`),
+    /// - the token's `aud` does not contain `audience`
+    ///   ([`JwtSvidError::InvalidAudience`]),
+    /// - the token has expired ([`JwtSvidError::Expired`]), is not yet valid
+    ///   ([`JwtSvidError::NotYetValid`]), or has a malformed `nbf`
+    ///   ([`JwtSvidError::InvalidNotBefore`]), or the clock is before the Unix
+    ///   epoch or out of range ([`JwtSvidError::InvalidVerificationTime`]).
+    ///
+    /// Token errors are wrapped in [`WorkloadApiError::JwtSvid`]. No error
+    /// includes the token.
+    ///
+    /// [`JwtSvidError::InvalidAudience`]: crate::JwtSvidError::InvalidAudience
+    /// [`JwtSvidError::Expired`]: crate::JwtSvidError::Expired
+    /// [`JwtSvidError::NotYetValid`]: crate::JwtSvidError::NotYetValid
+    /// [`JwtSvidError::InvalidNotBefore`]: crate::JwtSvidError::InvalidNotBefore
+    /// [`JwtSvidError::InvalidVerificationTime`]: crate::JwtSvidError::InvalidVerificationTime
     pub async fn validate_jwt_token(
         &self,
         audience: &str,
         jwt_token: &str,
     ) -> Result<JwtSvid, WorkloadApiError> {
-        // Validate via the SPIRE agent (security property comes from agent validation)
         let response = self.validate_jwt(audience, jwt_token).await?;
         Self::validate_jwt_response(&response)?;
-        // Parse locally for structured access (safe because agent already validated)
-        let jwt_svid = JwtSvid::parse_insecure(jwt_token)?;
+        let (jwt_svid, not_before) = JwtSvid::parse_insecure_with_not_before(jwt_token)?;
+        Self::check_validated_token(
+            &jwt_svid,
+            not_before,
+            &response,
+            audience,
+            SystemTime::now(),
+        )?;
         Ok(jwt_svid)
     }
 
@@ -421,6 +463,34 @@ impl WorkloadApiClient {
         }
 
         Ok(bundle_set)
+    }
+
+    // The agent verified the signature. Its answer is checked like every other
+    // Workload API answer: go-spiffe re-parses the token with the audience and the
+    // clock after the RPC (`aud`, `exp` and `nbf`), and this does the same without
+    // go-spiffe's one-minute leeway, as offline verification does. go-spiffe ignores the response; here its
+    // required `spiffe_id` must also name the token's subject.
+    pub(super) fn check_validated_token(
+        svid: &JwtSvid,
+        not_before: Option<OffsetDateTime>,
+        response: &ValidateJwtsvidResponse,
+        audience: &str,
+        now: SystemTime,
+    ) -> Result<(), WorkloadApiError> {
+        if SpiffeId::from_str(&response.spiffe_id).ok().as_ref() != Some(svid.spiffe_id()) {
+            return Err(WorkloadApiError::InvalidResponseField {
+                field: "ValidateJWTSVIDResponse.spiffe_id",
+            });
+        }
+        if !svid.audience().iter().any(|aud| aud == audience) {
+            return Err(JwtSvidError::InvalidAudience(
+                vec![audience.to_owned()],
+                svid.audience().to_vec(),
+            )
+            .into());
+        }
+        svid.ensure_valid_at(not_before, now)?;
+        Ok(())
     }
 
     fn validate_jwt_response(response: &ValidateJwtsvidResponse) -> Result<(), WorkloadApiError> {
