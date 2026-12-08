@@ -71,6 +71,9 @@ jobs:
       - name: Lint
         run: make lint
 
+      - name: Check fuzz targets
+        run: make fuzz-check
+
   docs:
     name: Published Crate Documentation
     runs-on: ubuntu-latest

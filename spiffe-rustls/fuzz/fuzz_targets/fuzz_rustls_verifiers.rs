@@ -91,7 +91,7 @@ struct Fixed {
 fn fixed() -> &'static Fixed {
     static FIXED: OnceLock<Fixed> = OnceLock::new();
     FIXED.get_or_init(|| {
-        let crypto = Arc::new(rustls::crypto::ring::default_provider());
+        let crypto = Arc::new(ring_provider());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(LEAF_KEY));
         let certified_key = CertifiedKey::from_der(vec![CertificateDer::from(LEAF)], key, &crypto)
             .expect("fixture key matches its leaf");
@@ -199,3 +199,13 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 });
+
+/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
+/// post-quantum key exchange and offers no replacement.
+fn ring_provider() -> CryptoProvider {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
+    )]
+    rustls::crypto::ring::default_provider()
+}

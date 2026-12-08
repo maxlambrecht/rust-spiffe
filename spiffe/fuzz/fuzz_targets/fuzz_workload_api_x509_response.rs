@@ -28,10 +28,7 @@ fuzz_target!(|data: &[u8]| {
         assert_same(&results.svids, &again.svids);
         assert_same(&results.context, &again.context);
         assert_same(&results.context_update, &again.context_update);
-        assert_eq!(
-            results.empty_bundle_trust_domains,
-            again.empty_bundle_trust_domains
-        );
+        assert_eq!(results.empty_bundle_targets, again.empty_bundle_targets);
 
         // Every parser checks the same required fields and parses every entry.
         assert_eq!(results.default_svid.is_ok(), results.svids.is_ok());
@@ -59,8 +56,10 @@ fuzz_target!(|data: &[u8]| {
         if let (Err(update), Err(direct)) = (&results.context_update, &results.context) {
             assert_eq!(update.to_string(), direct.to_string());
         }
-        if let Some(Some(trust_domains)) = &results.empty_bundle_trust_domains {
-            assert_ne!(trust_domains.len(), 0);
+        // An empty bundle always drops something: a trust domain it names, or
+        // every held SVID's when its leaf can't be read.
+        if let Some(targets) = &results.empty_bundle_targets {
+            assert!(!targets.trust_domains.is_empty() || targets.held_svids);
         }
     }
 
