@@ -70,6 +70,7 @@ mod probes {
             let _previous = self.0.send(match kind {
                 UpdateRejected => "rejected",
                 StreamEnded => "ended",
+                PermissionDenied => "denied",
                 _ => "error",
             });
         }
@@ -889,8 +890,10 @@ mod probes {
         fn record_update(&self) {}
         fn record_reconnect(&self) {}
         fn record_error(&self, kind: spiffe::x509_source::MetricsErrorKind) {
-            use spiffe::x509_source::MetricsErrorKind::{StreamConnect, StreamError};
-            if matches!(kind, StreamConnect | StreamError) {
+            use spiffe::x509_source::MetricsErrorKind::{
+                PermissionDenied, StreamConnect, StreamError,
+            };
+            if matches!(kind, PermissionDenied | StreamConnect | StreamError) {
                 panic!("test callback panic after RPC denial");
             }
         }
@@ -934,10 +937,12 @@ mod probes {
         ambiguous
             .federated_bundles
             .insert("spiffe://EXAMPLE.org".into(), CA.to_vec().into());
-        for next in [
-            Err(tonic::Status::unavailable("temporary")),
-            Ok(response(B, &[0], CB, "", false)),
-            Ok(ambiguous),
+        // A transport error records `error`; a response the client cannot parse records
+        // `rejected`.
+        for (next, processed) in [
+            (Err(tonic::Status::unavailable("temporary")), "error"),
+            (Ok(response(B, &[0], CB, "", false)), "rejected"),
+            (Ok(ambiguous), "rejected"),
         ] {
             let initial = response(A, KA, CA, "", false);
             let (source, tx, mut metrics, mut events, server) =
@@ -953,7 +958,7 @@ mod probes {
             if let Ok(wanted) = next {
                 wait_for_event(&mut events, &MockEvent::Response(wanted)).await;
             }
-            metric(&mut metrics, "error").await; // the next response has been processed
+            metric(&mut metrics, processed).await; // the next response has been processed
             assert_eq!(source.state().revision(), 1);
             assert!(source.state().withdrawal().is_some());
             assert!(matches!(
@@ -1000,14 +1005,9 @@ mod probes {
             assert_eq!(updates.changed().await.unwrap(), 1);
             metric(&mut metrics, "reconnect").await;
             let _previous = tx.send_replace(Ok(malformed));
-            // An empty local bundle is an update rejection on an open stream; the
-            // other missing fields end the stream.
-            let processed = if field == "bundle" {
-                "rejected"
-            } else {
-                "error"
-            };
-            metric(&mut metrics, processed).await;
+            // Every missing field is an update rejection: an empty local bundle on the
+            // open stream, the other fields when the client parses the response.
+            metric(&mut metrics, "rejected").await;
             assert_eq!(source.state().revision(), 1, "missing {field}");
             assert!(source.state().withdrawal().is_some());
             configs.reject(A, KA);
@@ -1034,7 +1034,7 @@ mod probes {
         let mut updates = source.updated();
         configs.accept(A, KA);
         let _previous = tx.send_replace(Ok(malformed));
-        metric(&mut metrics, "error").await;
+        metric(&mut metrics, "rejected").await;
         assert_eq!(source.state().revision(), 0);
         configs.accept(A, KA);
         configs.reject(B, KB);
@@ -1052,16 +1052,16 @@ mod probes {
         ensure_provider();
         // Use independent sources so no earlier transport error can satisfy a later
         // malformed-update processing barrier.
-        for update in [
-            Err(tonic::Status::unavailable("temporary")),
-            Ok(response(B, &[0], CB, "", false)),
+        for (update, processed) in [
+            (Err(tonic::Status::unavailable("temporary")), "error"),
+            (Ok(response(B, &[0], CB, "", false)), "rejected"),
         ] {
             let (source, tx, mut metrics, server) =
                 source(response(A, KA, CA, "", false), false).await;
             let configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
             configs.accept(A, KA);
             let _previous = tx.send_replace(update);
-            metric(&mut metrics, "error").await;
+            metric(&mut metrics, processed).await;
             assert_eq!(source.state().revision(), 0);
             configs.accept(A, KA);
             source.shutdown().await.unwrap();
@@ -1164,7 +1164,7 @@ mod probes {
             .federated_bundles
             .insert("spiffe://EXAMPLE.org".into(), CA.to_vec().into());
         let _previous = tx.send_replace(Ok(ambiguous));
-        metric(&mut metrics, "error").await;
+        metric(&mut metrics, "rejected").await;
         assert_eq!(source.state().revision(), 0);
         assert_eq!(source.svid().unwrap(), accepted_svid);
         assert_eq!(source.bundle_set().unwrap(), accepted_bundles);

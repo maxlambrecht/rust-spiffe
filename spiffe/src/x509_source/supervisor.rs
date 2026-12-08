@@ -7,7 +7,8 @@ use crate::prelude::{debug, info, warn};
 use crate::workload_api::client::X509ContextUpdateError;
 use crate::workload_api::error::WorkloadApiError;
 use crate::workload_api::supervisor_common::{
-    self, ErrorKey, ErrorTracker, StreamPhase, MAX_CONSECUTIVE_SAME_ERROR,
+    self, log_initial_connected, log_initial_stream_failure, ClientSetup, EndpointField, ErrorKey,
+    ErrorTracker, StreamPhase, SupervisorLog, MAX_CONSECUTIVE_SAME_ERROR,
 };
 use crate::workload_api::x509_context::X509Context;
 use crate::workload_api::WorkloadApiClient;
@@ -17,6 +18,7 @@ use crate::X509Svid;
 use futures::StreamExt as _;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Attempts to create a Workload API client.
@@ -26,45 +28,29 @@ use tokio_util::sync::CancellationToken;
 /// On error, records `ClientCreation` metric. The caller should call `record_reconnect`
 /// for steady-state reconnections (not for initial sync).
 pub(super) async fn try_create_client(
-    make_client: &ClientFactory,
+    client: ClientSetup<'_, ClientFactory>,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
     metrics: Option<&dyn MetricsRecorder>,
 ) -> Result<WorkloadApiClient, WorkloadApiError> {
-    match (make_client)().await {
-        Ok(c) => {
-            // Only log recovery if there were significant consecutive failures (>= 3) of the same type
-            if error_tracker.last_error_kind() == Some(ErrorKey::ClientCreation)
-                && error_tracker.consecutive_count() >= 3
-            {
-                debug!(
-                    "Client creation recovered after {} consecutive failures",
-                    error_tracker.consecutive_count()
-                );
-            }
-            // Only reset tracker if the last error was client creation (actual recovery).
-            // Don't reset if tracking stream connection errors (e.g., NoIdentityIssued).
-            if error_tracker.last_error_kind() == Some(ErrorKey::ClientCreation) {
-                error_tracker.reset();
-            }
-            Ok(c)
-        }
+    match (client.make_client)().await {
+        Ok(c) => Ok(c),
         Err(e) => {
-            let error_kind = ErrorKey::ClientCreation;
-            let should_warn = error_tracker.record_error(error_kind);
-
-            if should_warn {
+            if error_tracker.record_error(ErrorKey::ClientCreation) {
                 warn!(
-                    "Failed to create WorkloadApiClient; retrying: error={}, backoff_ms={}",
+                    "Failed to create WorkloadApiClient; retrying: error={}, backoff_ms={}{}, {}",
                     error_chain(&e),
-                    backoff.as_millis()
+                    backoff.as_millis(),
+                    EndpointField(client.endpoint),
+                    error_tracker.failures()
                 );
             } else {
                 debug!(
-                    "Failed to create WorkloadApiClient (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
+                    "Failed to create WorkloadApiClient (repeated); retrying: error={}, backoff_ms={}{}, {}",
                     error_chain(&e),
                     backoff.as_millis(),
-                    error_tracker.consecutive_count()
+                    EndpointField(client.endpoint),
+                    error_tracker.failures()
                 );
             }
 
@@ -79,111 +65,101 @@ pub(super) async fn try_create_client(
 /// Attempts to connect to the X.509 context stream.
 ///
 /// Records metrics and logs errors. Does not modify backoff (caller manages backoff progression).
+/// The caller logs the connection.
 ///
-/// On error, records `NoIdentityIssued` for that status and `StreamConnect` otherwise.
-/// The caller should call `record_reconnect` for steady-state reconnections (not for
-/// initial sync).
+/// On error, records `NoIdentityIssued` or `PermissionDenied` for those statuses and
+/// `StreamConnect` otherwise. The caller should call `record_reconnect` for steady-state
+/// reconnections (not for initial sync).
 pub(super) async fn try_connect_stream(
     client: &WorkloadApiClient,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
     metrics: Option<&dyn MetricsRecorder>,
     phase: StreamPhase,
-    supervisor_id: Option<u64>,
     source: Option<&Inner>,
 ) -> Result<
     impl futures::Stream<Item = Result<X509Context, X509ContextUpdateError>> + Send + 'static + use<>,
     WorkloadApiError,
 > {
-    match client.stream_x509_context_updates().await {
-        Ok(s) => {
-            let id_suffix = supervisor_id.map_or_else(String::new, |id| format!(", id={id}"));
+    let e = match client.stream_x509_context_updates().await {
+        Ok(s) => return Ok(s),
+        Err(e) => e,
+    };
+    // Publish permission before logging or invoking application metrics callbacks.
+    if let Some(source) = source {
+        source.withdraw(&e);
+    }
 
-            // Only log recovery if the last error was a stream connection failure
-            if error_tracker.last_error_kind() == Some(ErrorKey::StreamConnect)
-                && error_tracker.consecutive_count() > 0
-            {
-                info!(
-                    "Stream connection recovered after {} consecutive failures (phase={:?}{})",
-                    error_tracker.consecutive_count(),
-                    phase,
-                    id_suffix
-                );
-            }
-            error_tracker.reset();
-            info!(
-                "Connected to Workload API X509 context stream (phase={:?}{})",
-                phase, id_suffix
-            );
-            Ok(s)
+    if phase == StreamPhase::InitialSync && (e.is_invalid_argument() || e.is_unimplemented()) {
+        warn!(
+            "Initial sync: FetchX509SVID failed; not retrying: error={}",
+            error_chain(&e)
+        );
+        if let Some(m) = metrics {
+            m.record_error(MetricsErrorKind::StreamConnect);
         }
-        Err(e) => {
-            // Publish permission before logging or invoking application metrics callbacks.
-            if let Some(source) = source {
-                source.withdraw(&e);
-            }
+        return Err(e);
+    }
 
-            if phase == StreamPhase::InitialSync
-                && (e.is_invalid_argument() || e.is_unimplemented())
-            {
+    let kind = match &e {
+        // An expected transient state: the workload may not be registered yet.
+        WorkloadApiError::NoIdentityIssued => {
+            if error_tracker.record_error(ErrorKey::NoIdentityIssued) {
                 warn!(
-                    "Initial sync: FetchX509SVID failed; not retrying: error={}",
-                    error_chain(&e)
-                );
-                if let Some(m) = metrics {
-                    m.record_error(MetricsErrorKind::StreamConnect);
-                }
-                return Err(e);
-            }
-
-            // Handle "no identity issued" as a distinct transient state
-            if matches!(e, WorkloadApiError::NoIdentityIssued) {
-                let error_kind = ErrorKey::NoIdentityIssued;
-                let should_warn = error_tracker.record_error(error_kind);
-
-                if should_warn {
-                    warn!("No identity issued yet; waiting before retry");
-                } else {
-                    debug!(
-                        "No identity issued yet (repeated); waiting before retry: consecutive_failures={}",
-                        error_tracker.consecutive_count()
-                    );
-                }
-
-                if let Some(m) = metrics {
-                    m.record_error(MetricsErrorKind::NoIdentityIssued);
-                }
-                return Err(e);
-            }
-
-            let error_kind = ErrorKey::StreamConnect;
-            let should_warn = error_tracker.record_error(error_kind);
-
-            if should_warn {
-                warn!(
-                    "Failed to connect to Workload API stream; retrying: error={}, backoff_ms={}",
-                    error_chain(&e),
-                    backoff.as_millis()
+                    "No identity issued yet; waiting before retry: {}",
+                    error_tracker.failures()
                 );
             } else {
                 debug!(
-                    "Failed to connect to Workload API stream (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
-                    error_chain(&e),
-                    backoff.as_millis(),
-                    error_tracker.consecutive_count()
+                    "No identity issued yet (repeated); waiting before retry: {}",
+                    error_tracker.failures()
                 );
             }
-
-            if let Some(m) = metrics {
-                m.record_error(MetricsErrorKind::StreamConnect);
-            }
-            Err(e)
+            MetricsErrorKind::NoIdentityIssued
         }
+        WorkloadApiError::PermissionDenied(_) => {
+            if error_tracker.record_error(ErrorKey::PermissionDenied) {
+                warn!(
+                    "Workload API denied permission; retrying: backoff_ms={}, {}",
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            } else {
+                debug!(
+                    "Workload API denied permission (repeated); retrying: backoff_ms={}, {}",
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            }
+            MetricsErrorKind::PermissionDenied
+        }
+        _ => {
+            if error_tracker.record_error(ErrorKey::StreamConnect) {
+                warn!(
+                    "Failed to connect to Workload API stream; retrying: error={}, backoff_ms={}, {}",
+                    error_chain(&e),
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            } else {
+                debug!(
+                    "Failed to connect to Workload API stream (repeated); retrying: error={}, backoff_ms={}, {}",
+                    error_chain(&e),
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            }
+            MetricsErrorKind::StreamConnect
+        }
+    };
+    if let Some(m) = metrics {
+        m.record_error(kind);
     }
+    Err(e)
 }
 
 pub(super) async fn initial_sync_with_retry(
-    make_client: &ClientFactory,
+    client: ClientSetup<'_, ClientFactory>,
     picker: Option<&dyn SvidPicker>,
     cancel: &CancellationToken,
     reconnect: ReconnectConfig,
@@ -199,23 +175,20 @@ pub(super) async fn initial_sync_with_retry(
             return Err(X509SourceError::Closed);
         }
 
-        match try_sync_once(
-            make_client,
-            picker,
-            limits,
-            metrics,
-            backoff,
-            &mut error_tracker,
-        )
-        .await
-        {
-            Ok(v) => return Ok(v),
+        match try_sync_once(client, picker, limits, metrics, backoff, &mut error_tracker).await {
+            Ok(v) => {
+                if let Some(recovery) = error_tracker.recover(Instant::now()) {
+                    info!("Initial sync succeeded after {recovery}");
+                }
+                return Ok(v);
+            }
             Err(e) => {
                 // Record InitialSyncFailed as an umbrella metric for any failed attempt.
                 // Specific metrics (ClientCreation, StreamConnect, StreamError, StreamEnded,
-                // NoIdentityIssued, LimitMaxSvids, LimitMaxBundles, LimitMaxBundleDerBytes,
-                // NoSuitableSvid) are already recorded in try_sync_once(). Detailed logs are also produced
-                // by try_create_client/try_connect_stream/stream read, so we avoid duplicate
+                // NoIdentityIssued, PermissionDenied, UpdateRejected, LimitMaxSvids,
+                // LimitMaxBundles, LimitMaxBundleDerBytes, NoSuitableSvid) are already recorded
+                // in try_sync_once(). Detailed logs are also produced by
+                // try_create_client/try_connect_stream/stream read, so we avoid duplicate
                 // outer logs here to reduce noise.
                 if let Some(m) = metrics {
                     m.record_error(MetricsErrorKind::InitialSyncFailed);
@@ -263,7 +236,7 @@ pub(super) async fn initial_sync_with_retry(
 }
 
 async fn try_sync_once(
-    make_client: &ClientFactory,
+    client: ClientSetup<'_, ClientFactory>,
     picker: Option<&dyn SvidPicker>,
     limits: ResourceLimits,
     metrics: Option<&dyn MetricsRecorder>,
@@ -272,7 +245,7 @@ async fn try_sync_once(
 ) -> Result<(Arc<X509Context>, Arc<X509Svid>), X509SourceError> {
     // Use shared client creation logic (records ClientCreation metric on failure).
     // Initial sync does not record reconnect metrics (it's not a reconnect).
-    let client = match try_create_client(make_client, backoff, error_tracker, metrics).await {
+    let client = match try_create_client(client, backoff, error_tracker, metrics).await {
         Ok(c) => c,
         Err(e) => {
             // Error already logged and metric recorded by try_create_client.
@@ -288,7 +261,6 @@ async fn try_sync_once(
         metrics,
         StreamPhase::InitialSync,
         None,
-        None,
     )
     .await
     {
@@ -298,15 +270,28 @@ async fn try_sync_once(
             return Err(X509SourceError::initial_rpc_error(e));
         }
     };
+    log_initial_connected(error_tracker, "X509 context");
 
+    // Failures of the first message go through the same tracker as connection failures:
+    // three warnings, then debug, with a warning every five minutes.
     match stream.next().await {
         Some(Ok(ctx)) => {
+            let warn = error_tracker.would_warn(ErrorKey::UpdateRejected);
             let selected_svid =
-                validate_context(&ctx, picker, limits, metrics).inspect_err(|e| {
-                    warn!(
-                        "Initial X509 context rejected; will retry: error={}",
-                        error_chain(&e)
-                    );
+                validate_context(&ctx, picker, limits, metrics, warn).inspect_err(|e| {
+                    if error_tracker.record_error(ErrorKey::UpdateRejected) {
+                        warn!(
+                            "Initial X509 context rejected; will retry: error={}, {}",
+                            error_chain(&e),
+                            error_tracker.failures()
+                        );
+                    } else {
+                        debug!(
+                            "Initial X509 context rejected (repeated); will retry: error={}, {}",
+                            error_chain(&e),
+                            error_tracker.failures()
+                        );
+                    }
                 })?;
 
             Ok((Arc::new(ctx), selected_svid))
@@ -314,16 +299,15 @@ async fn try_sync_once(
         Some(Err(e)) => {
             // Initial sync retries any rejected response, so it needs only the client error.
             let e = WorkloadApiError::from(e);
-            // Record StreamError (or NoIdentityIssued) for stream read errors.
             if e.is_invalid_argument() || e.is_unimplemented() {
                 warn!(
                     "Initial sync: FetchX509SVID stream error; not retrying: error={}",
                     error_chain(&e)
                 );
             } else {
-                warn!(
-                    "Initial sync: Workload API stream error; will retry: error={}",
-                    error_chain(&e)
+                log_initial_stream_failure(
+                    error_tracker,
+                    Some((&e, response_rejection(&e).is_some())),
                 );
             }
             if let Some(m) = metrics {
@@ -332,8 +316,7 @@ async fn try_sync_once(
             Err(X509SourceError::initial_rpc_error(e))
         }
         None => {
-            // Record StreamEnded for empty stream.
-            warn!("Initial sync: Workload API stream ended immediately; will retry");
+            log_initial_stream_failure(error_tracker, None);
             if let Some(m) = metrics {
                 m.record_error(MetricsErrorKind::StreamEnded);
             }
@@ -344,12 +327,18 @@ async fn try_sync_once(
 
 pub(super) use supervisor_common::{next_backoff, next_backoff_for_no_identity, sleep_or_cancel};
 
-/// Metrics kind for an error read from an open material stream.
+/// Metrics kind for an error read from an open material stream: one kind per event.
+///
+/// A response the client could not parse is a rejected update, and a withdrawal has its own
+/// kind; anything else is a stream error.
 const fn stream_error_kind(error: &WorkloadApiError) -> MetricsErrorKind {
-    if matches!(error, WorkloadApiError::NoIdentityIssued) {
-        MetricsErrorKind::NoIdentityIssued
-    } else {
-        MetricsErrorKind::StreamError
+    if response_rejection(error).is_some() {
+        return MetricsErrorKind::UpdateRejected;
+    }
+    match error {
+        WorkloadApiError::NoIdentityIssued => MetricsErrorKind::NoIdentityIssued,
+        WorkloadApiError::PermissionDenied(_) => MetricsErrorKind::PermissionDenied,
+        _ => MetricsErrorKind::StreamError,
     }
 }
 
@@ -370,12 +359,16 @@ const fn response_rejection(error: &WorkloadApiError) -> Option<X509UpdateReject
     Some(reason)
 }
 
+/// What the X.509 stream carries, in log lines.
+const MATERIAL: &str = "X509 context";
+
 /// Result of processing a stream of updates.
 struct StreamResult {
     /// Whether the cancellation token was triggered.
     cancelled: bool,
-    /// Whether at least one valid item was received from the stream.
-    had_valid_item: bool,
+    /// Whether the stream became stable: it delivered an applied update, or stayed open for
+    /// the stability window (`max_backoff`).
+    stable: bool,
 }
 
 impl Inner {
@@ -384,7 +377,7 @@ impl Inner {
         info!("Starting update supervisor: id={}", supervisor_id);
 
         let mut backoff = self.reconnect().min_backoff;
-        let mut error_tracker = ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR);
+        let mut log = SupervisorLog::new(supervisor_id);
 
         loop {
             if cancellation_token.is_cancelled() {
@@ -396,9 +389,9 @@ impl Inner {
                 biased;
                 () = cancellation_token.cancelled() => return,
                 result = try_create_client(
-                    self.make_client(),
+                    self.client_setup(),
                     backoff,
-                    &mut error_tracker,
+                    &mut log.failures,
                     self.metrics(),
                 ) => result,
             };
@@ -422,24 +415,26 @@ impl Inner {
                 result = try_connect_stream(
                     &client,
                     backoff,
-                    &mut error_tracker,
+                    &mut log.failures,
                     self.metrics(),
                     StreamPhase::Supervisor,
-                    Some(supervisor_id),
                     Some(self),
                 ) => result,
             };
             match connected {
                 Ok(mut stream) => {
+                    log.connected(MATERIAL);
                     let result = self
-                        .process_stream_updates(&mut stream, &cancellation_token, supervisor_id)
+                        .process_stream(&mut stream, &cancellation_token, &mut log)
                         .await;
                     if result.cancelled {
                         return;
                     }
 
-                    // Reset backoff only if the stream delivered valid data before failing.
-                    if result.had_valid_item {
+                    // Reset backoff only after a stable stream. A stream that re-delivers the
+                    // held material and then fails keeps backing off.
+                    log.stream_closed(result.stable);
+                    if result.stable {
                         backoff = self.reconnect().min_backoff;
                     }
 
@@ -450,7 +445,7 @@ impl Inner {
                     {
                         return;
                     }
-                    if !result.had_valid_item {
+                    if !result.stable {
                         backoff = next_backoff(backoff, self.reconnect().max_backoff);
                     }
                 }
@@ -494,115 +489,99 @@ impl Inner {
         sleep_or_cancel(token, backoff).await
     }
 
-    /// Processes stream updates until the stream ends, errors, or cancellation is requested.
-    ///
-    /// Tests may feed client errors directly; an `X509SVID.bundle` field error then names no
-    /// trust domain.
+    /// Processes one stream with fresh log state, as the supervisor's first stream would.
+    #[cfg(test)]
     async fn process_stream_updates<E: Into<X509ContextUpdateError>>(
         &self,
         stream: &mut (impl futures::Stream<Item = Result<X509Context, E>> + Unpin + Send + 'static),
         cancellation_token: &CancellationToken,
         supervisor_id: u64,
     ) -> StreamResult {
-        let mut update_rejection_tracker = ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR);
-        let mut had_valid_item = false;
+        self.process_stream(
+            stream,
+            cancellation_token,
+            &mut SupervisorLog::new(supervisor_id),
+        )
+        .await
+    }
+
+    /// Processes stream updates until the stream ends, errors, or cancellation is requested.
+    ///
+    /// The stream becomes stable when it applies an update or stays open for `max_backoff`;
+    /// that ends the current outage in `log`.
+    ///
+    /// Tests may feed client errors directly; an `X509SVID.bundle` field error then names no
+    /// trust domain.
+    async fn process_stream<E: Into<X509ContextUpdateError>>(
+        &self,
+        stream: &mut (impl futures::Stream<Item = Result<X509Context, E>> + Unpin + Send + 'static),
+        cancellation_token: &CancellationToken,
+        log: &mut SupervisorLog,
+    ) -> StreamResult {
+        let opened_at = Instant::now();
+        let stable_timer = tokio::time::sleep(self.reconnect().max_backoff);
+        tokio::pin!(stable_timer);
+        let mut stable = false;
 
         loop {
             let item = tokio::select! {
                 biased;
                 () = cancellation_token.cancelled() => {
                     debug!("Cancellation signal received; stopping update loop");
-                    return StreamResult { cancelled: true, had_valid_item };
+                    return StreamResult { cancelled: true, stable };
+                }
+                () = &mut stable_timer, if !stable => {
+                    stable = true;
+                    log.stream_stable(opened_at);
+                    continue;
                 }
                 v = stream.next() => v,
             };
 
             match item.map(|item| item.map_err(Into::into)) {
-                Some(Ok(ctx)) => {
-                    match self.apply_update(Arc::new(ctx)) {
-                        Ok(ApplyUpdateResult::Applied) => {
-                            had_valid_item = true;
-                            if update_rejection_tracker.consecutive_count() > 0 {
-                                info!(
-                                    "Update validation recovered after {} consecutive failures",
-                                    update_rejection_tracker.consecutive_count(),
-                                );
-                                update_rejection_tracker.reset();
-                            }
-                            info!("X509 context updated");
-                        }
-                        Ok(ApplyUpdateResult::Unchanged) => {
-                            had_valid_item = true;
-                            if update_rejection_tracker.consecutive_count() > 0 {
-                                debug!(
-                                    "Update validation recovered with unchanged X509 context after {} consecutive failures",
-                                    update_rejection_tracker.consecutive_count(),
-                                );
-                                update_rejection_tracker.reset();
-                            }
-                            debug!("X509 context unchanged; skipping update notification");
-                        }
-                        Err(e) => {
-                            let should_warn =
-                                update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
-
-                            if should_warn {
-                                warn!("Rejected X509 context update: error={}", error_chain(&e));
-                            } else {
-                                debug!(
-                                    "Rejected X509 context update (repeated): error={}, consecutive_rejections={}",
-                                    error_chain(&e),
-                                    update_rejection_tracker.consecutive_count()
-                                );
-                            }
-                            // Metrics already recorded by apply_update(); do not double-count.
+                Some(Ok(ctx)) => match self.apply_update(Arc::new(ctx)) {
+                    Ok(result) => {
+                        let applied = result == ApplyUpdateResult::Applied;
+                        log.update_accepted(MATERIAL, applied);
+                        if applied && !stable {
+                            stable = true;
+                            log.stream_stable(opened_at);
                         }
                     }
-                }
+                    // Metrics already recorded by apply_update(); do not double-count.
+                    Err(e) => log.update_rejected(MATERIAL, &e),
+                },
                 Some(Err(X509ContextUpdateError::EmptySvidBundle(targets))) => {
                     // An empty SVID bundle is rejected but drops the bundles it was for; the
-                    // stream stays open, as for `JwtSource`'s empty bundle map. A drop is
-                    // always logged: it needs held authorities first, so it can't repeat
-                    // without an accepted update.
+                    // stream stays open, as for `JwtSource`'s empty bundle map.
                     let dropped = self.reject_empty_svid_bundle(&targets);
-                    let should_warn =
-                        update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
-                    match (dropped, should_warn) {
-                        (true, _) => {
-                            warn!(
-                                "Rejected X509 context update: missing X509SVID.bundle; \
-                                 dropped the held bundles of the trust domains it was for"
-                            );
-                        }
-                        (false, true) => {
-                            warn!("Rejected X509 context update: missing X509SVID.bundle");
-                        }
-                        (false, false) => {}
-                    }
+                    log.empty_value_rejected(
+                        MATERIAL,
+                        "X509SVID.bundle",
+                        dropped,
+                        "dropped the held bundles of the trust domains it was for",
+                    );
                     self.record_error(MetricsErrorKind::UpdateRejected);
                 }
                 Some(Err(X509ContextUpdateError::Other(e))) => {
-                    if let Some(reason) = response_rejection(&e) {
+                    let rejection = response_rejection(&e);
+                    if let Some(reason) = rejection {
                         self.publish_rejection(reason);
                     }
                     self.withdraw(&e);
-                    warn!(
-                        "Workload API stream error; reconnecting: id={}, error={}",
-                        supervisor_id,
-                        error_chain(&e)
-                    );
+                    log.stream_failed(&e, rejection.is_some());
                     self.record_error(stream_error_kind(&e));
                     return StreamResult {
                         cancelled: false,
-                        had_valid_item,
+                        stable,
                     };
                 }
                 None => {
-                    warn!("Workload API stream ended; reconnecting: id={supervisor_id}");
+                    log.stream_ended();
                     self.record_error(MetricsErrorKind::StreamEnded);
                     return StreamResult {
                         cancelled: false,
-                        had_valid_item,
+                        stable,
                     };
                 }
             }
@@ -682,7 +661,10 @@ mod tests {
         let result = tokio::time::timeout(
             Duration::from_millis(500),
             initial_sync_with_retry(
-                &make_client,
+                ClientSetup {
+                    make_client: &make_client,
+                    endpoint: None,
+                },
                 None,
                 &cancel,
                 reconnect,
@@ -787,7 +769,10 @@ mod tests {
         let (ctx, _) = tokio::time::timeout(
             Duration::from_secs(5),
             initial_sync_with_retry(
-                &make_client,
+                ClientSetup {
+                    make_client: &make_client,
+                    endpoint: None,
+                },
                 None,
                 &cancel,
                 reconnect,
@@ -857,18 +842,16 @@ mod tests {
             field: "X509SVIDResponse.svids",
         };
 
-        // Allow one RPC at a time. StreamError is recorded after each response is processed.
-        for (reason, count) in [
-            (Some(rejection), 1),
-            (Some(rejection), 1),
-            (Some(rejection), 2),
-            (None, 0),
+        // Allow one RPC at a time. One kind is recorded after each response is processed:
+        // a response the client cannot parse is a rejection, not a stream error.
+        for (reason, count, kind) in [
+            (Some(rejection), 1, MetricsErrorKind::UpdateRejected),
+            (Some(rejection), 1, MetricsErrorKind::StreamError),
+            (Some(rejection), 2, MetricsErrorKind::UpdateRejected),
+            (None, 0, MetricsErrorKind::StreamError),
         ] {
             calls.add_permits(1);
-            assert_eq!(
-                watchdog(errors.recv()).await,
-                Some(MetricsErrorKind::StreamError)
-            );
+            assert_eq!(watchdog(errors.recv()).await, Some(kind));
             let state = source.state();
             assert_eq!(state.last_rejection(), reason);
             assert_eq!(state.consecutive_rejections(), count);
@@ -927,7 +910,7 @@ mod tests {
             permits.add_permits(1);
             assert_eq!(
                 watchdog(errors.recv()).await,
-                Some(MetricsErrorKind::StreamError)
+                Some(MetricsErrorKind::UpdateRejected)
             );
             let state = source.state();
             assert_eq!(
@@ -1452,8 +1435,8 @@ mod tests {
             .process_stream_updates(&mut stream, &cancel, 1)
             .await;
         assert!(
-            result.had_valid_item,
-            "a later item on the same stream is read"
+            result.stable,
+            "a later item on the same stream is read and applied"
         );
         assert_eq!(
             recorded.take(),
@@ -1562,7 +1545,7 @@ mod tests {
         for (denial, kind) in [
             (
                 WorkloadApiError::PermissionDenied("denied".into()),
-                MetricsErrorKind::StreamError,
+                MetricsErrorKind::PermissionDenied,
             ),
             (
                 WorkloadApiError::NoIdentityIssued,
@@ -1624,5 +1607,183 @@ mod tests {
             assert_eq!(updates.changed().await.unwrap(), 2);
             assert_eq!(source.x509_context().unwrap().as_ref(), initial.as_ref());
         }
+    }
+
+    /// Records error kinds and counts updates.
+    #[derive(Default)]
+    struct Recorded {
+        errors: std::sync::Mutex<Vec<MetricsErrorKind>>,
+        updates: AtomicUsize,
+    }
+    impl Recorded {
+        fn errors(&self) -> Vec<MetricsErrorKind> {
+            std::mem::take(&mut *self.errors.lock().unwrap())
+        }
+    }
+    impl MetricsRecorder for Recorded {
+        fn record_update(&self) {
+            self.updates.fetch_add(1, Ordering::SeqCst);
+        }
+        fn record_reconnect(&self) {}
+        fn record_error(&self, kind: MetricsErrorKind) {
+            self.errors.lock().unwrap().push(kind);
+        }
+    }
+
+    fn source_with(
+        initial: Arc<X509Context>,
+        picker: Option<Box<dyn SvidPicker>>,
+    ) -> (X509Source, Arc<Recorded>) {
+        let recorded = Arc::new(Recorded::default());
+        let metrics: Arc<dyn MetricsRecorder> = Arc::<Recorded>::clone(&recorded);
+        let source = X509Source::new_for_test(
+            initial,
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            Some(metrics),
+            picker,
+        );
+        (source, recorded)
+    }
+
+    #[tokio::test]
+    async fn parse_rejection_records_update_rejected_instead_of_stream_error() {
+        for rejected in [
+            // `X509SVIDResponse.svids` empty.
+            WorkloadApiError::MissingRequiredField {
+                field: "X509SVIDResponse.svids",
+            },
+            WorkloadApiError::InvalidResponseField {
+                field: "X509SVIDResponse.federated_bundles",
+            },
+        ] {
+            let initial =
+                context_with_bundle(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+            let (source, recorded) = source_with(initial, None);
+            let mut stream = futures::stream::iter([Err(rejected)]);
+            source
+                .inner_for_test()
+                .process_stream_updates(&mut stream, &CancellationToken::new(), 1)
+                .await;
+            assert_eq!(source.state().consecutive_rejections(), 1);
+            assert_eq!(
+                recorded.errors(),
+                [MetricsErrorKind::UpdateRejected],
+                "one kind per rejected response"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_empty_bundle_rejections_log_at_debug_after_three() {
+        use crate::observability::capture::Level;
+        let initial =
+            context_with_bundle(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let (source, _recorded) = source_with(initial, None);
+        let logs = crate::observability::capture::start();
+        let mut stream =
+            futures::stream::iter(std::iter::repeat_with(|| Err(empty_local_bundle())).take(5));
+        source
+            .inner_for_test()
+            .process_stream_updates(&mut stream, &CancellationToken::new(), 1)
+            .await;
+        assert_eq!(logs.count(Level::Warn, "missing X509SVID.bundle"), 3);
+        let repeated = logs.lines(Level::Debug, "missing X509SVID.bundle");
+        assert_eq!(repeated.len(), 2, "{:?}", logs.all("X509SVID.bundle"));
+        assert!(
+            repeated
+                .last()
+                .is_some_and(|line| line.contains("consecutive_rejections=5")),
+            "{repeated:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_update_with_an_expired_svid_warns_and_records_no_suitable_svid() {
+        use crate::observability::capture::Level;
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let initial = context_with_bundle(authority);
+        let expired = Arc::new(
+            X509Svid::parse_from_der(
+                include_bytes!("../../tests/testdata/svid/x509/expired-svid-chain.der"),
+                include_bytes!("../../tests/testdata/svid/x509/expired-key.der"),
+            )
+            .unwrap(),
+        );
+        let update = X509Context::new([Arc::clone(&expired)], Arc::clone(initial.bundle_set()));
+        let (source, recorded) = source_with(initial, None);
+        source.svid().expect("the initial SVID is usable");
+        let logs = crate::observability::capture::start();
+
+        let mut stream = futures::stream::iter([Ok::<_, WorkloadApiError>(update)]);
+        source
+            .inner_for_test()
+            .process_stream_updates(&mut stream, &CancellationToken::new(), 1)
+            .await;
+
+        assert_eq!(source.updated().last(), 1, "the update is still published");
+        assert!(
+            matches!(source.svid(), Err(X509SourceError::NoSuitableSvid)),
+            "the published SVID is expired"
+        );
+        assert_eq!(recorded.updates.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            recorded.errors(),
+            [
+                MetricsErrorKind::NoSuitableSvid,
+                MetricsErrorKind::StreamEnded
+            ]
+        );
+        let warned = logs.lines(Level::Warn, "unavailable per local clock");
+        assert_eq!(warned.len(), 1, "{:?}", logs.all(""));
+        for line in &warned {
+            assert!(
+                line.contains(&format!("spiffe_id={}", expired.spiffe_id()))
+                    && line.contains(&format!("expiry_unix={}", expired.expiry_unix())),
+                "{line}"
+            );
+        }
+    }
+
+    #[derive(Debug)]
+    struct RejectAll;
+    impl SvidPicker for RejectAll {
+        fn pick_svid(&self, _svids: &[Arc<X509Svid>]) -> Option<usize> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn accepted_update_without_a_selected_svid_warns_and_records_no_suitable_svid() {
+        use crate::observability::capture::Level;
+        let initial =
+            context_with_bundle(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let update =
+            context_with_bundle(include_bytes!("../../tests/testdata/bundle/x509/cert2.der"));
+        let (source, recorded) = source_with(initial, Some(Box::new(RejectAll)));
+        let logs = crate::observability::capture::start();
+
+        let mut stream =
+            futures::stream::iter([Ok::<_, WorkloadApiError>(update.as_ref().clone())]);
+        source
+            .inner_for_test()
+            .process_stream_updates(&mut stream, &CancellationToken::new(), 1)
+            .await;
+
+        assert_eq!(source.updated().last(), 1);
+        assert_eq!(recorded.updates.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            recorded.errors(),
+            [
+                MetricsErrorKind::NoSuitableSvid,
+                MetricsErrorKind::StreamEnded
+            ]
+        );
+        assert_eq!(
+            logs.count(Level::Warn, "selects no SVID"),
+            1,
+            "{:?}",
+            logs.all("")
+        );
     }
 }

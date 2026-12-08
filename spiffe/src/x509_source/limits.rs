@@ -120,11 +120,15 @@ pub(super) fn select_svid(
 ///
 /// Steady-state publication validates limits independently of selection and expiry,
 /// so local identity usability cannot retain superseded trust bundles.
+///
+/// An expired selected SVID is logged with its SPIFFE ID and expiry, at WARN if `warn`,
+/// else at DEBUG.
 pub(super) fn validate_context(
     ctx: &X509Context,
     picker: Option<&dyn SvidPicker>,
     limits: ResourceLimits,
     metrics: Option<&dyn MetricsRecorder>,
+    warn: bool,
 ) -> Result<Arc<X509Svid>, X509SourceError> {
     // Validate limits and record specific limit metrics if exceeded.
     validate_limits_and_record_metric(ctx, limits, metrics)?;
@@ -133,12 +137,7 @@ pub(super) fn validate_context(
     match select_svid(ctx, picker) {
         Some(svid) if selected_svid_is_not_expired(&svid) => Ok(svid),
         Some(svid) => {
-            crate::prelude::warn!(
-                "x509 source: initial identity (spiffe_id={}, expiry_unix={}) is unavailable \
-                 per local clock; check for clock skew if it should still be valid",
-                svid.spiffe_id(),
-                svid.expiry_unix(),
-            );
+            log_unusable_identity("initial", &svid, warn);
             if let Some(m) = metrics {
                 m.record_error(MetricsErrorKind::NoSuitableSvid);
             }
@@ -150,6 +149,29 @@ pub(super) fn validate_context(
             }
             Err(X509SourceError::NoSuitableSvid)
         }
+    }
+}
+
+/// Logs that the selected SVID is expired per the local clock, at WARN or else DEBUG.
+/// `stage` is `initial` or `updated`. Logs only the SPIFFE ID and expiry, never the
+/// certificate or key.
+pub(super) fn log_unusable_identity(stage: &str, svid: &X509Svid, warn: bool) {
+    if warn {
+        crate::prelude::warn!(
+            "x509 source: {} identity (spiffe_id={}, expiry_unix={}) is unavailable \
+             per local clock; check for clock skew if it should still be valid",
+            stage,
+            svid.spiffe_id(),
+            svid.expiry_unix(),
+        );
+    } else {
+        crate::prelude::debug!(
+            "x509 source: {} identity (spiffe_id={}, expiry_unix={}) is unavailable \
+             per local clock (repeated)",
+            stage,
+            svid.spiffe_id(),
+            svid.expiry_unix(),
+        );
     }
 }
 
@@ -205,7 +227,7 @@ mod tests {
         let ctx = X509Context::new([svid], Arc::new(X509BundleSet::new()));
         let metrics = TestMetricsRecorder::new();
 
-        let result = validate_context(&ctx, None, ResourceLimits::default(), Some(&metrics));
+        let result = validate_context(&ctx, None, ResourceLimits::default(), Some(&metrics), true);
 
         assert!(matches!(result, Err(X509SourceError::NoSuitableSvid)));
         assert_eq!(metrics.count(MetricsErrorKind::NoSuitableSvid), 1);

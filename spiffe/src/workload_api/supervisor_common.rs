@@ -3,14 +3,18 @@
 //! This module contains reusable components for managing Workload API connections,
 //! error tracking, and backoff policies.
 
+use crate::observability::error_chain;
+use crate::prelude::{debug, info, warn};
+use crate::transport::Endpoint;
+use crate::workload_api::error::WorkloadApiError;
 use futures::future::{Map, Shared};
 use futures::FutureExt as _;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
-use tokio::time::sleep;
+use tokio::time::{sleep, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Public-owner cleanup is independent of the supervisor's references to Inner.
@@ -106,13 +110,20 @@ impl SupervisorTask {
     }
 }
 
-/// Supervisor policy: maximum number of consecutive identical errors before suppressing WARN logs.
+/// Supervisor policy: number of consecutive identical failures logged at WARN before the
+/// rest are logged at DEBUG (and periodically at WARN again, see [`REWARN_INTERVAL`]).
 ///
 /// Applies to:
 /// - client creation failures
-/// - stream connection failures
+/// - stream connection failures and withdrawals
+/// - stream errors, stream ends and rejected responses that end a stream
 /// - update validation rejections
 pub(crate) const MAX_CONSECUTIVE_SAME_ERROR: u32 = 3;
+
+/// While the same failure keeps repeating after the first [`MAX_CONSECUTIVE_SAME_ERROR`]
+/// warnings, it is logged at WARN again at most this often, with the failure count and the
+/// outage duration, so a long outage stays visible at WARN.
+pub(crate) const REWARN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Stream connection phase for diagnostics (distinguishes initial sync from steady-state supervisor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,20 +148,38 @@ pub(crate) enum ErrorKey {
     UpdateRejected,
     /// No identity issued (expected transient state).
     NoIdentityIssued,
+    /// The Workload API denied permission (`PERMISSION_DENIED`).
+    PermissionDenied,
+    /// An open stream failed.
+    StreamError,
+    /// An open stream ended.
+    StreamEnded,
+    /// An open stream delivered a response the client could not parse, which ends it.
+    StreamRejected,
+}
+
+/// Failures since the last success: their number and when the first one happened.
+#[derive(Debug, Clone, Copy)]
+struct Outage {
+    started: Instant,
+    failures: u32,
 }
 
 /// Helper for tracking repeated errors to suppress log noise.
 ///
-/// This tracks consecutive occurrences of the same error kind and suppresses
-/// log warnings after the first N consecutive occurrences. For the first N
-/// consecutive occurrences of each error kind, logs are emitted at WARN level.
-/// After that, logs are downgraded to DEBUG level to reduce noise.
+/// This tracks consecutive occurrences of the same error kind. The first N consecutive
+/// occurrences of each kind are logged at WARN, the rest at DEBUG, except that a repeating
+/// failure is logged at WARN again once [`REWARN_INTERVAL`] has passed since the last WARN.
+/// A different kind is logged at WARN and restarts the count.
 ///
-/// When a different error kind occurs or errors stop, the counter resets.
+/// The tracker also counts every failure since the last [`ErrorTracker::recover`] or
+/// [`ErrorTracker::reset`], across kinds, for the outage fields in log lines.
 pub(crate) struct ErrorTracker {
     last_error_kind: Option<ErrorKey>,
     consecutive_same_error: u32,
     max_consecutive: u32,
+    outage: Option<Outage>,
+    last_warn_at: Option<Instant>,
 }
 
 impl ErrorTracker {
@@ -159,18 +188,39 @@ impl ErrorTracker {
             last_error_kind: None,
             consecutive_same_error: 0,
             max_consecutive,
+            outage: None,
+            last_warn_at: None,
         }
     }
 
+    /// Whether a failure of `error_kind` recorded now would be logged at WARN.
+    pub(crate) fn would_warn(&self, error_kind: ErrorKey) -> bool {
+        let rewarn_due = self
+            .last_warn_at
+            .is_none_or(|at| Instant::now().saturating_duration_since(at) >= REWARN_INTERVAL);
+        self.last_error_kind != Some(error_kind)
+            || self.consecutive_same_error < self.max_consecutive
+            || rewarn_due
+    }
+
+    /// Records one failure and returns whether to log it at WARN (otherwise DEBUG).
     pub(crate) fn record_error(&mut self, error_kind: ErrorKey) -> bool {
-        let should_warn = self.last_error_kind != Some(error_kind)
-            || self.consecutive_same_error < self.max_consecutive;
+        let now = Instant::now();
+        let should_warn = self.would_warn(error_kind);
 
         if self.last_error_kind == Some(error_kind) {
-            self.consecutive_same_error += 1;
+            self.consecutive_same_error = self.consecutive_same_error.saturating_add(1);
         } else {
             self.consecutive_same_error = 1;
             self.last_error_kind = Some(error_kind);
+        }
+        let outage = self.outage.get_or_insert(Outage {
+            started: now,
+            failures: 0,
+        });
+        outage.failures = outage.failures.saturating_add(1);
+        if should_warn {
+            self.last_warn_at = Some(now);
         }
 
         should_warn
@@ -179,14 +229,358 @@ impl ErrorTracker {
     pub(crate) const fn reset(&mut self) {
         self.consecutive_same_error = 0;
         self.last_error_kind = None;
+        self.outage = None;
+        self.last_warn_at = None;
+    }
+
+    /// Ends the outage, if any, and returns how many failures it had and how long it lasted
+    /// until `until`.
+    pub(crate) fn recover(&mut self, until: Instant) -> Option<Recovery> {
+        let outage = self.outage?;
+        self.reset();
+        Some(Recovery {
+            failures: outage.failures,
+            duration: until.saturating_duration_since(outage.started),
+        })
+    }
+
+    /// Whether a failure was recorded since the last recovery or reset.
+    pub(crate) const fn is_failing(&self) -> bool {
+        self.outage.is_some()
     }
 
     pub(crate) const fn consecutive_count(&self) -> u32 {
         self.consecutive_same_error
     }
 
-    pub(crate) const fn last_error_kind(&self) -> Option<ErrorKey> {
-        self.last_error_kind
+    /// Log fields for the current outage: `consecutive_failures=N, outage_secs=T`.
+    pub(crate) fn failures(&self) -> Failures {
+        let (failures, duration) = self.outage.map_or((0, Duration::ZERO), |outage| {
+            (
+                outage.failures,
+                Instant::now().saturating_duration_since(outage.started),
+            )
+        });
+        Failures { failures, duration }
+    }
+}
+
+/// Outage fields for a failure log line. See [`ErrorTracker::failures`].
+pub(crate) struct Failures {
+    failures: u32,
+    duration: Duration,
+}
+
+impl std::fmt::Display for Failures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "consecutive_failures={}, outage_secs={}",
+            self.failures,
+            self.duration.as_secs()
+        )
+    }
+}
+
+/// An outage that ended. See [`ErrorTracker::recover`].
+pub(crate) struct Recovery {
+    failures: u32,
+    duration: Duration,
+}
+
+impl std::fmt::Display for Recovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let plural = if self.failures == 1 { "" } else { "s" };
+        write!(
+            f,
+            "{} consecutive failure{plural} over {}s",
+            self.failures,
+            self.duration.as_secs()
+        )
+    }
+}
+
+/// A source's client factory, and the endpoint label for log lines when the source resolved
+/// the endpoint itself (`None` for a custom client factory). See [`endpoint_label`].
+pub(crate) struct ClientConfig<F> {
+    pub make_client: F,
+    pub endpoint: Option<Arc<str>>,
+}
+
+impl<F> ClientConfig<F> {
+    pub(crate) fn setup(&self) -> ClientSetup<'_, F> {
+        ClientSetup {
+            make_client: &self.make_client,
+            endpoint: self.endpoint.as_deref(),
+        }
+    }
+}
+
+/// A source's client factory and the endpoint it connects to, when the source resolved one.
+///
+/// The endpoint is `None` for a custom client factory.
+pub(crate) struct ClientSetup<'a, F> {
+    pub make_client: &'a F,
+    pub endpoint: Option<&'a str>,
+}
+
+impl<F> Clone for ClientSetup<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F> Copy for ClientSetup<'_, F> {}
+
+/// Log state a source supervisor keeps across streams, and the log lines of an open stream.
+///
+/// `material` names what the stream carries in log lines: `X509 context` or
+/// `JWT bundle set`.
+pub(crate) struct SupervisorLog {
+    /// Client creation, stream connection and open-stream failures, until a stream is stable.
+    pub failures: ErrorTracker,
+    /// Rejected responses on open streams, until a response is accepted.
+    rejections: ErrorTracker,
+    /// Whether the last stream ended before it was stable.
+    flapping: bool,
+    supervisor_id: u64,
+}
+
+impl SupervisorLog {
+    pub(crate) const fn new(supervisor_id: u64) -> Self {
+        Self {
+            failures: ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR),
+            rejections: ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR),
+            flapping: false,
+            supervisor_id,
+        }
+    }
+
+    /// Logs a new stream: at INFO, or at DEBUG when the last stream ended before it was
+    /// stable, so a flapping stream doesn't log a line per reconnect.
+    pub(crate) fn connected(&self, stream: &str) {
+        let id = self.supervisor_id;
+        if self.flapping {
+            debug!("Connected to Workload API {stream} stream (phase=Supervisor, id={id})");
+        } else {
+            info!("Connected to Workload API {stream} stream (phase=Supervisor, id={id})");
+        }
+    }
+
+    /// Records whether the stream that just ended had become stable.
+    pub(crate) const fn stream_closed(&mut self, stable: bool) {
+        self.flapping = !stable;
+    }
+
+    /// Marks the stream opened at `opened_at` as stable: it delivered an applied update, or
+    /// stayed open for the stability window. Ends the current outage and logs it at INFO.
+    pub(crate) fn stream_stable(&mut self, opened_at: Instant) {
+        self.flapping = false;
+        if let Some(recovery) = self.failures.recover(opened_at) {
+            info!(
+                "Workload API stream recovered after {recovery}: id={}",
+                self.supervisor_id
+            );
+        }
+    }
+
+    /// Logs an accepted response: applied, or a re-delivery of the held material.
+    pub(crate) fn update_accepted(&mut self, material: &str, applied: bool) {
+        let rejections = self.rejections.consecutive_count();
+        if rejections > 0 {
+            if applied {
+                info!("Update validation recovered after {rejections} consecutive failures");
+            } else {
+                debug!(
+                    "Update validation recovered with unchanged {material} after {rejections} \
+                     consecutive failures"
+                );
+            }
+            self.rejections.reset();
+        }
+        if applied {
+            info!("{material} updated");
+        } else {
+            debug!("{material} unchanged; skipping update notification");
+        }
+    }
+
+    /// Logs a response rejected when it was applied (for example, over a resource limit).
+    pub(crate) fn update_rejected(&mut self, material: &str, error: &dyn std::error::Error) {
+        let warn = self.rejections.record_error(ErrorKey::UpdateRejected);
+        let count = self.rejections.consecutive_count();
+        if warn {
+            warn!(
+                "Rejected {material} update: error={}, consecutive_rejections={count}",
+                error_chain(error)
+            );
+        } else {
+            debug!(
+                "Rejected {material} update (repeated): error={}, consecutive_rejections={count}",
+                error_chain(error)
+            );
+        }
+    }
+
+    /// Logs a response rejected for an empty mandatory `field`, which drops held material
+    /// (`dropped`, described by `drop_note`). A drop is always logged at WARN: it needs held
+    /// material first, so it can't repeat without an accepted update.
+    pub(crate) fn empty_value_rejected(
+        &mut self,
+        material: &str,
+        field: &str,
+        dropped: bool,
+        drop_note: &str,
+    ) {
+        let warn = self.rejections.record_error(ErrorKey::UpdateRejected);
+        let count = self.rejections.consecutive_count();
+        if dropped {
+            warn!(
+                "Rejected {material} update: missing {field}; {drop_note}: \
+                 consecutive_rejections={count}"
+            );
+        } else if warn {
+            warn!("Rejected {material} update: missing {field}: consecutive_rejections={count}");
+        } else {
+            debug!(
+                "Rejected {material} update (repeated): missing {field}: \
+                 consecutive_rejections={count}"
+            );
+        }
+    }
+
+    /// Logs an error read from an open stream, which ends it. `rejected` marks a response
+    /// the client could not parse.
+    pub(crate) fn stream_failed(&mut self, error: &WorkloadApiError, rejected: bool) {
+        let (key, what) = open_stream_failure(error, rejected);
+        let id = self.supervisor_id;
+        if self.failures.record_error(key) {
+            warn!(
+                "{what}; reconnecting: id={id}, error={}, {}",
+                error_chain(error),
+                self.failures.failures()
+            );
+        } else {
+            debug!(
+                "{what} (repeated); reconnecting: id={id}, error={}, {}",
+                error_chain(error),
+                self.failures.failures()
+            );
+        }
+    }
+
+    /// Logs the end of an open stream.
+    pub(crate) fn stream_ended(&mut self) {
+        let id = self.supervisor_id;
+        if self.failures.record_error(ErrorKey::StreamEnded) {
+            warn!(
+                "Workload API stream ended; reconnecting: id={id}, {}",
+                self.failures.failures()
+            );
+        } else {
+            debug!(
+                "Workload API stream ended (repeated); reconnecting: id={id}, {}",
+                self.failures.failures()
+            );
+        }
+    }
+}
+
+/// Logs the connection of an initial synchronization attempt: at INFO, or at DEBUG when an
+/// earlier attempt failed. `stream` names the stream, as in `X509 context`.
+pub(crate) fn log_initial_connected(tracker: &ErrorTracker, stream: &str) {
+    if tracker.is_failing() {
+        debug!("Connected to Workload API {stream} stream (phase=InitialSync)");
+    } else {
+        info!("Connected to Workload API {stream} stream (phase=InitialSync)");
+    }
+}
+
+/// Logs a retried failure of the first message during initial synchronization, through the
+/// tracker (three warnings, then debug, with a warning every five minutes). `failure` is the
+/// error read and whether it is a response the client could not parse, or `None` when the
+/// stream ended.
+pub(crate) fn log_initial_stream_failure(
+    tracker: &mut ErrorTracker,
+    failure: Option<(&WorkloadApiError, bool)>,
+) {
+    let Some((error, rejected)) = failure else {
+        if tracker.record_error(ErrorKey::StreamEnded) {
+            warn!(
+                "Initial sync: Workload API stream ended immediately; will retry: {}",
+                tracker.failures()
+            );
+        } else {
+            debug!(
+                "Initial sync: Workload API stream ended immediately (repeated); will retry: {}",
+                tracker.failures()
+            );
+        }
+        return;
+    };
+    let (key, what) = open_stream_failure(error, rejected);
+    if tracker.record_error(key) {
+        warn!(
+            "Initial sync: {what}; will retry: error={}, {}",
+            error_chain(error),
+            tracker.failures()
+        );
+    } else {
+        debug!(
+            "Initial sync: {what} (repeated); will retry: error={}, {}",
+            error_chain(error),
+            tracker.failures()
+        );
+    }
+}
+
+/// How a failure read from an open stream is tracked and described in logs.
+const fn open_stream_failure(error: &WorkloadApiError, rejected: bool) -> (ErrorKey, &'static str) {
+    if rejected {
+        return (
+            ErrorKey::StreamRejected,
+            "Rejected response on Workload API stream",
+        );
+    }
+    match error {
+        WorkloadApiError::NoIdentityIssued => (
+            ErrorKey::NoIdentityIssued,
+            "No identity issued on Workload API stream",
+        ),
+        WorkloadApiError::PermissionDenied(_) => (
+            ErrorKey::PermissionDenied,
+            "Workload API denied permission on stream",
+        ),
+        _ => (ErrorKey::StreamError, "Workload API stream error"),
+    }
+}
+
+/// Renders a resolved endpoint for log lines: `unix:<path>` or `tcp://<ip>:<port>`.
+///
+/// A parsed [`Endpoint`] holds no user info, query or fragment (they are rejected when it is
+/// parsed), so this never shows credentials that `SPIFFE_ENDPOINT_SOCKET` may carry. Control
+/// characters in a socket path are escaped.
+pub(crate) fn endpoint_label(endpoint: &Endpoint) -> Arc<str> {
+    let label = match endpoint {
+        Endpoint::Unix(path) => {
+            format!("unix:{}", path.to_string_lossy().escape_debug())
+        }
+        Endpoint::Tcp { host, port } => {
+            format!("tcp://{}", std::net::SocketAddr::new(*host, *port))
+        }
+    };
+    Arc::from(label)
+}
+
+/// Log suffix naming the endpoint a client is created for, if the source knows it.
+pub(crate) struct EndpointField<'a>(pub Option<&'a str>);
+
+impl std::fmt::Display for EndpointField<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(endpoint) => write!(f, ", endpoint={endpoint}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -399,6 +793,44 @@ mod tests {
 
         assert_eq!(outcome, Some("synced"));
         assert!(!cancel.is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_failure_warns_three_times_then_once_per_rewarn_interval() {
+        let mut tracker = ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR);
+        let mut warned = Vec::new();
+        // One failure every 10 s for 30 minutes.
+        for attempt in 0..180 {
+            if tracker.record_error(ErrorKey::ClientCreation) {
+                warned.push(attempt);
+            }
+            tokio::time::advance(Duration::from_secs(10)).await;
+        }
+        // The first three, then one per five minutes after the last warning.
+        assert_eq!(warned, [0, 1, 2, 32, 62, 92, 122, 152]);
+        assert_eq!(
+            tracker.failures().to_string(),
+            "consecutive_failures=180, outage_secs=1800"
+        );
+
+        let recovery = tracker.recover(Instant::now()).unwrap();
+        assert_eq!(recovery.to_string(), "180 consecutive failures over 1800s");
+        assert!(tracker.recover(Instant::now()).is_none());
+        assert!(tracker.record_error(ErrorKey::ClientCreation));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_failure_kind_warns_and_the_outage_spans_kinds() {
+        let mut tracker = ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR);
+        for _ in 0..5 {
+            tracker.record_error(ErrorKey::ClientCreation);
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert!(tracker.record_error(ErrorKey::StreamConnect));
+        assert_eq!(
+            tracker.failures().to_string(),
+            "consecutive_failures=6, outage_secs=5"
+        );
     }
 
     #[test]

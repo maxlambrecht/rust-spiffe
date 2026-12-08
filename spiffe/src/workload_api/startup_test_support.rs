@@ -22,6 +22,7 @@ pub(crate) enum Step {
     Headers(tonic::Code),
     Trailers(tonic::Code),
     ValidThenTrailers(tonic::Code),
+    ValidThenEof,
     ValidThenBundleKeyWithPath,
     NoIdentity,
     NoIdentityTrailers,
@@ -91,6 +92,7 @@ where
                     Ok(valid),
                     Err(status(code, "trailers")),
                 ])),
+                Step::ValidThenEof => Box::pin(futures::stream::iter([Ok(valid)])),
                 Step::ValidThenBundleKeyWithPath => {
                     let invalid = with_bundle_key_path(valid.clone());
                     Box::pin(futures::stream::iter([Ok(valid), Ok(invalid)]))
@@ -220,6 +222,39 @@ pub(crate) async fn server(steps: Vec<Step>) -> Server {
         tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
         steps,
     )
+}
+
+/// Serves `steps` over in-process duplex connections and returns a client factory for them.
+///
+/// No OS socket is involved, so tests can run it under paused tokio time: the runtime
+/// only auto-advances the clock when no task can make progress.
+pub(crate) fn serve_duplex(steps: Vec<Step>) -> (Server, super::lifecycle_test_support::Factory) {
+    let (tx, rx) = mpsc::unbounded_channel::<tokio::io::DuplexStream>();
+    let incoming = futures::stream::unfold(rx, async |mut rx| {
+        rx.recv().await.map(|io| (Ok::<_, std::io::Error>(io), rx))
+    });
+    let server = serve_incoming("duplex".to_owned(), incoming, steps);
+    let factory: super::lifecycle_test_support::Factory = Arc::new(move || {
+        let tx = tx.clone();
+        Box::pin(async move {
+            let channel = tonic::transport::Endpoint::from_static("http://localhost")
+                .connect_with_connector(tower::service_fn(move |_| {
+                    let tx = tx.clone();
+                    async move {
+                        let (client, server) = tokio::io::duplex(64 * 1024);
+                        tx.send(server).unwrap();
+                        Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(client))
+                    }
+                }))
+                .await
+                .unwrap();
+            Ok(super::WorkloadApiClient::new_with_channel(
+                "tcp://127.0.0.1:1".parse().unwrap(),
+                channel,
+            ))
+        })
+    });
+    (server, factory)
 }
 
 /// Serializes unavailable endpoints, the only listeners on IPv6 loopback.

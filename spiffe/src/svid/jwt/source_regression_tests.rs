@@ -178,7 +178,10 @@ async fn signed_jwt_policy_survives_withdrawal_identical_recovery_and_key_rotati
         .send(Err(tonic::Status::permission_denied("withdrawn")))
         .unwrap();
     revision(&mut updates, 1).await;
-    assert_eq!(receive(&mut errors).await, MetricsErrorKind::StreamError);
+    assert_eq!(
+        receive(&mut errors).await,
+        MetricsErrorKind::PermissionDenied
+    );
     assert!(
         matches!(verify(&valid, &source), Err(JwtSvidError::BundleSourceError(error))
         if matches!(error.downcast_ref::<JwtSourceError>(), Some(JwtSourceError::Withdrawn(_))))
@@ -197,7 +200,7 @@ async fn signed_jwt_policy_survives_withdrawal_identical_recovery_and_key_rotati
             bundles: HashMap::from([("example.org".into(), b"invalid JWKS".to_vec().into())]),
         }))
         .unwrap();
-    assert_eq!(receive(&mut errors).await, MetricsErrorKind::StreamError);
+    assert_eq!(receive(&mut errors).await, MetricsErrorKind::UpdateRejected);
     assert!(source.state().withdrawal().is_some());
     assert_eq!(source.state().revision(), 1);
 

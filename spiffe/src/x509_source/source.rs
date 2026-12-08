@@ -1,15 +1,16 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
 use super::errors::{MetricsErrorKind, X509SourceError, X509UpdateRejection};
-use super::limits::{metric_kind_for_limit, select_svid, validate_limits};
+use super::limits::{log_unusable_identity, metric_kind_for_limit, select_svid, validate_limits};
 use super::metrics::MetricsRecorder;
 use super::supervisor::initial_sync_with_retry;
 use crate::bundle::BundleSource;
 use crate::cert::Certificate;
-use crate::prelude::warn;
+use crate::prelude::{info, warn};
 use crate::svid::SvidSource;
 use crate::workload_api::client::{EmptySvidBundleTargets, X509_SVID_BUNDLE_FIELD};
 use crate::workload_api::supervisor_common::{
-    assert_time_driver, with_initial_deadline, SourceOwner, SupervisorTask,
+    assert_time_driver, with_initial_deadline, ClientConfig, ClientSetup, SourceOwner,
+    SupervisorTask,
 };
 use crate::workload_api::x509_context::X509Context;
 use crate::x509_source::types::{ClientFactory, SvidPicker};
@@ -289,7 +290,7 @@ pub(super) struct Inner {
 
     // Supervisor configuration and dependencies.
     reconnect: ReconnectConfig,
-    make_client: ClientFactory,
+    client: ClientConfig<ClientFactory>,
     metrics: Option<Arc<dyn MetricsRecorder>>,
 
     // Lifecycle / shutdown.
@@ -313,8 +314,8 @@ impl Inner {
     pub(super) fn metrics(&self) -> Option<&dyn MetricsRecorder> {
         self.metrics.as_deref()
     }
-    pub(super) fn make_client(&self) -> &ClientFactory {
-        &self.make_client
+    pub(super) fn client_setup(&self) -> ClientSetup<'_, ClientFactory> {
+        self.client.setup()
     }
 }
 
@@ -329,6 +330,7 @@ impl Debug for Inner {
             .field("reconnect", &self.reconnect)
             .field("limits", &self.limits)
             .field("make_client", &"<ClientFactory>")
+            .field("endpoint", &self.client.endpoint)
             .field(
                 "metrics",
                 &self.metrics.as_ref().map(|_| "<MetricsRecorder>"),
@@ -758,7 +760,7 @@ impl X509Source {
 
 impl X509Source {
     pub(super) async fn build_with(
-        make_client: ClientFactory,
+        client: ClientConfig<ClientFactory>,
         svid_picker: Option<Box<dyn SvidPicker>>,
         reconnect: ReconnectConfig,
         limits: ResourceLimits,
@@ -776,7 +778,7 @@ impl X509Source {
         let mut last_error = None;
         let outcome = with_initial_deadline(
             initial_sync_with_retry(
-                &make_client,
+                client.setup(),
                 svid_picker.as_deref(),
                 &cancel,
                 reconnect,
@@ -810,7 +812,7 @@ impl X509Source {
             snapshot: ArcSwap::from(snapshot),
             svid_picker,
             reconnect,
-            make_client,
+            client,
             limits,
             metrics,
             shutdown_timeout,
@@ -881,7 +883,10 @@ impl X509Source {
             snapshot: ArcSwap::from(snapshot),
             svid_picker,
             reconnect,
-            make_client,
+            client: ClientConfig {
+                make_client,
+                endpoint: None,
+            },
             limits,
             metrics,
             shutdown_timeout: None,
@@ -989,6 +994,10 @@ impl Inner {
             }
             return Ok(ApplyUpdateResult::Unchanged);
         }
+        let usable = selected
+            .as_deref()
+            .is_some_and(|svid| unix_timestamp_now().is_some_and(|now| svid.expiry_unix() > now));
+        let unusable_svid = (!usable).then(|| selected.clone());
         self.snapshot.store(Arc::new(Snapshot {
             expiry_unix: selected.as_ref().map_or(0, |svid| svid.expiry_unix()),
             ctx: new_ctx,
@@ -1000,7 +1009,23 @@ impl Inner {
             closed: false,
         }));
         self.notify_update();
+        if let Some(reason) = &current.withdrawal {
+            info!("X509 material reauthorized by a valid response; withdrawal ({reason}) cleared");
+        }
         self.record_update();
+        // The update is published (its trust is valid and complete), but `svid()` fails until
+        // an update selects an unexpired SVID.
+        if let Some(selected) = unusable_svid {
+            if let Some(svid) = selected {
+                log_unusable_identity("updated", &svid, true);
+            } else {
+                warn!(
+                    "x509 source: updated context selects no SVID; svid() fails until an update \
+                     provides one"
+                );
+            }
+            self.record_error(MetricsErrorKind::NoSuitableSvid);
+        }
         Ok(ApplyUpdateResult::Applied)
     }
 
@@ -1084,9 +1109,14 @@ impl Inner {
         }
         let mut withdrawn = current.as_ref().clone();
         withdrawn.revision += 1;
-        withdrawn.withdrawal = Some(Arc::new(reason));
+        let reason = Arc::new(reason);
+        withdrawn.withdrawal = Some(Arc::clone(&reason));
         self.snapshot.store(Arc::new(withdrawn));
         self.notify_update();
+        warn!(
+            "X509 material withdrawn: {reason}; svid() and bundle getters fail until a valid \
+             response reauthorizes FetchX509SVID"
+        );
     }
 
     pub(super) fn notify_update(&self) {
@@ -2426,6 +2456,7 @@ mod tests {
             None, // No picker
             limits,
             Some(metrics.as_ref()),
+            true,
         );
 
         // Should fail with ResourceLimitExceeded
@@ -2810,6 +2841,12 @@ mod startup_tests {
     const RPC: &str = "FetchX509SVID";
     include!("../workload_api/source_startup_tests.rs");
     include!("../workload_api/source_env_endpoint_tests.rs");
+    include!("../workload_api/source_observability_tests.rs");
+
+    /// Rejects every initial context at validation: one bundle is over the limit.
+    fn reject_initial_material(builder: crate::X509SourceBuilder) -> crate::X509SourceBuilder {
+        builder.resource_limits(crate::x509_source::ResourceLimits::new(None, Some(0), None))
+    }
 
     #[derive(Debug)]
     struct RejectAll;

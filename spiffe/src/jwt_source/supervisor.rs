@@ -10,12 +10,14 @@ use crate::prelude::{debug, info, warn};
 use crate::workload_api::client::JwtBundlesUpdateError;
 use crate::workload_api::error::WorkloadApiError;
 use crate::workload_api::supervisor_common::{
-    self, ErrorKey, ErrorTracker, StreamPhase, MAX_CONSECUTIVE_SAME_ERROR,
+    self, log_initial_connected, log_initial_stream_failure, ClientSetup, EndpointField, ErrorKey,
+    ErrorTracker, StreamPhase, SupervisorLog, MAX_CONSECUTIVE_SAME_ERROR,
 };
 use crate::workload_api::WorkloadApiClient;
 use futures::StreamExt as _;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Attempts to create a Workload API client.
@@ -25,45 +27,29 @@ use tokio_util::sync::CancellationToken;
 /// On error, records `ClientCreation` metric. The caller should call `record_reconnect`
 /// for steady-state reconnections (not for initial sync).
 pub(super) async fn try_create_client(
-    make_client: &ClientFactory,
+    client: ClientSetup<'_, ClientFactory>,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
     metrics: Option<&dyn MetricsRecorder>,
 ) -> Result<WorkloadApiClient, WorkloadApiError> {
-    match (make_client)().await {
-        Ok(c) => {
-            // Only log recovery if there were significant consecutive failures (>= 3) of the same type
-            if error_tracker.last_error_kind() == Some(ErrorKey::ClientCreation)
-                && error_tracker.consecutive_count() >= 3
-            {
-                debug!(
-                    "Client creation recovered after {} consecutive failures",
-                    error_tracker.consecutive_count()
-                );
-            }
-            // Only reset tracker if the last error was client creation (actual recovery).
-            // Don't reset if tracking stream connection errors (e.g., NoIdentityIssued).
-            if error_tracker.last_error_kind() == Some(ErrorKey::ClientCreation) {
-                error_tracker.reset();
-            }
-            Ok(c)
-        }
+    match (client.make_client)().await {
+        Ok(c) => Ok(c),
         Err(e) => {
-            let error_kind = ErrorKey::ClientCreation;
-            let should_warn = error_tracker.record_error(error_kind);
-
-            if should_warn {
+            if error_tracker.record_error(ErrorKey::ClientCreation) {
                 warn!(
-                    "Failed to create WorkloadApiClient; retrying: error={}, backoff_ms={}",
+                    "Failed to create WorkloadApiClient; retrying: error={}, backoff_ms={}{}, {}",
                     error_chain(&e),
-                    backoff.as_millis()
+                    backoff.as_millis(),
+                    EndpointField(client.endpoint),
+                    error_tracker.failures()
                 );
             } else {
                 debug!(
-                    "Failed to create WorkloadApiClient (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
+                    "Failed to create WorkloadApiClient (repeated); retrying: error={}, backoff_ms={}{}, {}",
                     error_chain(&e),
                     backoff.as_millis(),
-                    error_tracker.consecutive_count()
+                    EndpointField(client.endpoint),
+                    error_tracker.failures()
                 );
             }
 
@@ -78,111 +64,101 @@ pub(super) async fn try_create_client(
 /// Attempts to connect to the JWT bundle stream.
 ///
 /// Records metrics and logs errors. Does not modify backoff (caller manages backoff progression).
+/// The caller logs the connection.
 ///
-/// On error, records `NoIdentityIssued` for that status and `StreamConnect` otherwise.
-/// The caller should call `record_reconnect` for steady-state reconnections (not for
-/// initial sync).
+/// On error, records `NoIdentityIssued` or `PermissionDenied` for those statuses and
+/// `StreamConnect` otherwise. The caller should call `record_reconnect` for steady-state
+/// reconnections (not for initial sync).
 pub(super) async fn try_connect_stream(
     client: &WorkloadApiClient,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
     metrics: Option<&dyn MetricsRecorder>,
     phase: StreamPhase,
-    supervisor_id: Option<u64>,
     source: Option<&Inner>,
 ) -> Result<
     impl futures::Stream<Item = Result<JwtBundleSet, JwtBundlesUpdateError>> + Send + 'static + use<>,
     WorkloadApiError,
 > {
-    match client.stream_jwt_bundle_updates().await {
-        Ok(s) => {
-            let id_suffix = supervisor_id.map_or_else(String::new, |id| format!(", id={id}"));
+    let e = match client.stream_jwt_bundle_updates().await {
+        Ok(s) => return Ok(s),
+        Err(e) => e,
+    };
+    // Publish permission before logging or invoking application metrics callbacks.
+    if let Some(source) = source {
+        source.withdraw(&e);
+    }
 
-            // Only log recovery if the last error was a stream connection failure
-            if error_tracker.last_error_kind() == Some(ErrorKey::StreamConnect)
-                && error_tracker.consecutive_count() > 0
-            {
-                info!(
-                    "Stream connection recovered after {} consecutive failures (phase={:?}{})",
-                    error_tracker.consecutive_count(),
-                    phase,
-                    id_suffix
-                );
-            }
-            error_tracker.reset();
-            info!(
-                "Connected to Workload API JWT bundle stream (phase={:?}{})",
-                phase, id_suffix
-            );
-            Ok(s)
+    if phase == StreamPhase::InitialSync && (e.is_invalid_argument() || e.is_unimplemented()) {
+        warn!(
+            "Initial sync: FetchJWTBundles failed; not retrying: error={}",
+            error_chain(&e)
+        );
+        if let Some(m) = metrics {
+            m.record_error(MetricsErrorKind::StreamConnect);
         }
-        Err(e) => {
-            // Publish permission before logging or invoking application metrics callbacks.
-            if let Some(source) = source {
-                source.withdraw(&e);
-            }
+        return Err(e);
+    }
 
-            if phase == StreamPhase::InitialSync
-                && (e.is_invalid_argument() || e.is_unimplemented())
-            {
+    let kind = match &e {
+        // An expected transient state: the workload may not be registered yet.
+        WorkloadApiError::NoIdentityIssued => {
+            if error_tracker.record_error(ErrorKey::NoIdentityIssued) {
                 warn!(
-                    "Initial sync: FetchJWTBundles failed; not retrying: error={}",
-                    error_chain(&e)
-                );
-                if let Some(m) = metrics {
-                    m.record_error(MetricsErrorKind::StreamConnect);
-                }
-                return Err(e);
-            }
-
-            // Handle "no identity issued" as a distinct transient state
-            if matches!(e, WorkloadApiError::NoIdentityIssued) {
-                let error_kind = ErrorKey::NoIdentityIssued;
-                let should_warn = error_tracker.record_error(error_kind);
-
-                if should_warn {
-                    warn!("No identity issued yet; waiting before retry");
-                } else {
-                    debug!(
-                        "No identity issued yet (repeated); waiting before retry: consecutive_failures={}",
-                        error_tracker.consecutive_count()
-                    );
-                }
-
-                if let Some(m) = metrics {
-                    m.record_error(MetricsErrorKind::NoIdentityIssued);
-                }
-                return Err(e);
-            }
-
-            let error_kind = ErrorKey::StreamConnect;
-            let should_warn = error_tracker.record_error(error_kind);
-
-            if should_warn {
-                warn!(
-                    "Failed to connect to Workload API stream; retrying: error={}, backoff_ms={}",
-                    error_chain(&e),
-                    backoff.as_millis()
+                    "No identity issued yet; waiting before retry: {}",
+                    error_tracker.failures()
                 );
             } else {
                 debug!(
-                    "Failed to connect to Workload API stream (repeated); retrying: error={}, backoff_ms={}, consecutive_failures={}",
-                    error_chain(&e),
-                    backoff.as_millis(),
-                    error_tracker.consecutive_count()
+                    "No identity issued yet (repeated); waiting before retry: {}",
+                    error_tracker.failures()
                 );
             }
-
-            if let Some(m) = metrics {
-                m.record_error(MetricsErrorKind::StreamConnect);
-            }
-            Err(e)
+            MetricsErrorKind::NoIdentityIssued
         }
+        WorkloadApiError::PermissionDenied(_) => {
+            if error_tracker.record_error(ErrorKey::PermissionDenied) {
+                warn!(
+                    "Workload API denied permission; retrying: backoff_ms={}, {}",
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            } else {
+                debug!(
+                    "Workload API denied permission (repeated); retrying: backoff_ms={}, {}",
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            }
+            MetricsErrorKind::PermissionDenied
+        }
+        _ => {
+            if error_tracker.record_error(ErrorKey::StreamConnect) {
+                warn!(
+                    "Failed to connect to Workload API stream; retrying: error={}, backoff_ms={}, {}",
+                    error_chain(&e),
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            } else {
+                debug!(
+                    "Failed to connect to Workload API stream (repeated); retrying: error={}, backoff_ms={}, {}",
+                    error_chain(&e),
+                    backoff.as_millis(),
+                    error_tracker.failures()
+                );
+            }
+            MetricsErrorKind::StreamConnect
+        }
+    };
+    if let Some(m) = metrics {
+        m.record_error(kind);
     }
+    Err(e)
 }
 
 pub(super) async fn initial_sync_with_retry(
-    make_client: &ClientFactory,
+    client: ClientSetup<'_, ClientFactory>,
     cancel: &CancellationToken,
     reconnect: ReconnectConfig,
     limits: ResourceLimits,
@@ -197,13 +173,18 @@ pub(super) async fn initial_sync_with_retry(
             return Err(JwtSourceError::Closed);
         }
 
-        match try_sync_once(make_client, limits, metrics, backoff, &mut error_tracker).await {
-            Ok(v) => return Ok(v),
+        match try_sync_once(client, limits, metrics, backoff, &mut error_tracker).await {
+            Ok(v) => {
+                if let Some(recovery) = error_tracker.recover(Instant::now()) {
+                    info!("Initial sync succeeded after {recovery}");
+                }
+                return Ok(v);
+            }
             Err(e) => {
                 // Record InitialSyncFailed as an umbrella metric for any failed attempt.
                 // Specific metrics (ClientCreation, StreamConnect, StreamError, StreamEnded,
-                // NoIdentityIssued, LimitMaxBundles, LimitMaxBundleJwksBytes) are already
-                // recorded in try_sync_once().
+                // NoIdentityIssued, PermissionDenied, UpdateRejected, LimitMaxBundles,
+                // LimitMaxBundleJwksBytes) are already recorded in try_sync_once().
                 // Detailed logs are also produced by try_create_client/try_connect_stream/stream read,
                 // so we avoid duplicate outer logs here to reduce noise.
                 if let Some(m) = metrics {
@@ -252,7 +233,7 @@ pub(super) async fn initial_sync_with_retry(
 }
 
 async fn try_sync_once(
-    make_client: &ClientFactory,
+    client: ClientSetup<'_, ClientFactory>,
     limits: ResourceLimits,
     metrics: Option<&dyn MetricsRecorder>,
     backoff: Duration,
@@ -260,7 +241,7 @@ async fn try_sync_once(
 ) -> Result<Arc<JwtBundleSet>, JwtSourceError> {
     // Use shared client creation logic (records ClientCreation metric on failure).
     // Initial sync does not record reconnect metrics (it's not a reconnect).
-    let client = match try_create_client(make_client, backoff, error_tracker, metrics).await {
+    let client = match try_create_client(client, backoff, error_tracker, metrics).await {
         Ok(c) => c,
         Err(e) => {
             return Err(JwtSourceError::Source(e));
@@ -275,7 +256,6 @@ async fn try_sync_once(
         metrics,
         StreamPhase::InitialSync,
         None,
-        None,
     )
     .await
     {
@@ -284,14 +264,26 @@ async fn try_sync_once(
             return Err(JwtSourceError::initial_rpc_error(e));
         }
     };
+    log_initial_connected(error_tracker, "JWT bundle");
 
+    // Failures of the first message go through the same tracker as connection failures:
+    // three warnings, then debug, with a warning every five minutes.
     match stream.next().await {
         Some(Ok(bundle_set)) => {
             validate_bundle_set(&bundle_set, limits, metrics).inspect_err(|e| {
-                warn!(
-                    "Initial JWT bundle set rejected; will retry: error={}",
-                    error_chain(&e)
-                );
+                if error_tracker.record_error(ErrorKey::UpdateRejected) {
+                    warn!(
+                        "Initial JWT bundle set rejected; will retry: error={}, {}",
+                        error_chain(&e),
+                        error_tracker.failures()
+                    );
+                } else {
+                    debug!(
+                        "Initial JWT bundle set rejected (repeated); will retry: error={}, {}",
+                        error_chain(&e),
+                        error_tracker.failures()
+                    );
+                }
             })?;
 
             Ok(Arc::new(bundle_set))
@@ -299,16 +291,15 @@ async fn try_sync_once(
         Some(Err(e)) => {
             // An empty bundle value has nothing to drop yet; it fails as direct callers see it.
             let e = WorkloadApiError::from(e);
-            // Record StreamError (or NoIdentityIssued) for stream read errors.
             if e.is_invalid_argument() || e.is_unimplemented() {
                 warn!(
                     "Initial sync: FetchJWTBundles stream error; not retrying: error={}",
                     error_chain(&e)
                 );
             } else {
-                warn!(
-                    "Initial sync: Workload API stream error; will retry: error={}",
-                    error_chain(&e)
+                log_initial_stream_failure(
+                    error_tracker,
+                    Some((&e, response_rejection(&e).is_some())),
                 );
             }
             if let Some(m) = metrics {
@@ -317,8 +308,7 @@ async fn try_sync_once(
             Err(JwtSourceError::initial_rpc_error(e))
         }
         None => {
-            // Record StreamEnded for empty stream.
-            warn!("Initial sync: Workload API stream ended immediately; will retry");
+            log_initial_stream_failure(error_tracker, None);
             if let Some(m) = metrics {
                 m.record_error(MetricsErrorKind::StreamEnded);
             }
@@ -329,12 +319,18 @@ async fn try_sync_once(
 
 pub(super) use supervisor_common::{next_backoff, next_backoff_for_no_identity, sleep_or_cancel};
 
-/// Metrics kind for an error read from an open material stream.
+/// Metrics kind for an error read from an open material stream: one kind per event.
+///
+/// A response the client could not parse is a rejected update, and a withdrawal has its own
+/// kind; anything else is a stream error.
 const fn stream_error_kind(error: &WorkloadApiError) -> MetricsErrorKind {
-    if matches!(error, WorkloadApiError::NoIdentityIssued) {
-        MetricsErrorKind::NoIdentityIssued
-    } else {
-        MetricsErrorKind::StreamError
+    if response_rejection(error).is_some() {
+        return MetricsErrorKind::UpdateRejected;
+    }
+    match error {
+        WorkloadApiError::NoIdentityIssued => MetricsErrorKind::NoIdentityIssued,
+        WorkloadApiError::PermissionDenied(_) => MetricsErrorKind::PermissionDenied,
+        _ => MetricsErrorKind::StreamError,
     }
 }
 
@@ -354,12 +350,16 @@ const fn response_rejection(error: &WorkloadApiError) -> Option<JwtUpdateRejecti
     Some(reason)
 }
 
+/// What the JWT bundle stream carries, in log lines.
+const MATERIAL: &str = "JWT bundle set";
+
 /// Result of processing a stream of updates.
 pub(super) struct StreamResult {
     /// Whether the cancellation token was triggered.
     cancelled: bool,
-    /// Whether at least one valid item was received from the stream.
-    had_valid_item: bool,
+    /// Whether the stream became stable: it delivered an applied update, or stayed open for
+    /// the stability window (`max_backoff`).
+    stable: bool,
 }
 
 impl Inner {
@@ -369,7 +369,7 @@ impl Inner {
         info!("Starting update supervisor: id={}", supervisor_id);
 
         let mut backoff = self.reconnect().min_backoff;
-        let mut error_tracker = ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR);
+        let mut log = SupervisorLog::new(supervisor_id);
 
         loop {
             if cancellation_token.is_cancelled() {
@@ -381,9 +381,9 @@ impl Inner {
                 biased;
                 () = cancellation_token.cancelled() => return,
                 result = try_create_client(
-                    self.make_client(),
+                    self.client_setup(),
                     backoff,
-                    &mut error_tracker,
+                    &mut log.failures,
                     self.metrics(),
                 ) => result,
             };
@@ -407,24 +407,26 @@ impl Inner {
                 result = try_connect_stream(
                     &client,
                     backoff,
-                    &mut error_tracker,
+                    &mut log.failures,
                     self.metrics(),
                     StreamPhase::Supervisor,
-                    Some(supervisor_id),
                     Some(self),
                 ) => result,
             };
             match connected {
                 Ok(mut stream) => {
+                    log.connected("JWT bundle");
                     let result = self
-                        .process_stream_updates(&mut stream, &cancellation_token, supervisor_id)
+                        .process_stream(&mut stream, &cancellation_token, &mut log)
                         .await;
                     if result.cancelled {
                         return;
                     }
 
-                    // Reset backoff only if the stream delivered valid data before failing.
-                    if result.had_valid_item {
+                    // Reset backoff only after a stable stream. A stream that re-delivers the
+                    // held bundles and then fails keeps backing off.
+                    log.stream_closed(result.stable);
+                    if result.stable {
                         backoff = self.reconnect().min_backoff;
                     }
 
@@ -435,7 +437,7 @@ impl Inner {
                     {
                         return;
                     }
-                    if !result.had_valid_item {
+                    if !result.stable {
                         backoff = next_backoff(backoff, self.reconnect().max_backoff);
                     }
                 }
@@ -478,111 +480,96 @@ impl Inner {
         sleep_or_cancel(token, backoff).await
     }
 
-    /// Processes stream updates until the stream ends, errors, or cancellation is requested.
+    /// Processes one stream with fresh log state, as the supervisor's first stream would.
+    #[cfg(test)]
     pub(super) async fn process_stream_updates<E: Into<JwtBundlesUpdateError>>(
         &self,
         stream: &mut (impl futures::Stream<Item = Result<JwtBundleSet, E>> + Unpin + Send + 'static),
         cancellation_token: &CancellationToken,
         supervisor_id: u64,
     ) -> StreamResult {
-        let mut update_rejection_tracker = ErrorTracker::new(MAX_CONSECUTIVE_SAME_ERROR);
-        let mut had_valid_item = false;
+        self.process_stream(
+            stream,
+            cancellation_token,
+            &mut SupervisorLog::new(supervisor_id),
+        )
+        .await
+    }
+
+    /// Processes stream updates until the stream ends, errors, or cancellation is requested.
+    ///
+    /// The stream becomes stable when it applies an update or stays open for `max_backoff`;
+    /// that ends the current outage in `log`.
+    async fn process_stream<E: Into<JwtBundlesUpdateError>>(
+        &self,
+        stream: &mut (impl futures::Stream<Item = Result<JwtBundleSet, E>> + Unpin + Send + 'static),
+        cancellation_token: &CancellationToken,
+        log: &mut SupervisorLog,
+    ) -> StreamResult {
+        let opened_at = Instant::now();
+        let stable_timer = tokio::time::sleep(self.reconnect().max_backoff);
+        tokio::pin!(stable_timer);
+        let mut stable = false;
 
         loop {
             let item = tokio::select! {
                 biased;
                 () = cancellation_token.cancelled() => {
                     debug!("Cancellation signal received; stopping update loop");
-                    return StreamResult { cancelled: true, had_valid_item };
+                    return StreamResult { cancelled: true, stable };
+                }
+                () = &mut stable_timer, if !stable => {
+                    stable = true;
+                    log.stream_stable(opened_at);
+                    continue;
                 }
                 v = stream.next() => v.map(|item| item.map_err(Into::into)),
             };
 
             match item {
-                Some(Ok(bundle_set)) => {
-                    match self.apply_update(Arc::new(bundle_set)) {
-                        Ok(ApplyUpdateResult::Applied) => {
-                            had_valid_item = true;
-                            if update_rejection_tracker.consecutive_count() > 0 {
-                                info!(
-                                    "Update validation recovered after {} consecutive failures",
-                                    update_rejection_tracker.consecutive_count(),
-                                );
-                                update_rejection_tracker.reset();
-                            }
-                            info!("JWT bundle set updated");
-                        }
-                        Ok(ApplyUpdateResult::Unchanged) => {
-                            had_valid_item = true;
-                            if update_rejection_tracker.consecutive_count() > 0 {
-                                debug!(
-                                    "Update validation recovered with unchanged JWT bundle set after {} consecutive failures",
-                                    update_rejection_tracker.consecutive_count(),
-                                );
-                                update_rejection_tracker.reset();
-                            }
-                            debug!("JWT bundle set unchanged; skipping update notification");
-                        }
-                        Err(e) => {
-                            let should_warn =
-                                update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
-
-                            if should_warn {
-                                warn!("Rejected JWT bundle set update: error={}", error_chain(&e));
-                            } else {
-                                debug!(
-                                    "Rejected JWT bundle set update (repeated): error={}, consecutive_rejections={}",
-                                    error_chain(&e),
-                                    update_rejection_tracker.consecutive_count()
-                                );
-                            }
-                            // Metrics already recorded by apply_update(); do not double-count.
+                Some(Ok(bundle_set)) => match self.apply_update(Arc::new(bundle_set)) {
+                    Ok(result) => {
+                        let applied = result == ApplyUpdateResult::Applied;
+                        log.update_accepted(MATERIAL, applied);
+                        if applied && !stable {
+                            stable = true;
+                            log.stream_stable(opened_at);
                         }
                     }
-                }
+                    // Metrics already recorded by apply_update(); do not double-count.
+                    Err(e) => log.update_rejected(MATERIAL, &e),
+                },
                 Some(Err(JwtBundlesUpdateError::EmptyBundles(trust_domains))) => {
                     // An empty bundle map or value is rejected but drops the held bundles it
-                    // replaces; the stream stays open, as for other rejected updates. A drop is
-                    // always logged: it needs a held bundle first, so it can't repeat without
-                    // an accepted update.
+                    // replaces; the stream stays open, as for other rejected updates.
                     let dropped = self.reject_empty_bundles(trust_domains.as_deref());
-                    let should_warn =
-                        update_rejection_tracker.record_error(ErrorKey::UpdateRejected);
-                    match (dropped, should_warn) {
-                        (true, _) => {
-                            warn!(
-                                "Rejected JWT bundle update: missing JWTBundlesResponse.bundles; \
-                                 dropped the held JWT bundles it replaces"
-                            );
-                        }
-                        (false, true) => {
-                            warn!("Rejected JWT bundle update: missing JWTBundlesResponse.bundles");
-                        }
-                        (false, false) => {}
-                    }
+                    log.empty_value_rejected(
+                        MATERIAL,
+                        "JWTBundlesResponse.bundles",
+                        dropped,
+                        "dropped the held JWT bundles it replaces",
+                    );
                     self.record_error(MetricsErrorKind::UpdateRejected);
                 }
                 Some(Err(JwtBundlesUpdateError::Other(e))) => {
-                    if let Some(reason) = response_rejection(&e) {
+                    let rejection = response_rejection(&e);
+                    if let Some(reason) = rejection {
                         self.publish_rejection(reason);
                     }
                     self.withdraw(&e);
-                    warn!(
-                        "Workload API stream error; reconnecting: id={supervisor_id}, error={}",
-                        error_chain(&e)
-                    );
+                    log.stream_failed(&e, rejection.is_some());
                     self.record_error(stream_error_kind(&e));
                     return StreamResult {
                         cancelled: false,
-                        had_valid_item,
+                        stable,
                     };
                 }
                 None => {
-                    warn!("Workload API stream ended; reconnecting: id={supervisor_id}");
+                    log.stream_ended();
                     self.record_error(MetricsErrorKind::StreamEnded);
                     return StreamResult {
                         cancelled: false,
-                        had_valid_item,
+                        stable,
                     };
                 }
             }
@@ -622,7 +609,10 @@ mod tests {
         let result = tokio::time::timeout(
             Duration::from_millis(500),
             initial_sync_with_retry(
-                &make_client,
+                ClientSetup {
+                    make_client: &make_client,
+                    endpoint: None,
+                },
                 &cancel,
                 reconnect,
                 ResourceLimits::default(),
@@ -687,13 +677,13 @@ mod tests {
             })
         };
         let (tx, errors) = tokio::sync::mpsc::unbounded_channel();
-        let source = watchdog(
+        let source = watchdog(Box::pin(
             crate::JwtSource::builder()
                 .client_factory(factory)
                 .metrics(Arc::new(ErrorEvents(tx)))
                 .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
                 .build(),
-        )
+        ))
         .await
         .unwrap();
         (source, calls, errors, server)
@@ -780,7 +770,8 @@ mod tests {
         calls.add_permits(1);
         assert_eq!(
             watchdog(errors.recv()).await,
-            Some(MetricsErrorKind::StreamError)
+            Some(MetricsErrorKind::UpdateRejected),
+            "a response the client cannot parse is a rejection, not a stream error"
         );
         let state = source.state();
         assert_eq!(
@@ -877,13 +868,13 @@ mod tests {
             })
         };
         let (tx, errors) = tokio::sync::mpsc::unbounded_channel();
-        let source = watchdog(
+        let source = watchdog(Box::pin(
             crate::JwtSource::builder()
                 .client_factory(factory)
                 .metrics(Arc::new(ErrorEvents(tx)))
                 .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
                 .build(),
-        )
+        ))
         .await
         .unwrap();
         (source, permits, errors)

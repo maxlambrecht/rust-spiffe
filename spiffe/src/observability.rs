@@ -12,6 +12,13 @@
 #[allow(unused_macros, reason = "might not be used at any given time")]
 macro_rules! log_debug {
     ($($arg:tt)*) => {
+        #[cfg(test)]
+        {
+            $crate::observability::capture::record(
+                $crate::observability::capture::Level::Debug,
+                format_args!($($arg)*),
+            );
+        }
         #[cfg(feature = "tracing")]
         {
             tracing::debug!($($arg)*);
@@ -31,6 +38,13 @@ macro_rules! log_debug {
 #[allow(unused_macros, reason = "might not be used at any given time")]
 macro_rules! log_info {
     ($($arg:tt)*) => {
+        #[cfg(test)]
+        {
+            $crate::observability::capture::record(
+                $crate::observability::capture::Level::Info,
+                format_args!($($arg)*),
+            );
+        }
         #[cfg(feature = "tracing")]
         {
             tracing::info!($($arg)*);
@@ -50,6 +64,13 @@ macro_rules! log_info {
 #[allow(unused_macros, reason = "might not be used at any given time")]
 macro_rules! log_warn {
     ($($arg:tt)*) => {
+        #[cfg(test)]
+        {
+            $crate::observability::capture::record(
+                $crate::observability::capture::Level::Warn,
+                format_args!($($arg)*),
+            );
+        }
         #[cfg(feature = "tracing")]
         {
             tracing::warn!($($arg)*);
@@ -69,6 +90,13 @@ macro_rules! log_warn {
 #[allow(unused_macros, reason = "might not be used at any given time")]
 macro_rules! log_error {
     ($($arg:tt)*) => {
+        #[cfg(test)]
+        {
+            $crate::observability::capture::record(
+                $crate::observability::capture::Level::Error,
+                format_args!($($arg)*),
+            );
+        }
         #[cfg(feature = "tracing")]
         {
             tracing::error!($($arg)*);
@@ -133,5 +161,88 @@ impl std::fmt::Display for ErrorChain<'_> {
             cause = err.source();
         }
         f.write_str(&line)
+    }
+}
+
+/// Test-only record of the events this crate emits on the current thread.
+///
+/// The macros above also hand every event to [`capture::record`] in test builds, in every
+/// feature lane, so tests can assert levels and text without installing a logger. Events
+/// are kept only while a [`capture::Capture`] is alive on the thread; a current-thread
+/// tokio runtime runs spawned tasks, such as a source supervisor, on that thread too.
+#[cfg(test)]
+#[expect(
+    clippy::allow_attributes,
+    reason = "used only by tests of the source features"
+)]
+#[allow(
+    dead_code,
+    reason = "unused in lanes without x509-source or jwt-source"
+)]
+pub(crate) mod capture {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum Level {
+        Debug,
+        Info,
+        Warn,
+        Error,
+    }
+
+    type Events = Rc<RefCell<Vec<(Level, String)>>>;
+
+    thread_local! {
+        static SINK: RefCell<Option<Events>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn record(level: Level, args: std::fmt::Arguments<'_>) {
+        SINK.with_borrow(|sink| {
+            if let Some(events) = sink {
+                events.borrow_mut().push((level, args.to_string()));
+            }
+        });
+    }
+
+    /// Records events on this thread until dropped.
+    pub(crate) struct Capture(Events);
+
+    pub(crate) fn start() -> Capture {
+        let events = Events::default();
+        SINK.set(Some(Rc::clone(&events)));
+        Capture(events)
+    }
+
+    impl Capture {
+        /// Messages at `level` that contain `needle`, in order.
+        pub(crate) fn lines(&self, level: Level, needle: &str) -> Vec<String> {
+            self.0
+                .borrow()
+                .iter()
+                .filter(|(l, message)| *l == level && message.contains(needle))
+                .map(|(_, message)| message.clone())
+                .collect()
+        }
+
+        pub(crate) fn count(&self, level: Level, needle: &str) -> usize {
+            self.lines(level, needle).len()
+        }
+
+        /// Every message, at any level, that contains `needle`.
+        pub(crate) fn all(&self, needle: &str) -> Vec<(Level, String)> {
+            self.0
+                .borrow()
+                .iter()
+                .filter(|(_, message)| message.contains(needle))
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            SINK.set(None);
+        }
     }
 }

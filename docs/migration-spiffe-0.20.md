@@ -88,7 +88,29 @@ that isn't reachable yet is still retried.
 * New: `X509SourceState::last_rejection()` and `consecutive_rejections()`, and the same
   on `JwtSourceState`, report Workload API responses the source rejected. A rejection
   keeps the current material, except an empty bundle value (see below). Alert on them, or on
-  the `update_rejected` metric; `is_healthy()` doesn't look at them.
+  the `update_rejected` metric, which now counts every rejected response, including one
+  the client could not parse; `is_healthy()` doesn't look at them.
+* Metrics (`MetricsErrorKind`) record one kind per event, and some events moved to a
+  more specific kind:
+  * A response the client could not parse (an invalid SVID or bundle, an empty `svids`
+    list) records `update_rejected` instead of `stream_error`.
+  * A `PERMISSION_DENIED` from the material RPC, which withdraws the source's material,
+    records the new `permission_denied` instead of `stream_connect` or `stream_error`,
+    as "no identity issued" records `no_identity_issued`. Alert on either to catch a
+    lost identity, or on `state().withdrawal()`.
+  * An accepted `X509Source` update whose selected SVID is missing or expired records
+    `no_suitable_svid` in addition to the update. It is not recorded when a held SVID
+    simply expires and no new update arrives; check `svid()` or `is_healthy()` for that.
+
+  Label metrics with `as_str()`. Discriminant values are not stable; 0.20.0 keeps every
+  0.19 value and adds the new kinds after them.
+* Source logs (`logging` or `tracing`): a failure that repeats, during initial
+  synchronization or later, is logged at `warn` for the first three times in a row, then
+  at `debug`, with another `warn` every five minutes while it continues. A failure of a
+  different kind is logged at `warn` and restarts the three warnings. Each line carries
+  `consecutive_failures`, which counts failures of every kind since the last success,
+  and `outage_secs`. The end of the outage is logged at `info` with the count and
+  duration.
 
 ### An empty X.509 bundle drops that trust domain's bundle
 

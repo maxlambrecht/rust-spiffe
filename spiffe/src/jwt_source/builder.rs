@@ -3,6 +3,7 @@ use super::metrics::MetricsRecorder;
 use super::source::JwtSource;
 use super::types::ClientFactory;
 use crate::transport::Endpoint;
+use crate::workload_api::supervisor_common::{endpoint_label, ClientConfig};
 use crate::workload_api::{WorkloadApiClient, WorkloadApiError};
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -305,6 +306,10 @@ impl JwtSourceBuilder {
     /// When the Workload API connection fails, the source will retry with exponential
     /// backoff between `min_backoff` and `max_backoff`.
     ///
+    /// The backoff returns to `min_backoff` only after a stream is stable: it applied an
+    /// update, or stayed open for `max_backoff`. A stream that re-delivers the held material
+    /// and then fails or ends keeps backing off.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -482,16 +487,19 @@ impl JwtSourceBuilder {
         // attempt. Invalid configuration is terminal; an unavailable valid endpoint is
         // retried. The resolved endpoint is reused for the source's lifetime. Custom
         // factories are called on every attempt and keep their own retry behavior.
-        let make_client: ClientFactory = if let Some(raw) = self.endpoint {
-            fixed_endpoint_factory(Endpoint::parse(&raw).map_err(WorkloadApiError::from)?)
+        let client = if let Some(raw) = self.endpoint {
+            fixed_endpoint_client(Endpoint::parse(&raw).map_err(WorkloadApiError::from)?)
         } else if let Some(factory) = self.make_client {
-            factory
+            ClientConfig {
+                make_client: factory,
+                endpoint: None,
+            }
         } else {
-            fixed_endpoint_factory(crate::workload_api::endpoint::from_env()?)
+            fixed_endpoint_client(crate::workload_api::endpoint::from_env()?)
         };
 
         JwtSource::build_with(
-            make_client,
+            client,
             self.reconnect,
             self.limits,
             self.metrics,
@@ -502,12 +510,16 @@ impl JwtSourceBuilder {
     }
 }
 
-/// Connects every attempt to the same resolved endpoint.
-fn fixed_endpoint_factory(endpoint: Endpoint) -> ClientFactory {
-    Arc::new(move || {
-        let endpoint = endpoint.clone();
-        Box::pin(async move { WorkloadApiClient::connect(endpoint).await })
-    })
+/// Connects every attempt to the same resolved endpoint, which log lines name.
+fn fixed_endpoint_client(endpoint: Endpoint) -> ClientConfig<ClientFactory> {
+    let label = endpoint_label(&endpoint);
+    ClientConfig {
+        make_client: Arc::new(move || {
+            let endpoint = endpoint.clone();
+            Box::pin(async move { WorkloadApiClient::connect(endpoint).await })
+        }),
+        endpoint: Some(label),
+    }
 }
 
 #[cfg(test)]
