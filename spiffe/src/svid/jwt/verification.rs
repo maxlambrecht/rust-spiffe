@@ -36,10 +36,10 @@ pub(super) fn validate_audience(expected: &[&str], actual: &[String]) -> Result<
     {
         return Ok(());
     }
-    Err(JwtSvidError::InvalidAudience(
-        expected.iter().map(|value| (*value).to_owned()).collect(),
-        actual.to_vec(),
-    ))
+    Err(JwtSvidError::InvalidAudience {
+        expected: expected.iter().map(|value| (*value).to_owned()).collect(),
+        actual: actual.to_vec(),
+    })
 }
 
 pub(super) fn validate_times(
@@ -85,7 +85,11 @@ mod tests {
         for (expected, value) in cases {
             let actual = [value.to_owned()];
             let error = validate_audience(expected, &actual).unwrap_err();
-            let JwtSvidError::InvalidAudience(reported_expected, reported_actual) = error else {
+            let JwtSvidError::InvalidAudience {
+                expected: reported_expected,
+                actual: reported_actual,
+            } = error
+            else {
                 panic!("expected InvalidAudience, got {error:?}");
             };
             assert_eq!(reported_expected, expected);

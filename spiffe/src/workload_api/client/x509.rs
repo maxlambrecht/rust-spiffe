@@ -1,5 +1,4 @@
 use super::normalize_bundle_keys;
-use crate::constants::DEFAULT_SVID;
 use crate::workload_api::pb::workload::{
     X509BundlesRequest, X509BundlesResponse, X509svid, X509svidRequest, X509svidResponse,
 };
@@ -297,7 +296,7 @@ impl WorkloadApiClient {
         let mut selected = None;
         for (index, entry) in response.svids.iter().enumerate() {
             let (svid, _) = Self::parse_x509_svid_entry(entry)?;
-            if index == DEFAULT_SVID {
+            if index == 0 {
                 selected = Some(svid);
             }
         }

@@ -523,7 +523,7 @@ mod x509_svid_tests {
             matches!(
                 result,
                 Err(X509SvidError::Certificate(
-                    CertificateError::TooManyCertificates { max: 16 }
+                    CertificateError::TooManyCertificates { max: 16, .. }
                 ))
             ),
             "should reject certificate chain exceeding MAX_CERT_CHAIN_LENGTH"
@@ -686,7 +686,8 @@ mod x509_svid_tests {
         assert!(matches!(
             result.unwrap_err(),
             X509SvidError::UnparseableExtension {
-                extension: "BasicConstraints"
+                extension: "BasicConstraints",
+                ..
             }
         ));
     }
@@ -702,7 +703,8 @@ mod x509_svid_tests {
         assert!(matches!(
             result.unwrap_err(),
             X509SvidError::UnparseableExtension {
-                extension: "KeyUsage"
+                extension: "KeyUsage",
+                ..
             }
         ));
     }
@@ -726,7 +728,8 @@ mod x509_svid_tests {
         assert!(matches!(
             result.unwrap_err(),
             X509SvidError::UnparseableExtension {
-                extension: "BasicConstraints"
+                extension: "BasicConstraints",
+                ..
             }
         ));
     }
@@ -750,7 +753,8 @@ mod x509_svid_tests {
         assert!(matches!(
             result.unwrap_err(),
             X509SvidError::UnparseableExtension {
-                extension: "KeyUsage"
+                extension: "KeyUsage",
+                ..
             }
         ));
     }
@@ -941,6 +945,35 @@ mod x509_svid_tests {
         ));
     }
 
+    /// A SAN extension whose `GeneralNames` can't be decoded at all is a parse
+    /// error with a fixed message. The parser's own error is the `source()`, not
+    /// part of `Display`.
+    #[test]
+    fn test_undecodable_san_extension_has_fixed_message() {
+        use std::error::Error as _;
+
+        // A `GeneralNames` entry whose length runs past the end of the SEQUENCE.
+        let (cert, _) = generate_leaf_cert_with_raw_san(b"\x86\x05a");
+        let Err(error) = spiffe::cert::spiffe_id_from_der(&cert) else {
+            panic!("an undecodable SAN extension must be rejected");
+        };
+        let message = error.to_string();
+        assert!(
+            !message.contains("ParseError {"),
+            "Display leaks parser Debug output: {message}"
+        );
+        assert!(
+            matches!(error, CertificateError::ParseX509Certificate(_)),
+            "{error:?}"
+        );
+        assert_eq!(message, "failed parsing X.509 certificate");
+        let source = error.source().map(ToString::to_string).unwrap_or_default();
+        assert!(
+            source.contains("BER error"),
+            "unexpected source: {source:?}"
+        );
+    }
+
     #[test]
     fn test_uri_san_controls() {
         // Non-URI names do not contribute to URI cardinality. An invalid DNS
@@ -1050,7 +1083,10 @@ mod x509_svid_tests {
 
         assert!(matches!(
             result.unwrap_err(),
-            X509SvidError::Certificate(CertificateError::OversizedUriSan { max: MAX_URI_LEN })
+            X509SvidError::Certificate(CertificateError::OversizedUriSan {
+                max: MAX_URI_LEN,
+                ..
+            })
         ));
     }
 

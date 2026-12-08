@@ -1,6 +1,5 @@
 //! Defines a type that holds all the X.509 materials for a workload (i.e. X.509 SVIDs and bundles)
 
-use crate::constants::DEFAULT_SVID;
 use crate::{X509BundleSet, X509Svid};
 use std::sync::Arc;
 
@@ -70,7 +69,7 @@ impl X509Context {
     /// # }
     /// ```
     pub fn default_svid(&self) -> Option<&Arc<X509Svid>> {
-        self.svids.get(DEFAULT_SVID)
+        self.svids.first()
     }
 
     /// Returns all X.509 SVIDs in this context.

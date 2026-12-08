@@ -95,6 +95,7 @@ pub enum DelegatedIdentityError {
 
     /// A response map key is not a SPIFFE ID with an empty path or, for X.509, a bare trust-domain name.
     #[error("invalid delegated bundle key {key:?}")]
+    #[non_exhaustive]
     InvalidBundleKey {
         /// The response map key that failed validation.
         key: String,
@@ -102,6 +103,7 @@ pub enum DelegatedIdentityError {
 
     /// Distinct delegated bundle keys resolve to the same canonical trust domain.
     #[error("duplicate delegated bundle trust domain {trust_domain}")]
+    #[non_exhaustive]
     DuplicateTrustDomain {
         /// The canonical trust domain shared by the entries.
         trust_domain: TrustDomain,
@@ -116,6 +118,7 @@ pub enum DelegatedIdentityError {
     /// `FetchJWTSVIDsResponse.svids`, as `spiffe` reports an empty Workload API
     /// JWT-SVID response.
     #[error("Delegated Identity API response is missing required field: {field}")]
+    #[non_exhaustive]
     MissingRequiredField {
         /// The protocol field that was absent or empty.
         field: &'static str,
@@ -129,6 +132,7 @@ pub enum DelegatedIdentityError {
     /// trust domain, or that names a trust domain already listed, is reported with
     /// the field `SubscribeToX509SVIDsResponse.federates_with`.
     #[error("Delegated Identity API response has invalid field: {field}")]
+    #[non_exhaustive]
     InvalidResponseField {
         /// The malformed protocol field.
         field: &'static str,

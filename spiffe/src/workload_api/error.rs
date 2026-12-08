@@ -48,6 +48,7 @@ pub enum WorkloadApiError {
     /// This indicates malformed response material from a non-conforming Workload API
     /// implementation, not a transport failure.
     #[error("Workload API response is missing required field: {field}")]
+    #[non_exhaustive]
     MissingRequiredField {
         /// The protocol field that was absent or empty.
         field: &'static str,
@@ -57,6 +58,7 @@ pub enum WorkloadApiError {
     ///
     /// Only the field path is reported; response values may contain credentials.
     #[error("Workload API response has invalid field: {field}")]
+    #[non_exhaustive]
     InvalidResponseField {
         /// The malformed protocol field.
         field: &'static str,

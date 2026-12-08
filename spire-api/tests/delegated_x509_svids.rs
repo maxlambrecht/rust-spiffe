@@ -335,7 +335,8 @@ mod tests {
                     matches!(
                         err,
                         DelegatedIdentityError::InvalidResponseField {
-                            field: FEDERATES_WITH
+                            field: FEDERATES_WITH,
+                            ..
                         }
                     ),
                     "{values:?}: {err:?}"
@@ -398,7 +399,8 @@ mod tests {
                 matches!(
                     err,
                     DelegatedIdentityError::MissingRequiredField {
-                        field: "X509SVIDWithKey.x509_svid"
+                        field: "X509SVIDWithKey.x509_svid",
+                        ..
                     }
                 ),
                 "{err:?}"

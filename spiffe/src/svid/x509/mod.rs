@@ -77,6 +77,7 @@ pub enum X509SvidError {
 
     /// Extension is present but could not be parsed.
     #[error("{extension} extension is present but could not be parsed")]
+    #[non_exhaustive]
     UnparseableExtension {
         /// The name of the extension that failed to parse.
         extension: &'static str,

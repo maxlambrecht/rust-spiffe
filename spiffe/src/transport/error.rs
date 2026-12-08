@@ -257,6 +257,7 @@ impl std::error::Error for TransportConnectError {
 pub enum TransportError {
     /// The endpoint transport is unsupported on the current platform.
     #[error("unsupported endpoint transport: {scheme}")]
+    #[non_exhaustive]
     UnsupportedEndpointTransport {
         /// The unsupported transport scheme.
         scheme: &'static str,
