@@ -139,14 +139,6 @@ mod prelude;
 #[cfg(any(feature = "transport", feature = "transport-grpc"))]
 pub mod transport;
 
-// Compile-time guard for feature combinations
-#[cfg(all(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
-compile_error!(
-    "Cannot enable both JWT verification backend features simultaneously. \
-     Choose one: `jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs` (or neither, and verify \
-     with a `JwtSignatureVerifier` through the `jwt-verify` feature)."
-);
-
 #[cfg(any(feature = "workload-api-x509", feature = "workload-api-jwt"))]
 pub mod workload_api;
 
