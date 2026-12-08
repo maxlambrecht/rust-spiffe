@@ -1,5 +1,4 @@
 use super::normalize_bundle_keys;
-use crate::constants::DEFAULT_SVID;
 use crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT;
 use crate::workload_api::pb::workload::{
     JwtBundlesRequest, JwtBundlesResponse, Jwtsvid, JwtsvidRequest, JwtsvidResponse,
@@ -245,7 +244,7 @@ impl WorkloadApiClient {
         let mut selected = None;
         for (index, entry) in response.svids.iter().enumerate() {
             let svid = Self::parse_jwt_svid_entry(entry, &audience, spiffe_id)?;
-            if index == DEFAULT_SVID {
+            if index == 0 {
                 selected = Some(svid);
             }
         }
@@ -483,10 +482,10 @@ impl WorkloadApiClient {
             });
         }
         if !svid.audience().iter().any(|aud| aud == audience) {
-            return Err(JwtSvidError::InvalidAudience(
-                vec![audience.to_owned()],
-                svid.audience().to_vec(),
-            )
+            return Err(JwtSvidError::InvalidAudience {
+                expected: vec![audience.to_owned()],
+                actual: svid.audience().to_vec(),
+            }
             .into());
         }
         svid.ensure_valid_at(not_before, now)?;

@@ -161,7 +161,8 @@ mod tests {
                 matches!(
                     result,
                     Err(DelegatedIdentityError::InvalidResponseField {
-                        field: "JWTSVID.token.aud"
+                        field: "JWTSVID.token.aud",
+                        ..
                     })
                 ),
                 "{result:?}"
@@ -180,7 +181,8 @@ mod tests {
             matches!(
                 result,
                 Err(DelegatedIdentityError::InvalidResponseField {
-                    field: "JWTSVID.token.aud"
+                    field: "JWTSVID.token.aud",
+                    ..
                 })
             ),
             "{result:?}"
@@ -259,7 +261,8 @@ mod tests {
             matches!(
                 result,
                 Err(DelegatedIdentityError::MissingRequiredField {
-                    field: "FetchJWTSVIDsResponse.svids"
+                    field: "FetchJWTSVIDsResponse.svids",
+                    ..
                 })
             ),
             "{result:?}"

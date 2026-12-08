@@ -254,7 +254,40 @@ text, call `GrpcStatusError::message()` or read the `PermissionDenied` field, an
 sanitize it before logging it. A JSON error no longer has a parser message; decode the
 token yourself to inspect the reported position.
 
-## 4. Removed items
+A subject alternative name extension that can't be decoded fails with
+`CertificateError::ParseX509Certificate`, with the parser's error as `source()`, instead
+of `UnexpectedExtension` with the parser's `Debug` output as its message.
+
+## 4. Struct error variants need `..`
+
+`JwtSvidError::InvalidAudience` has named fields, `expected` (the audiences you accept)
+and `actual` (the token's `aud` values):
+
+```rust
+// 0.19
+Err(JwtSvidError::InvalidAudience(expected, actual)) => ...
+// 0.20
+Err(JwtSvidError::InvalidAudience { expected, actual, .. }) => ...
+```
+
+It and these struct variants are non-exhaustive, so a minor release can add fields.
+Patterns need `..`, and code outside the crate can't construct them:
+
+* `WorkloadApiError::MissingRequiredField`, `InvalidResponseField`
+* `TransportError::UnsupportedEndpointTransport`
+* `CertificateError::OversizedUriSan`, `TooManyUriSanEntries`, `TooManyCertificates`
+* `SpiffeIdError::SpiffeIdTooLong`, `TrustDomainTooLong`
+* `X509SvidError::UnparseableExtension`
+* `JwtSvidError::AuthorityAlgorithmMismatch`
+* `CertificateError::UnexpectedExtension`, now `UnexpectedExtension { oid }` with a typed
+  `X509ExtensionId` instead of a `String`
+* in `spire-api`, `DelegatedIdentityError::InvalidBundleKey`, `DuplicateTrustDomain`,
+  `MissingRequiredField`, `InvalidResponseField`
+
+Write `MissingRequiredField { field, .. }`, `UnexpectedExtension { oid, .. }` or
+`TooManyCertificates { .. }`.
+
+## 5. Removed items
 
 | Removed | Use instead |
 | --- | --- |
@@ -270,9 +303,11 @@ Deprecated, and removed at the earliest in the next scheduled breaking release:
 | --- | --- |
 | `X509Source::shutdown_configured`, `JwtSource::shutdown_configured` | `shutdown()` |
 | `JwtSource::fetch_jwt_svid_with_id` | `fetch_jwt_svid` or `fetch_jwt_svid_for` |
-| `spire_api::DelegatedIdentityClient::fetch_x509_svid` | `fetch_x509_svids` (see [section 6](#6-spire-api-012)) |
+| `spire_api::DelegatedIdentityClient::fetch_x509_svid` | `fetch_x509_svids` (see [section 7](#7-spire-api-012)) |
+| `constants::DEFAULT_SVID` | `X509Context::default_svid()`, or index `0` |
+| `constants::SPIFFE_SOCKET_ENV` | `workload_api::endpoint::WORKLOAD_API_ENDPOINT_ENV` |
 
-## 5. Stricter certificates and parsing
+## 6. Stricter certificates and parsing
 
 These reject input that 0.19 accepted. A conforming SPIRE deployment sends none of it.
 
@@ -374,7 +409,7 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
 | `InvalidChain` of any other kind, such as `PathTooLong` or `IssuerNotCa`; a leaf that violates the profile (`Certificate`, a `Leaf*` variant, `UnparseableExtension`); `BundleNotFound` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
 | `BundleSourceError`, `InvalidVerificationTime` | `Other(_)` | `handshake_failure` |
 
-## 6. `spire-api` 0.12
+## 7. `spire-api` 0.12
 
 `spire-api` 0.12 builds on `spiffe` 0.20 and has breaking changes of its own:
 
@@ -409,7 +444,7 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
 * `DelegatedIdentityError::Transport` no longer includes the agent's status message: it
   formats as `gRPC status {code}`. Read the message with `GrpcStatusError::message()`
   and treat it as untrusted.
-* Delegated X.509-SVIDs go through the key check in section 5: a response holding an
+* Delegated X.509-SVIDs go through the key check in section 6: a response holding an
   SVID whose private key doesn't match its leaf certificate, or whose match can't be
   checked, fails as a whole with `DelegatedIdentityError::X509Svid` holding
   `X509SvidError::PrivateKeyMismatch` or `UnsupportedPrivateKey`.
@@ -417,5 +452,8 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
   `UnixPid::get()`.
 * `Selector::Generic` is a struct variant: write `Generic { kind, value }` instead of
   `Generic((kind, value))`.
+* `DelegatedIdentityError::InvalidBundleKey`, `DuplicateTrustDomain`,
+  `MissingRequiredField` and `InvalidResponseField` are non-exhaustive: patterns need
+  `..` (section 4).
 
 The [`spire-api` CHANGELOG](../spire-api/CHANGELOG.md) has the complete list.

@@ -169,7 +169,7 @@ mod tests {
             format!("invalid delegated bundle key {key:?}")
         );
         assert!(
-            matches!(error, DelegatedIdentityError::InvalidBundleKey { key: actual } if actual == key)
+            matches!(error, DelegatedIdentityError::InvalidBundleKey { key: actual, .. } if actual == key)
         );
     }
 
@@ -180,7 +180,7 @@ mod tests {
             "duplicate delegated bundle trust domain example.org"
         );
         assert!(
-            matches!(error, DelegatedIdentityError::DuplicateTrustDomain { trust_domain } if trust_domain.as_str() == "example.org")
+            matches!(error, DelegatedIdentityError::DuplicateTrustDomain { trust_domain, .. } if trust_domain.as_str() == "example.org")
         );
     }
 

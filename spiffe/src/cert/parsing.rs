@@ -251,7 +251,18 @@ pub(crate) fn extract_spiffe_ids_from_uri_san(
 
     let san = match ext {
         ParsedExtension::SubjectAlternativeName(s) => s,
-        other => return Err(CertificateError::UnexpectedExtension(format!("{other:?}"))),
+        // The SAN value could not be decoded. Keep the parser's error as the
+        // source; its Debug output is not a message for callers.
+        ParsedExtension::ParseError { error } => {
+            return Err(CertificateError::ParseX509Certificate(X509ParseError::new(
+                X509Error::from(error.clone()),
+            )));
+        }
+        _ => {
+            return Err(CertificateError::UnexpectedExtension {
+                oid: X509ExtensionId::new(&oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME),
+            });
+        }
     };
 
     // Conservative preallocation. Usually 0–1 in practice.

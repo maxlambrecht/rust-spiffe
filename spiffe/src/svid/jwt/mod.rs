@@ -399,8 +399,14 @@ pub enum JwtSvidError {
     AuthorityNotFound(String),
 
     /// The token doesn't have the expected audience.
-    #[error("expected audience in {0:?} (audience={1:?})")]
-    InvalidAudience(Vec<String>, Vec<String>),
+    #[error("expected audience in {expected:?} (audience={actual:?})")]
+    #[non_exhaustive]
+    InvalidAudience {
+        /// Audiences the caller accepts; the token must name at least one.
+        expected: Vec<String>,
+        /// Audiences the token names (its `aud` claim).
+        actual: Vec<String>,
+    },
 
     /// Error returned by the bundle source while fetching the bundle.
     #[error("bundle source error")]
@@ -438,6 +444,7 @@ pub enum JwtSvidError {
     /// The selected authority explicitly restricts verification to another algorithm.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error("authority JWK algorithm {authority:?} does not match token algorithm {token:?}")]
+    #[non_exhaustive]
     AuthorityAlgorithmMismatch {
         /// Algorithm declared by the trusted authority.
         authority: JwtAlg,
@@ -512,10 +519,10 @@ impl fmt::Debug for JwtSvidError {
                 .debug_tuple("AuthorityNotFound")
                 .field(&format_args!("<redacted>"))
                 .finish(),
-            Self::InvalidAudience(expected, actual) => f
-                .debug_tuple("InvalidAudience")
-                .field(expected)
-                .field(actual)
+            Self::InvalidAudience { expected, actual } => f
+                .debug_struct("InvalidAudience")
+                .field("expected", expected)
+                .field("actual", actual)
                 .finish(),
             Self::BundleSourceError(inner) => {
                 f.debug_tuple("BundleSourceError").field(inner).finish()

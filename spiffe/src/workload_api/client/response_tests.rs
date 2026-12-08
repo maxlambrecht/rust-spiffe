@@ -1783,7 +1783,7 @@ async fn validate_jwt_rejects_token_without_requested_audience() {
         assert!(
             matches!(
                 &result,
-                Err(WorkloadApiError::JwtSvid(JwtSvidError::InvalidAudience(expected, actual)))
+                Err(WorkloadApiError::JwtSvid(JwtSvidError::InvalidAudience { expected, actual, .. }))
                     if expected == &["receiver"] && actual == &values
             ),
             "{aud}: {result:?}"

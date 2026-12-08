@@ -75,6 +75,32 @@ pub struct TrustDomain {
 }
 
 /// Errors that can arise parsing a SPIFFE ID.
+///
+/// Struct variants can gain fields, so patterns need `..`:
+///
+/// ```compile_fail,E0638
+/// use spiffe::SpiffeIdError;
+///
+/// fn max_length(error: &SpiffeIdError) -> Option<usize> {
+///     match error {
+///         SpiffeIdError::SpiffeIdTooLong { max } => Some(*max),
+///         _ => None,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use spiffe::SpiffeIdError;
+///
+/// fn max_length(error: &SpiffeIdError) -> Option<usize> {
+///     match error {
+///         SpiffeIdError::SpiffeIdTooLong { max, .. }
+///         | SpiffeIdError::TrustDomainTooLong { max, .. } => Some(*max),
+///         _ => None,
+///     }
+/// }
+/// # let _ = max_length;
+/// ```
 #[derive(Debug, Error, PartialEq, Clone)]
 #[non_exhaustive]
 pub enum SpiffeIdError {
@@ -117,6 +143,7 @@ pub enum SpiffeIdError {
 
     /// Constructed SPIFFE ID URI exceeds the library's maximum length policy.
     #[error("SPIFFE ID URI exceeds maximum length ({max} bytes)")]
+    #[non_exhaustive]
     SpiffeIdTooLong {
         /// Maximum allowed length for a SPIFFE ID URI.
         max: usize,
@@ -124,6 +151,7 @@ pub enum SpiffeIdError {
 
     /// Trust domain name exceeds maximum allowed length.
     #[error("trust domain exceeds maximum length ({max} bytes)")]
+    #[non_exhaustive]
     TrustDomainTooLong {
         /// Maximum allowed length for a trust domain name.
         max: usize,

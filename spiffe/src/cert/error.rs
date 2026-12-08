@@ -68,9 +68,13 @@ pub enum CertificateError {
     #[error("X.509 extension is missing: {0}")]
     MissingX509Extension(X509ExtensionId),
 
-    /// Unexpected X.509 extension encountered.
-    #[error("unexpected X.509 extension: {0}")]
-    UnexpectedExtension(String),
+    /// An X.509 extension decoded to an unexpected type.
+    #[error("unexpected X.509 extension: {oid}")]
+    #[non_exhaustive]
+    UnexpectedExtension {
+        /// Object identifier of the extension.
+        oid: X509ExtensionId,
+    },
 
     /// Error returned by the X.509 parsing library.
     #[error("failed parsing X.509 certificate")]
@@ -89,6 +93,7 @@ pub enum CertificateError {
 
     /// A URI SAN exceeds the maximum length processed by this library.
     #[error("URI SAN exceeds maximum length ({max} bytes)")]
+    #[non_exhaustive]
     OversizedUriSan {
         /// Maximum URI SAN length in bytes (inclusive).
         max: usize,
@@ -102,6 +107,7 @@ pub enum CertificateError {
 
     /// The certificate has too many URI SAN entries to process safely.
     #[error("certificate has too many URI SAN entries (max {max})")]
+    #[non_exhaustive]
     TooManyUriSanEntries {
         /// Maximum number of URI SAN entries that will be inspected before aborting.
         ///
@@ -112,6 +118,7 @@ pub enum CertificateError {
 
     /// The certificate chain has too many certificates to process safely.
     #[error("certificate chain has too many certificates (max {max})")]
+    #[non_exhaustive]
     TooManyCertificates {
         /// Maximum number of certificates that will be parsed before aborting.
         ///
