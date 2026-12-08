@@ -27,8 +27,17 @@ pub struct X509SvidResponseResults {
     /// `X509Source` updates, as direct callers would see the error.
     pub context_update: Result<X509Context, WorkloadApiError>,
     /// For an `X509Source` update rejected for an empty `X509SVID.bundle`: the
-    /// trust domains it names, or `None` when one of those IDs can't be read.
-    pub empty_bundle_trust_domains: Option<Option<Vec<crate::TrustDomain>>>,
+    /// bundles it drops.
+    pub empty_bundle_targets: Option<EmptyBundleTargets>,
+}
+
+/// The bundles an `X509Source` drops for a rejected empty `X509SVID.bundle`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EmptyBundleTargets {
+    /// Trust domains of the entries' leaf certificates and `spiffe_id` fields.
+    pub trust_domains: Vec<crate::TrustDomain>,
+    /// Whether the trust domains of every held SVID are dropped too.
+    pub held_svids: bool,
 }
 
 /// Runs every `X509SVIDResponse` parser on `bytes`.
@@ -36,13 +45,19 @@ pub fn x509_svid_response(bytes: &[u8]) -> Option<X509SvidResponseResults> {
     use crate::workload_api::client::X509ContextUpdateError;
 
     let response = X509svidResponse::decode(bytes).ok()?;
-    let (context_update, empty_bundle_trust_domains) =
+    let (context_update, empty_bundle_targets) =
         match WorkloadApiClient::parse_x509_context_update(response.clone()) {
             Ok(context) => (Ok(context), None),
-            Err(X509ContextUpdateError::EmptySvidBundle(trust_domains)) => (
-                Err(X509ContextUpdateError::EmptySvidBundle(trust_domains.clone()).into()),
-                Some(trust_domains),
-            ),
+            Err(X509ContextUpdateError::EmptySvidBundle(targets)) => {
+                let summary = EmptyBundleTargets {
+                    trust_domains: targets.trust_domains().to_vec(),
+                    held_svids: targets.includes_held_svids(),
+                };
+                (
+                    Err(X509ContextUpdateError::EmptySvidBundle(targets).into()),
+                    Some(summary),
+                )
+            }
             Err(error) => (Err(error.into()), None),
         };
     Some(X509SvidResponseResults {
@@ -50,7 +65,7 @@ pub fn x509_svid_response(bytes: &[u8]) -> Option<X509SvidResponseResults> {
         svids: WorkloadApiClient::parse_x509_svids_from_grpc_response(&response),
         context: WorkloadApiClient::parse_x509_context_from_grpc_response(response),
         context_update,
-        empty_bundle_trust_domains,
+        empty_bundle_targets,
     })
 }
 
