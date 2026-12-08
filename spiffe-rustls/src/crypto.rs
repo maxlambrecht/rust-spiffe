@@ -34,7 +34,29 @@ pub(crate) fn resolve_provider(
 #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
 #[expect(clippy::unnecessary_wraps, reason = "matches the other backend lanes")]
 fn backend_provider() -> Result<CryptoProvider> {
-    Ok(rustls::crypto::ring::default_provider())
+    Ok(ring_backend::provider())
+}
+
+/// The rustls `ring` provider, in one place so the deprecation is scoped to it.
+///
+/// rustls 0.23.48 deprecates `rustls::crypto::ring::default_provider` because the
+/// provider has no post-quantum key exchange. It offers no replacement: the
+/// provider's random source and key loader are private, so a `CryptoProvider`
+/// cannot be built from the public parts. The `ring` feature therefore keeps
+/// calling it. This is `allow`, not `expect`, because rustls versions before
+/// 0.23.48, which the manifest still admits, do not warn.
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+pub(crate) mod ring_backend {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates the ring provider and has no replacement"
+    )]
+
+    use rustls::crypto::CryptoProvider;
+
+    pub(crate) fn provider() -> CryptoProvider {
+        rustls::crypto::ring::default_provider()
+    }
 }
 
 #[cfg(all(feature = "aws-lc-rs", not(feature = "ring")))]
@@ -60,7 +82,7 @@ fn test_backend() -> CryptoProvider {
     #[cfg(feature = "aws-lc-rs")]
     return rustls::crypto::aws_lc_rs::default_provider();
     #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
-    return rustls::crypto::ring::default_provider();
+    return ring_backend::provider();
 }
 
 /// An enabled backend's provider, for unit tests that need one.

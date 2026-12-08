@@ -203,6 +203,8 @@
 //!
 //! [aws-lc-rs requirements]: https://aws.github.io/aws-lc-rs/requirements/index.html
 
+// Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
     test,
     allow(
@@ -211,6 +213,11 @@
     )
 )]
 #![expect(clippy::multiple_crate_versions, reason = "transitive")]
+
+// With `logging` and `tracing` both on, `observability` emits through `tracing`
+// and `log` is not referenced.
+#[cfg(all(feature = "logging", feature = "tracing"))]
+use log as _;
 
 pub mod authorizer;
 

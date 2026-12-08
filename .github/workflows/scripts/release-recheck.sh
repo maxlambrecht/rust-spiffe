@@ -51,7 +51,7 @@ require_clean_tree() {
   status="$(git status --porcelain --untracked-files=all)"
   [ -z "${status}" ] || fail "working tree is not clean"
 
-  # Cargo packages initialized submodule files, so they are package inputs.
+  # spire-api-sdk is a codegen input, not packaged; it must still match its committed revision.
   submodules="$(git submodule status --recursive)"
   ! printf '%s\n' "${submodules}" | grep -q '^[-+U]' ||
     fail "submodules are not checked out at their committed revisions"

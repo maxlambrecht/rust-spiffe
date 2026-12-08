@@ -2,7 +2,10 @@ version: 2
 
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the composite action that most CI jobs use.
+    directories:
+      - /
+      - /.github/actions/setup-env
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

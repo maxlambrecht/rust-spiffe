@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // workspace build can also enable `aws-lc-rs`; with both compiled in,
     // spiffe-rustls has no single fallback and would return
     // AmbiguousCryptoProvider.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(ring_provider());
 
     // Example 1: Authorization by exact SPIFFE IDs
     // Only accept connections to servers with these specific SPIFFE IDs.
@@ -95,4 +95,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("X.509 source shutdown: {e}");
     }
     Ok(())
+}
+
+/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
+/// post-quantum key exchange and offers no replacement.
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
+    )]
+    rustls::crypto::ring::default_provider()
 }

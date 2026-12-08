@@ -111,6 +111,8 @@
 //!
 //! For advanced configuration, see the [`x509_source`] and [`jwt_source`] modules.
 
+// Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 // "logging" and "tracing" can both be enabled, causing logging to be unused.
 //
 // "workload-api" can be enabled without "x509-source" or "jwt-source", causing

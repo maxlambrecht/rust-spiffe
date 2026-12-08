@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = X509Source::new().await?;
 
     // Choose the crypto provider; see grpc_client_mtls.rs.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(ring_provider());
 
     let client_cfg = mtls_client(
         source.clone(),
@@ -92,4 +92,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("X.509 source shutdown: {e}");
     }
     Ok(())
+}
+
+/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
+/// post-quantum key exchange and offers no replacement.
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
+    )]
+    rustls::crypto::ring::default_provider()
 }

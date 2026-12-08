@@ -8,6 +8,17 @@
     reason = "used in library or generated wire module"
 )]
 
+/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
+/// post-quantum key exchange and offers no replacement.
+#[cfg(feature = "ring")]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    #![allow(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
+    )]
+    rustls::crypto::ring::default_provider()
+}
+
 #[cfg(test)]
 mod provider {
     use futures::{stream, StreamExt as _};
@@ -290,7 +301,7 @@ mod provider {
             #[cfg(feature = "aws-lc-rs")]
             return rustls::crypto::aws_lc_rs::default_provider();
             #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
-            return rustls::crypto::ring::default_provider();
+            return crate::ring_provider();
         }
 
         /// The backend's Ed25519 entry of the scheme mapping.
@@ -395,7 +406,7 @@ mod provider {
         #[tokio::test]
         async fn both_backends_build_with_an_explicit_provider() {
             let (source, api) = source().await;
-            let ring = Arc::new(rustls::crypto::ring::default_provider());
+            let ring = Arc::new(crate::ring_provider());
             let aws_lc = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let client = |provider: &Arc<CryptoProvider>| {
                 let config = mtls_client(source.clone(), authorizer::any())

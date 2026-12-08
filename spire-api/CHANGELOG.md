@@ -17,6 +17,10 @@ From this release on, the crates follow the [stability and versioning policy](..
 - `fetch_jwt_svids` rejects more than `spiffe::svid::jwt::MAX_JWT_AUDIENCE_COUNT` (32) audience values with `InvalidRequest(DelegateAttestationRequestError::TooManyAudiences { count, .. })` before sending the request. Before, SPIRE issued a token whose `aud` `spiffe`'s parser rejects, so the call failed after the request with `JwtSvid(InvalidJson)`. Migration: request at most 32 audiences.
 - Delegated X.509-SVIDs whose private key doesn't match the leaf certificate, or whose match can't be checked, are rejected with `DelegatedIdentityError::X509Svid(X509SvidError::PrivateKeyMismatch)` or `X509Svid(X509SvidError::UnsupportedPrivateKey)`, as `spiffe` 0.20 now parses SVIDs. Migration: none for SPIRE; see the `spiffe` changelog.
 
+### Changed
+
+- The published package no longer contains the `spire-api-sdk` submodule checkout, the Go and protobuf sources that only the code generator reads. The package shrinks from about 1.1 MiB to about 255 KiB uncompressed, and the generated `src/pb` code is unchanged.
+
 ### Added
 
 - `DelegatedX509Svids` (non-exhaustive), the result of a delegated X.509-SVID fetch or stream update: `svids()`, `into_svids()`, `federates_with()` and `is_empty()`. `Debug` prints no private key. It is re-exported at the crate root and in the prelude.
