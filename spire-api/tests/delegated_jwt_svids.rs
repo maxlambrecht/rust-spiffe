@@ -282,6 +282,22 @@ mod tests {
         send(client.fetch_jwt_svids(owned.iter().map(String::as_str), request()));
     }
 
+    /// Every stream is `Send + Unpin`, so it can be moved into `tokio::spawn` and polled
+    /// with `StreamExt::next` without pinning. Never called; it only has to compile.
+    #[expect(dead_code, reason = "a compile-time check")]
+    async fn streams_are_send_and_unpin(client: &DelegatedIdentityClient) {
+        fn send_unpin<T: Send + Unpin>(_: &T) {}
+        if let Ok(stream) = client.stream_x509_svids(request()).await {
+            send_unpin(&stream);
+        }
+        if let Ok(stream) = client.stream_x509_bundles().await {
+            send_unpin(&stream);
+        }
+        if let Ok(stream) = client.stream_jwt_bundles().await {
+            send_unpin(&stream);
+        }
+    }
+
     // The audience takes the same argument forms as `spiffe`'s JWT-SVID fetches.
     #[tokio::test]
     async fn audience_accepts_any_iterable_of_strings() {

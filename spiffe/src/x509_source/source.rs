@@ -2265,6 +2265,44 @@ mod tests {
         assert_eq!(source.svid().unwrap().as_ref(), svid_a.as_ref());
     }
 
+    // A picker chosen at runtime is a `Box<dyn SvidPicker>`. It, a boxed picker and a
+    // `&'static` picker all pick what the inner picker picks.
+    #[test]
+    fn boxed_and_borrowed_pickers_forward_to_the_inner_picker() {
+        static SECOND: IndexPicker = IndexPicker(1);
+        let runtime: Box<dyn SvidPicker> = Box::new(IndexPicker(1));
+        let chosen: Box<dyn SvidPicker> = Box::new(IndexPicker(1));
+        let borrowed: &'static dyn SvidPicker = &SECOND;
+        let _builder = X509Source::builder().picker(chosen).picker(borrowed);
+
+        let cert = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
+        let key = include_bytes!("../../tests/testdata/svid/x509/1-key.der");
+        let svid_a =
+            Arc::new(X509Svid::parse_from_der_with_hint(cert, key, Some("a".into())).unwrap());
+        let svid_b =
+            Arc::new(X509Svid::parse_from_der_with_hint(cert, key, Some("b".into())).unwrap());
+        let context = Arc::new(X509Context::new(
+            [Arc::clone(&svid_a), Arc::clone(&svid_b)],
+            Arc::new(X509BundleSet::new()),
+        ));
+        let pickers: [Box<dyn SvidPicker>; 3] = [
+            Box::new(runtime),
+            Box::new(Box::new(IndexPicker(1))),
+            Box::new(&SECOND),
+        ];
+
+        for picker in pickers {
+            let source = X509Source::new_for_test(
+                Arc::clone(&context),
+                ReconnectConfig::default(),
+                ResourceLimits::default(),
+                None,
+                Some(picker),
+            );
+            assert_eq!(source.svid().unwrap().as_ref(), svid_b.as_ref());
+        }
+    }
+
     #[test]
     fn test_apply_update_publishes_and_notifies_before_panicking_success_metrics() {
         let metrics = Arc::new(PanickingOrderingMetricsRecorder::new());

@@ -585,7 +585,11 @@ impl DelegatedIdentityClient {
         &self,
         attest_type: DelegateAttestationRequest,
     ) -> Result<
-        impl Stream<Item = Result<DelegatedX509Svids, DelegatedIdentityError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<DelegatedX509Svids, DelegatedIdentityError>>
+            + Send
+            + Unpin
+            + 'static
+            + use<>,
         DelegatedIdentityError,
     > {
         let request = make_x509svid_request(attest_type);
@@ -670,7 +674,11 @@ impl DelegatedIdentityClient {
     pub async fn stream_x509_bundles(
         &self,
     ) -> Result<
-        impl Stream<Item = Result<X509BundleSet, DelegatedIdentityError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<X509BundleSet, DelegatedIdentityError>>
+            + Send
+            + Unpin
+            + 'static
+            + use<>,
         DelegatedIdentityError,
     > {
         let request = SubscribeToX509BundlesRequest::default();
@@ -768,7 +776,11 @@ impl DelegatedIdentityClient {
     pub async fn stream_jwt_bundles(
         &self,
     ) -> Result<
-        impl Stream<Item = Result<JwtBundleSet, DelegatedIdentityError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<JwtBundleSet, DelegatedIdentityError>>
+            + Send
+            + Unpin
+            + 'static
+            + use<>,
         DelegatedIdentityError,
     > {
         let request = SubscribeToJwtBundlesRequest::default();

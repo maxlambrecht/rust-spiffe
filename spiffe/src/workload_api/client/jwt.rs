@@ -341,7 +341,7 @@ impl WorkloadApiClient {
     pub async fn stream_jwt_bundles(
         &self,
     ) -> Result<
-        impl Stream<Item = Result<JwtBundleSet, WorkloadApiError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<JwtBundleSet, WorkloadApiError>> + Send + Unpin + 'static + use<>,
         WorkloadApiError,
     > {
         let request = JwtBundlesRequest::default();

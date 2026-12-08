@@ -116,8 +116,21 @@ section covers what it doesn't.
 - Metrics: the strings `MetricsErrorKind::as_str()` returns are stable, because
   dashboards and alerts key on them. A compatible release can add a kind, and can move
   an event to a new, more specific kind; the CHANGELOG lists such a move under
-  `Changed`. Discriminant values aren't stable, so use `as_str()`, not `as` casts.
-  `TlsStatusSnapshot` fields keep their meaning.
+  `Changed`. Label metrics with `as_str()`, not `as` casts. `TlsStatusSnapshot` fields
+  keep their meaning.
+- Auto traits: `Send`, `Sync` and `Unpin` of public types, and `Send` of the futures
+  and streams that public methods return (and `Unpin` where a return type declares
+  it), are stable. `UnwindSafe` and `RefUnwindSafe` aren't promised: they can change
+  with a feature or with a compatible release of a dependency. The release check still
+  flags a change to them, so a release drops one only deliberately and lists it under
+  `Changed`.
+- `const fn`: whether a function is `const` is stable only where its docs say so. The
+  release check is configured not to flag a function that stops being `const`.
+- Enum discriminants: discriminant values of public enums without an explicit `repr`
+  aren't stable, so a compatible release can reorder their variants or add one in the
+  middle. Don't convert such an enum with `as`. Generated protobuf enums are
+  `#[repr(i32)]` protocol values, which change only with the generated modules (see
+  below).
 - Wire formats: what the crates send to the Workload API, the Broker API and the SPIRE
   Agent APIs, and the bundle and SVID formats they read and write, follow the SPIFFE
   specifications and SPIRE's API definitions. A wire change that makes a previously

@@ -18,6 +18,12 @@ include = ["/src/**", "/tests/**", "/CHANGELOG.md", "/LICENSE", "/README.md"]
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]
 
+# STABILITY.md doesn't promise const-ness or the discriminants of enums without a repr.
+[package.metadata.cargo-semver-checks.lints]
+function_const_removed = "allow"
+inherent_method_const_removed = "allow"
+enum_no_repr_variant_discriminant_changed = "allow"
+
 [lints]
 workspace = true
 

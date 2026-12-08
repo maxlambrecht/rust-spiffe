@@ -49,10 +49,8 @@ pub enum JwtSourceError {
     ///
     /// `last_error` is the latest recoverable failure seen before the timeout was
     /// returned, or `None`. A poll after the deadline can still record a newer one.
-    /// [`std::error::Error::source`] returns the same error; downcast it as
-    /// `Box<JwtSourceError>`, or match the field directly. A gRPC status in it is shown by
-    /// its code only; read the agent's text with
-    /// [`GrpcStatusError::message`](crate::transport::error::GrpcStatusError::message).
+    /// Match the field to read it. A gRPC status in it is shown by its code only; read
+    /// the agent's text with [`GrpcStatusError::message`](crate::transport::error::GrpcStatusError::message).
     ///
     /// Terminal failures are returned directly, without waiting for the deadline.
     #[error("initial synchronization timed out{}", LastError::new(.last_error.as_deref()))]

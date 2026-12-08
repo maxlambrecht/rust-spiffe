@@ -114,7 +114,7 @@ impl WorkloadApiClient {
     pub async fn stream_x509_contexts(
         &self,
     ) -> Result<
-        impl Stream<Item = Result<X509Context, WorkloadApiError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<X509Context, WorkloadApiError>> + Send + Unpin + 'static + use<>,
         WorkloadApiError,
     > {
         let request = X509svidRequest::default();
@@ -148,7 +148,7 @@ impl WorkloadApiClient {
     pub async fn stream_x509_svids(
         &self,
     ) -> Result<
-        impl Stream<Item = Result<X509Svid, WorkloadApiError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<X509Svid, WorkloadApiError>> + Send + Unpin + 'static + use<>,
         WorkloadApiError,
     > {
         let request = X509svidRequest::default();
@@ -181,7 +181,7 @@ impl WorkloadApiClient {
     pub async fn stream_x509_bundles(
         &self,
     ) -> Result<
-        impl Stream<Item = Result<X509BundleSet, WorkloadApiError>> + Send + 'static + use<>,
+        impl Stream<Item = Result<X509BundleSet, WorkloadApiError>> + Send + Unpin + 'static + use<>,
         WorkloadApiError,
     > {
         let request = X509BundlesRequest::default();

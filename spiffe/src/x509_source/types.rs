@@ -42,6 +42,22 @@ pub trait SvidPicker: Send + Sync + 'static {
     fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize>;
 }
 
+/// A `'static` borrow of a picker picks what the picker picks. The supertrait bound
+/// `'static` rules out shorter borrows.
+impl<T: SvidPicker + ?Sized> SvidPicker for &'static T {
+    fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize> {
+        (**self).pick_svid(svids)
+    }
+}
+
+/// A boxed picker picks what the inner picker picks, so a `Box<dyn SvidPicker>` chosen
+/// at runtime can be passed to [`X509SourceBuilder::picker`](crate::X509SourceBuilder::picker).
+impl<T: SvidPicker + ?Sized> SvidPicker for Box<T> {
+    fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize> {
+        (**self).pick_svid(svids)
+    }
+}
+
 pub(super) type ClientFuture =
     Pin<Box<dyn Future<Output = Result<WorkloadApiClient, WorkloadApiError>> + Send + 'static>>;
 pub(super) type ClientFactory = Arc<dyn Fn() -> ClientFuture + Send + Sync + 'static>;
