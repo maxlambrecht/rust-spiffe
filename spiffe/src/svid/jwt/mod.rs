@@ -492,22 +492,28 @@ pub enum JwtSvidError {
     #[error("bundle source error")]
     BundleSourceError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 
-    /// Offline verification backend is not enabled.
-    #[error("jwt offline verification not enabled (enable feature: jwt-verify-rust-crypto or jwt-verify-aws-lc-rs, or verify with a JwtSignatureVerifier)")]
-    JwtVerifyNotEnabled,
+    /// Offline verification has no signature backend: no built-in backend
+    /// feature is enabled.
+    ///
+    /// Pass a `JwtSignatureVerifier` to `parse_and_validate_with_verifier`, or
+    /// enable `jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`.
+    #[cfg(feature = "jwt-verify")]
+    #[error("jwt offline verification has no signature backend (enable jwt-verify-rust-crypto or jwt-verify-aws-lc-rs, or verify with a JwtSignatureVerifier)")]
+    NoCryptoProvider,
 
     /// Offline verification cannot run because its JWT library has more than
     /// one crypto backend enabled and none selected.
     ///
-    /// spiffe's `jwt-verify-*` feature enables one backend of the library it
-    /// uses internally. Another crate in the build enabled a different backend
-    /// of the same library, and Cargo feature unification combined them. Every
-    /// verification call returns this error, whatever the token. To find that
-    /// crate, run `cargo tree -e features -i jsonwebtoken`.
+    /// Both `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs` are compiled
+    /// in, either directly or through another crate in the build, and no
+    /// process-default crypto provider is installed to select one. Every
+    /// verification call returns this error, whatever the token. Install a
+    /// process default, or find the other crate with
+    /// `cargo tree -e features -i jsonwebtoken`.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error(
-        "jwt offline verification backend is ambiguous: another crate in the build enabled \
-         a second crypto backend of the JWT library"
+        "jwt offline verification backend is ambiguous: both crypto backends of the JWT \
+         library are compiled in and none selected"
     )]
     AmbiguousCryptoProvider,
 
@@ -607,7 +613,8 @@ impl fmt::Debug for JwtSvidError {
             Self::BundleSourceError(inner) => {
                 f.debug_tuple("BundleSourceError").field(inner).finish()
             }
-            Self::JwtVerifyNotEnabled => f.write_str("JwtVerifyNotEnabled"),
+            #[cfg(feature = "jwt-verify")]
+            Self::NoCryptoProvider => f.write_str("NoCryptoProvider"),
             #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
             Self::AmbiguousCryptoProvider => f.write_str("AmbiguousCryptoProvider"),
             #[cfg(feature = "jwt-verify")]
@@ -1026,20 +1033,24 @@ impl JwtSvid {
     /// - rejects unsupported JOSE header fields and semantics.
     ///
     /// Requires a compiled-in JWT verification backend feature
-    /// (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`).
+    /// (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`); without one,
+    /// returns [`JwtSvidError::NoCryptoProvider`] for every token, and a
+    /// verifier can be supplied through
+    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier)
+    /// instead.
     ///
     /// Applies the same policy as
     /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier),
     /// with the signature check run by the compiled-in backend instead of a
-    /// caller-supplied verifier. In particular, the build must not enable a
-    /// second crypto backend of the JWT library through another crate
-    /// ([`JwtSvidError::AmbiguousCryptoProvider`]).
+    /// caller-supplied verifier. When both backend features are compiled in,
+    /// a process-default crypto provider of the JWT library must select one,
+    /// else every call returns [`JwtSvidError::AmbiguousCryptoProvider`].
     ///
     /// # Errors
     ///
     /// Returns [`JwtSvidError`] under the same conditions as
     /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier).
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(feature = "jwt-verify")]
     pub fn parse_and_validate<B, T>(
         token: &str,
         bundle_source: &B,
@@ -1058,7 +1069,7 @@ impl JwtSvid {
         )
     }
 
-    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    #[cfg(feature = "jwt-verify")]
     fn parse_and_validate_with_clock<B, T>(
         token: &str,
         bundle_source: &B,
@@ -1070,19 +1081,44 @@ impl JwtSvid {
         B::Error: std::error::Error + Send + Sync + 'static,
         T: AsRef<str> + fmt::Debug,
     {
-        // jsonwebtoken panics on every call when its crate features leave it
-        // without a provider. spiffe enables exactly one backend, so this means
-        // another crate enabled the other one. Check first, so the result does
-        // not depend on the token.
-        // With exactly one backend compiled in and no default installed, this
-        // call installs that backend as jsonwebtoken's process default, as
-        // `decode` did before. It now does so even when verification then
-        // fails early, for example on a malformed token.
+        Self::builtin_backend()?;
+
+        Self::parse_and_validate_verified(token, bundle_source, expected_audience, clock, None)
+    }
+
+    /// Resolves the signature backend `parse_and_validate` uses, before any
+    /// token parsing, so the result does not depend on the token.
+    ///
+    /// In order: the process-default provider of the JWT library, then the
+    /// one enabled backend feature. With no backend feature enabled there is
+    /// no built-in verifier, and with both enabled there is no single one, so
+    /// the caller must choose (a `JwtSignatureVerifier`, or an installed
+    /// process default). Mirrors spiffe-rustls's crypto provider resolution.
+    ///
+    /// jsonwebtoken panics on every call when its crate features leave it
+    /// without a provider, so check before parsing. With exactly one backend
+    /// compiled in and no default installed, `try_get_default` installs that
+    /// backend as jsonwebtoken's process default, as `decode` did before; it
+    /// now does so even when verification then fails early, for example on a
+    /// malformed token. With both backends enabled and no installed default,
+    /// it selects none.
+    #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+    fn builtin_backend() -> Result<(), JwtSvidError> {
         if jsonwebtoken::crypto::CryptoProvider::try_get_default().is_none() {
             return Err(JwtSvidError::AmbiguousCryptoProvider);
         }
+        Ok(())
+    }
 
-        Self::parse_and_validate_verified(token, bundle_source, expected_audience, clock, None)
+    /// No backend feature is compiled in: `parse_and_validate` has no
+    /// built-in signature check. Unreachable without `jwt-verify`, where the
+    /// machinery (and this error variant) does not exist at all.
+    #[cfg(all(
+        feature = "jwt-verify",
+        not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))
+    ))]
+    const fn builtin_backend() -> Result<(), JwtSvidError> {
+        Err(JwtSvidError::NoCryptoProvider)
     }
 
     /// Shared offline-verification pipeline. `verifier` selects the signature
@@ -1147,8 +1183,9 @@ impl JwtSvid {
                     })?;
             }
             None => {
-                // Only reachable through `parse_and_validate*`, which the
-                // built-in backend features gate.
+                // Only reachable through `parse_and_validate*`, which resolves
+                // the built-in provider first; without a backend it fails
+                // before any parsing.
                 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
                 Self::verify_with_builtin(token, jwk_json, untrusted.alg, &expected)?;
 
@@ -1156,7 +1193,7 @@ impl JwtSvid {
                     feature = "jwt-verify-rust-crypto",
                     feature = "jwt-verify-aws-lc-rs"
                 )))]
-                return Err(JwtSvidError::JwtVerifyNotEnabled);
+                return Err(JwtSvidError::NoCryptoProvider);
             }
         }
 

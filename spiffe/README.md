@@ -241,10 +241,11 @@ No feature is on by default. Each row includes the features it names.
 | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing, for a custom client |
 | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md) client and server bindings |
 
-Enable at most one `jwt-verify-*` backend: enabling both does not compile. A library should
-leave the choice to the application. `jsonwebtoken`, which the backends use, is an internal
-dependency. If another crate in the build enables a different `jsonwebtoken` backend,
-`parse_and_validate` returns `JwtSvidError::AmbiguousCryptoProvider`; find that crate with
+The `jwt-verify-*` backends can be enabled together; `parse_and_validate` then needs a
+process-default provider to select one. A library should leave the choice to the
+application. `jsonwebtoken`, which the backends use, is an internal dependency. If another
+crate in the build enables a different `jsonwebtoken` backend, `parse_and_validate`
+returns `JwtSvidError::AmbiguousCryptoProvider`; find that crate with
 `cargo tree -e features -i jsonwebtoken`.
 
 `broker-api` is experimental: it does not break in compatible releases, but it may change in
