@@ -148,13 +148,15 @@ anchor is outside the protection this library can provide.
   `exp` is required, in integer seconds. A present `nbf` must be an exact
   `NumericDate`, or the token is rejected; the `spiffe` README lists the accepted
   forms. A pre-epoch or out-of-range verification clock fails closed. The
-  signature check is the only step delegated to a backend (`jsonwebtoken::crypto::verify`
-  on the built-in path, a caller-supplied `JwtSignatureVerifier` otherwise);
+  signature check is the only step delegated to a backend (the verifier of the
+  resolved `jsonwebtoken` crypto provider on the built-in path, which must report
+  the token's algorithm, or a caller-supplied `JwtSignatureVerifier`);
   it verifies the signature and nothing else, so every claim decision stays in
   this crate and there is only one clock.
 - Offline verification does not panic when another crate in the build enables a
-  second jsonwebtoken crypto backend and none is selected. Before any input is
-  read, it returns `JwtSvidError::AmbiguousCryptoProvider`, for every token.
+  second jsonwebtoken crypto backend and no process default is installed. Before
+  any input is read, it returns `JwtSvidError::AmbiguousCryptoProvider`, for
+  every token.
 - Offline validation authenticates the SPIFFE subject in `sub`. It leaves
   `iat` and `iss` unchecked, including issuer format and ownership of the
   verification key: the `iss` value is never validated (any single JSON value
@@ -175,9 +177,9 @@ anchor is outside the protection this library can provide.
   alongside `verify`. EC curve labels and coordinate widths must agree with
   ES256/P-256 or ES384/P-384; backend point/signature checks remain authoritative.
 - RSA verification authorities require canonical unpadded Base64urlUInt `n/e`
-  without leading zero octets, an actual modulus of at least 2048 bits, and an
-  odd exponent in `[3, 2^33 - 1]`. The exponent policy is shared: it rejects
-  before any verifier runs, so an exponent of 1 (under which every signature
+  without leading zero octets, an odd modulus of at least 2048 bits, and an
+  odd exponent in `[3, 2^33 - 1]`. The modulus and exponent policy is shared:
+  it rejects before any verifier runs, so an exponent of 1 (under which every signature
   is trivially forgeable) cannot reach a caller-supplied verifier built on raw
   primitives. Both backends verify RSA signatures up to the token signature
   limit of 8192 bits.

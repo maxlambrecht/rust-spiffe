@@ -94,8 +94,9 @@
 //! | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing |
 //! | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API] bindings ([`broker_api`]) |
 //!
-//! The `jwt-verify-*` backends can be enabled together; `parse_and_validate`
-//! then returns `AmbiguousCryptoProvider` for every token. Enable only one
+//! The `jwt-verify-*` backends can be enabled together; unless a
+//! `jsonwebtoken` process default is installed, `parse_and_validate` then
+//! returns `AmbiguousCryptoProvider` for every token. Enable only one
 //! backend, or verify through `parse_and_validate_with_verifier`. Libraries
 //! should not enable a `jwt-verify-*` backend; leave it to the application.
 //!

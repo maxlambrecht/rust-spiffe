@@ -96,7 +96,7 @@ There are three ways to handle a token you receive, and two of them authenticate
 | | Function | Checks the signature | Needs |
 | --- | --- | --- | --- |
 | Validate with the agent | `WorkloadApiClient::validate_jwt_token` | The agent does. The client also checks `aud`, `exp`, `nbf` and that the agent's answer names the token's subject | `workload-api-jwt` |
-| Validate locally | `JwtSvid::parse_and_validate` | Yes, against a JWT bundle source | a `jwt-verify-*` feature, or `jwt-verify` with your own verifier |
+| Validate locally | `JwtSvid::parse_and_validate`, or `JwtSvid::parse_and_validate_with_verifier` with your own verifier | Yes, against a JWT bundle source | a `jwt-verify-*` feature, or `jwt-verify` for `parse_and_validate_with_verifier` |
 | Parse only | `JwtSvid::parse_insecure` | No | `jwt` |
 
 ```rust
@@ -242,8 +242,8 @@ No feature is on by default. Each row includes the features it names.
 | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md) client and server bindings |
 
 Enable at most one `jwt-verify-*` backend for `parse_and_validate`: with both compiled in,
-whether directly or through another crate, it returns `JwtSvidError::AmbiguousCryptoProvider`
-for every token. When a second backend is already in the build, verify through
+whether directly or through another crate, and no `jsonwebtoken` process default installed,
+it returns `JwtSvidError::AmbiguousCryptoProvider` for every token. When a second backend is already in the build, verify through
 `parse_and_validate_with_verifier` with a caller-supplied `JwtSignatureVerifier` instead.
 A library should leave the choice to the application. `jsonwebtoken`, which the backends
 use, is an internal dependency; find the crate enabling the other backend with
