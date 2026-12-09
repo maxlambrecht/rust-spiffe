@@ -233,7 +233,9 @@ pub enum X509VerificationErrorKind {
 ///    `cA=false`; and a `KeyUsage` extension with `digitalSignature` and
 ///    without `keyCertSign` or `cRLSign`;
 /// 3. takes the bundle for the leaf's trust domain from `bundle_source`, and no
-///    other bundle;
+///    other bundle. A bundle whose own [`X509Bundle::trust_domain`] differs
+///    from the one requested is rejected, as if the source had no bundle for
+///    it, so a source that answers with the wrong bundle cannot anchor the leaf;
 /// 4. validates the certificate path from the leaf to an authority in that
 ///    bundle under RFC 5280, using the presented intermediates: validity
 ///    periods at the configured time, signatures with the allowed algorithms,
@@ -315,7 +317,7 @@ pub enum X509VerificationErrorKind {
 ///   epoch;
 /// - [`X509SvidError::BundleSourceError`] if the bundle source fails;
 /// - [`X509SvidError::BundleNotFound`] if it has no bundle for the leaf's
-///   trust domain;
+///   trust domain, or returns one labeled for another trust domain;
 /// - [`X509SvidError::InvalidChain`] if no valid path leads to an authority of
 ///   that bundle.
 pub fn verify_chain<C, S>(
@@ -346,6 +348,11 @@ where
         .bundle_for_trust_domain(trust_domain)
         .map_err(|source| X509SvidError::BundleSourceError(Box::new(source)))?
         .ok_or_else(|| X509SvidError::BundleNotFound(trust_domain.clone()))?;
+    // Fail closed on a source that answers with another trust domain's bundle,
+    // whatever the reason: its authorities must never anchor this leaf.
+    if bundle.trust_domain() != trust_domain {
+        return Err(X509SvidError::BundleNotFound(trust_domain.clone()));
+    }
 
     let authorities: Vec<CertificateDer<'_>> = bundle
         .authorities()

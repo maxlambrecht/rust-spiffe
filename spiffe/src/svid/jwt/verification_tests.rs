@@ -881,3 +881,50 @@ fn jwt_offline_verification_rejects_json_arrays() {
     let error = fixture.validate(&token, 0).unwrap_err();
     assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
 }
+
+// A source that returns the example.org bundle for every lookup, as a source with
+// a miskeyed cache would. A token of other.org signed with example.org's key must
+// not validate under it.
+#[test]
+fn jwt_rejects_a_bundle_labeled_for_another_trust_domain() {
+    use std::convert::Infallible;
+
+    struct MiskeyedSource(Arc<JwtBundle>);
+
+    impl BundleSource for MiskeyedSource {
+        type Item = JwtBundle;
+        type Error = Infallible;
+
+        fn bundle_for_trust_domain(
+            &self,
+            _trust_domain: &TrustDomain,
+        ) -> Result<Option<Arc<JwtBundle>>, Self::Error> {
+            Ok(Some(Arc::clone(&self.0)))
+        }
+    }
+
+    let fixture = Fixture::es256();
+    let example = TrustDomain::new("example.org").unwrap();
+    let source = MiskeyedSource(fixture.bundles.get(&example).unwrap());
+    let claims = payload(N + 600, None).replace("example.org", "other.org");
+    let token = fixture.sign(JwtAlg::ES256, HEADER, &claims);
+    let clock = || UNIX_EPOCH + Duration::from_secs(u64::try_from(N).unwrap());
+
+    // The same token validates when the bundle is labeled for its own domain.
+    let mut other_bundle = JwtBundle::new(TrustDomain::new("other.org").unwrap());
+    for authority in source.0.jwt_authorities() {
+        other_bundle
+            .add_jwk_authority_json(authority.jwk_json())
+            .unwrap();
+    }
+    let mut matching = JwtBundleSet::default();
+    matching.add_bundle(other_bundle);
+    JwtSvid::parse_and_validate_with_clock(&token, &matching, &["audience"], clock).unwrap();
+
+    match JwtSvid::parse_and_validate_with_clock(&token, &source, &["audience"], clock) {
+        Err(JwtSvidError::BundleNotFound(trust_domain)) => {
+            assert_eq!(trust_domain.as_str(), "other.org");
+        }
+        other => panic!("expected BundleNotFound, got {other:?}"),
+    }
+}

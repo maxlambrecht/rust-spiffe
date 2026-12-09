@@ -111,7 +111,8 @@ anchor is outside the protection this library can provide.
 - `svid::x509::verify_chain` (`x509-verify` feature) rejects chains longer than
   16 certificates before parsing, applies the X509-SVID leaf profile above to the
   first certificate, and fetches only the bundle of the leaf's trust domain; a
-  bundle source error or missing bundle fails closed. `rustls-webpki` validates
+  bundle source error, a missing bundle, or a bundle whose own trust domain is
+  not the one requested fails closed. `rustls-webpki` validates
   the path to that bundle with the caller's signature algorithms at one time
   observation, which must not precede the Unix epoch. The intermediate `KeyUsage`
   rule of the TLS verifiers below and the bundle authority rule above apply, and
@@ -133,7 +134,8 @@ anchor is outside the protection this library can provide.
 - `JwtSvid::parse_and_validate` selects the JWT bundle from the subject SPIFFE
   ID's trust domain, selects the authority by `kid`, restricts the algorithm,
   verifies the signature, requires an expected audience, and rejects expired
-  tokens. A missing trust-domain bundle or signing key fails closed.
+  tokens. A missing trust-domain bundle, a bundle whose own trust domain is not
+  the one requested, or a missing signing key fails closed.
 - Offline verification permits only `alg`, required `kid`, and optional `typ`
   in the JOSE header. Present `typ` must be the string `JWT` or `JOSE`. Null,
   duplicate fields, and every additional header parameter (including `crit`,
