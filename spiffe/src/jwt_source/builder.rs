@@ -3,7 +3,7 @@ use super::metrics::MetricsRecorder;
 use super::source::JwtSource;
 use super::types::ClientFactory;
 use crate::transport::Endpoint;
-use crate::workload_api::supervisor_common::{endpoint_label, ClientConfig};
+use crate::workload_api::supervisor_common::{endpoint_label, ClientConfig, MIN_RECONNECT_BACKOFF};
 use crate::workload_api::{WorkloadApiClient, WorkloadApiError};
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use std::time::Duration;
 /// to prevent synchronized reconnect storms in high-concurrency scenarios.
 ///
 /// If `min_backoff > max_backoff`, they will be swapped to ensure valid configuration.
+/// A `min_backoff` below 1 ms is raised to 1 ms, and `max_backoff` to at least `min_backoff`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReconnectConfig {
     /// Initial delay before retrying.
@@ -37,7 +38,8 @@ impl ReconnectConfig {
     /// Creates a `ReconnectConfig` with explicit backoff bounds.
     ///
     /// `min_backoff` is the initial retry delay and `max_backoff` is the cap. If
-    /// `min_backoff > max_backoff`, the values are swapped when the source is built.
+    /// `min_backoff > max_backoff`, the values are swapped when the source is built, and
+    /// values below 1 ms are raised to 1 ms.
     #[must_use]
     pub(crate) const fn new(min_backoff: Duration, max_backoff: Duration) -> Self {
         Self {
@@ -46,19 +48,23 @@ impl ReconnectConfig {
         }
     }
 
-    /// Normalizes the configuration to ensure `min_backoff <= max_backoff`.
+    /// Normalizes the configuration to ensure `1 ms <= min_backoff <= max_backoff`.
     ///
-    /// If `min_backoff > max_backoff`, they are swapped. This ensures valid
-    /// configuration regardless of how the config was constructed.
+    /// If `min_backoff > max_backoff`, they are swapped. A `min_backoff` below 1 ms is then
+    /// raised to 1 ms, so a failing agent is never retried with no delay, and `max_backoff`
+    /// is raised to at least `min_backoff`. This ensures valid configuration regardless of
+    /// how the config was constructed.
     pub(crate) fn normalize(mut self) -> Self {
         if self.min_backoff > self.max_backoff {
             std::mem::swap(&mut self.min_backoff, &mut self.max_backoff);
         }
+        self.min_backoff = self.min_backoff.max(MIN_RECONNECT_BACKOFF);
+        self.max_backoff = self.max_backoff.max(self.min_backoff);
         self
     }
 }
 
-/// Normalizes a `ReconnectConfig` to ensure `min_backoff <= max_backoff`.
+/// Normalizes a `ReconnectConfig` to ensure `1 ms <= min_backoff <= max_backoff`.
 ///
 /// This is the single authoritative normalization function used by `JwtSource::build_with()`.
 /// All construction paths should normalize through this function to ensure consistency.
@@ -304,7 +310,8 @@ impl JwtSourceBuilder {
     /// Sets the reconnect backoff range.
     ///
     /// When the Workload API connection fails, the source will retry with exponential
-    /// backoff between `min_backoff` and `max_backoff`.
+    /// backoff between `min_backoff` and `max_backoff`. If `min_backoff > max_backoff`,
+    /// the values are swapped. Values below 1 ms are raised to 1 ms.
     ///
     /// The backoff returns to `min_backoff` only after a stream is stable: it applied an
     /// update, or stayed open for `max_backoff`. A stream that re-delivers the held material
@@ -323,7 +330,7 @@ impl JwtSourceBuilder {
     #[must_use]
     pub const fn reconnect_backoff(mut self, min_backoff: Duration, max_backoff: Duration) -> Self {
         // Normalization happens at the authoritative boundary in JwtSource::build_with().
-        // This setter stores the raw values; normalization ensures min <= max.
+        // This setter stores the raw values; normalization ensures 1 ms <= min <= max.
         self.reconnect = ReconnectConfig::new(min_backoff, max_backoff);
         self
     }
@@ -554,6 +561,39 @@ mod tests {
         let normalized = config.normalize();
         assert_eq!(normalized.min_backoff, Duration::from_secs(5));
         assert_eq!(normalized.max_backoff, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn reconnect_config_normalization_floors_min_backoff_at_1ms() {
+        let one_ms = Duration::from_millis(1);
+        let cases = [
+            // (min, max) -> (normalized min, normalized max)
+            (
+                Duration::from_micros(500),
+                Duration::from_secs(10),
+                one_ms,
+                Duration::from_secs(10),
+            ),
+            (
+                Duration::ZERO,
+                Duration::from_secs(10),
+                one_ms,
+                Duration::from_secs(10),
+            ),
+            (Duration::ZERO, Duration::ZERO, one_ms, one_ms),
+            (Duration::ZERO, Duration::from_micros(500), one_ms, one_ms),
+            (
+                Duration::from_secs(10),
+                Duration::ZERO,
+                one_ms,
+                Duration::from_secs(10),
+            ),
+        ];
+        for (min, max, want_min, want_max) in cases {
+            let normalized = normalize_reconnect(ReconnectConfig::new(min, max));
+            assert_eq!(normalized.min_backoff, want_min, "({min:?}, {max:?})");
+            assert_eq!(normalized.max_backoff, want_max, "({min:?}, {max:?})");
+        }
     }
 
     #[test]

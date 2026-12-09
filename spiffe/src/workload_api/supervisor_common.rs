@@ -647,6 +647,11 @@ impl<E: std::fmt::Display> std::fmt::Display for LastError<'_, E> {
     }
 }
 
+/// Lowest reconnect delay a source uses: smaller configured values are raised to it, so a
+/// failing agent is never retried in a tight loop.
+pub(crate) const MIN_RECONNECT_BACKOFF: Duration = Duration::from_millis(MIN_RECONNECT_BACKOFF_MS);
+const MIN_RECONNECT_BACKOFF_MS: u64 = 1;
+
 /// Exponential backoff with small jitter.
 ///
 /// Computes the next backoff duration by:
@@ -656,16 +661,18 @@ impl<E: std::fmt::Display> std::fmt::Display for LastError<'_, E> {
 ///
 /// The jitter is especially important in container fleets that start simultaneously.
 ///
-/// Note: Jitter is calculated in milliseconds, which may result in sub-millisecond
-/// precision loss for very small durations. This is acceptable for backoff purposes.
+/// Durations are computed in whole milliseconds. `current` and `max` below
+/// [`MIN_RECONNECT_BACKOFF`] are raised to it, so the result is never below 1 ms and a
+/// sub-millisecond or zero configuration still grows instead of retrying with no delay.
 pub(crate) fn next_backoff(current: Duration, max: Duration) -> Duration {
-    let cur = u64::try_from(current.as_millis()).unwrap_or(u64::MAX);
-    let max = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+    let cur = u64::try_from(current.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(MIN_RECONNECT_BACKOFF_MS);
+    let max = u64::try_from(max.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(MIN_RECONNECT_BACKOFF_MS);
 
     let base = (cur.saturating_mul(2)).min(max);
-    if base == 0 {
-        return Duration::from_millis(0);
-    }
 
     let jitter = base / 10;
     let add = if jitter > 0 {
@@ -869,6 +876,38 @@ mod tests {
             results.len() > 1,
             "expected jitter to produce varying results, got {results:?}"
         );
+    }
+
+    #[test]
+    fn next_backoff_floors_sub_millisecond_and_zero_current() {
+        let max = Duration::from_secs(10);
+        for start in [Duration::ZERO, Duration::from_micros(500)] {
+            let mut backoff = next_backoff(start, max);
+            assert!(
+                backoff >= MIN_RECONNECT_BACKOFF,
+                "start {start:?}: expected at least 1 ms, got {backoff:?}"
+            );
+            for _ in 0..5 {
+                let next = next_backoff(backoff, max);
+                assert!(
+                    next > backoff,
+                    "start {start:?}: backoff did not grow: {backoff:?} -> {next:?}"
+                );
+                assert!(next <= max, "start {start:?}: {next:?} exceeds {max:?}");
+                backoff = next;
+            }
+        }
+    }
+
+    #[test]
+    fn next_backoff_floors_sub_millisecond_max() {
+        for max in [Duration::ZERO, Duration::from_micros(500)] {
+            assert_eq!(next_backoff(Duration::ZERO, max), MIN_RECONNECT_BACKOFF);
+            assert_eq!(
+                next_backoff(Duration::from_secs(5), max),
+                MIN_RECONNECT_BACKOFF
+            );
+        }
     }
 
     #[test]
