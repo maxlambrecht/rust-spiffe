@@ -51,11 +51,8 @@ let source = X509Source::builder()
     .build()
     .await?;
 
-let config: rustls::ClientConfig = mtls_client(
-    source.clone(),
-    authorizer::exact(["spiffe://example.org/api"])?,
-)
-.build()?;
+let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
+    .build()?;
 ```
 
 The [`spiffe-rustls` README](spiffe-rustls/README.md) has the server side and the options.

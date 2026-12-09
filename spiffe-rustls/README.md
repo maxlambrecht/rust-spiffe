@@ -51,16 +51,14 @@ let source = X509Source::builder()
     .await?;
 
 // Server: requires a client certificate and accepts any ID in `example.org`.
-let server_config: rustls::ServerConfig =
-    mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?)
-        .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
-        .build()?;
+let server_config = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?)
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+    .build()?;
 
 // Client: accepts only the server `spiffe://example.org/api`.
-let client_config: rustls::ClientConfig =
-    mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
-        .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
-        .build()?;
+let client_config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+    .build()?;
 ```
 
 Pass the configurations to `tokio_rustls::TlsAcceptor` and `TlsConnector`, to
