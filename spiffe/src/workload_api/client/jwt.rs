@@ -375,7 +375,7 @@ pub(crate) enum JwtBundlesUpdateError {
     /// those values' keys, read as the accepted path reads them. `None` replaces every trust
     /// domain's bundle: for an empty map, and for a zero-length value whose key can't be read,
     /// since that value could be for any trust domain.
-    EmptyBundles(Option<Vec<crate::TrustDomain>>),
+    EmptyBundles(Option<std::collections::BTreeSet<crate::TrustDomain>>),
     /// Any other failure, as direct callers see it.
     Other(WorkloadApiError),
 }
@@ -441,9 +441,7 @@ impl WorkloadApiClient {
                 .map(|(key, _)| super::normalize_bundle_key(key, JWT_BUNDLES_FIELD))
                 .collect();
             // A key that can't be read could be for any trust domain, as with an empty map.
-            return Err(JwtBundlesUpdateError::EmptyBundles(
-                trust_domains.ok().map(|set| set.into_iter().collect()),
-            ));
+            return Err(JwtBundlesUpdateError::EmptyBundles(trust_domains.ok()));
         }
         Self::parse_jwt_bundle_set_from_grpc_response(response).map_err(Into::into)
     }
@@ -666,6 +664,7 @@ mod update_tests {
     fn jwt_bundles_update_names_the_trust_domains_of_empty_values() {
         use super::*;
         use crate::TrustDomain;
+        use std::collections::BTreeSet;
 
         let response = |bundles: &[(&str, &[u8])]| JwtBundlesResponse {
             bundles: bundles
@@ -691,7 +690,7 @@ mod update_tests {
                 ("third.org", b"not json"),
                 ("Not A Trust Domain", jwks),
             ])),
-            Some(vec![example.clone(), other])
+            Some(BTreeSet::from([example.clone(), other]))
         );
         // A zero-length value under a key the accepted path rejects could be for any trust
         // domain.
@@ -708,7 +707,7 @@ mod update_tests {
             WorkloadApiClient::parse_jwt_bundle_set_from_grpc_response(direct.clone()),
             Err(WorkloadApiError::JwtBundle(_))
         ));
-        assert_eq!(empty_bundles(direct), Some(vec![example]));
+        assert_eq!(empty_bundles(direct), Some(BTreeSet::from([example])));
         // A response without empty values parses as for direct callers.
         let parsed =
             WorkloadApiClient::parse_jwt_bundles_update(response(&[("example.org", jwks)]))

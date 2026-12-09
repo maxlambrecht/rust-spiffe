@@ -63,11 +63,11 @@ pub fn x509_svid_response(bytes: &[u8]) -> Option<X509SvidResponseResults> {
             Ok(context) => (Ok(context), None, None),
             Err(X509ContextUpdateError::EmptyValue(targets)) => {
                 let bundles = targets.bundles().map(|bundles| EmptyBundleTargets {
-                    trust_domains: bundles.trust_domains().to_vec(),
+                    trust_domains: bundles.trust_domains().iter().cloned().collect(),
                     held_svids: bundles.includes_held_svids(),
                 });
                 let svids = targets.svids().map(|svids| EmptySvidTargets {
-                    spiffe_ids: svids.spiffe_ids().to_vec(),
+                    spiffe_ids: svids.spiffe_ids().iter().cloned().collect(),
                     held_svids: svids.includes_held_svids(),
                 });
                 (

@@ -5,6 +5,8 @@ use crate::workload_api::pb::workload::{
 use crate::workload_api::x509_context::X509Context;
 use crate::{WorkloadApiClient, WorkloadApiError, X509Bundle, X509BundleSet, X509Svid};
 use futures::{Stream, StreamExt as _};
+#[cfg(feature = "x509-source")]
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 impl WorkloadApiClient {
@@ -295,7 +297,7 @@ impl EmptyValueTargets {
 pub(crate) struct EmptySvidBundleTargets {
     /// Trust domains of the entries' leaf certificates and of their `spiffe_id` fields, where
     /// those can be read.
-    trust_domains: Vec<crate::TrustDomain>,
+    trust_domains: BTreeSet<crate::TrustDomain>,
     /// Whether the trust domains of all held SVIDs are targets too, because the chain or leaf
     /// certificate of an entry is one the accepted path rejects.
     held_svids: bool,
@@ -303,7 +305,7 @@ pub(crate) struct EmptySvidBundleTargets {
 
 #[cfg(feature = "x509-source")]
 impl EmptySvidBundleTargets {
-    pub(crate) const fn new(trust_domains: Vec<crate::TrustDomain>, held_svids: bool) -> Self {
+    pub(crate) const fn new(trust_domains: BTreeSet<crate::TrustDomain>, held_svids: bool) -> Self {
         Self {
             trust_domains,
             held_svids,
@@ -312,11 +314,11 @@ impl EmptySvidBundleTargets {
 
     /// Targets for an empty bundle whose entry is unknown: the held SVIDs' trust domains.
     pub(crate) const fn held_svids_only() -> Self {
-        Self::new(Vec::new(), true)
+        Self::new(BTreeSet::new(), true)
     }
 
     /// Trust domains of the entries' leaf certificates and of their `spiffe_id` fields.
-    pub(crate) fn trust_domains(&self) -> &[crate::TrustDomain] {
+    pub(crate) const fn trust_domains(&self) -> &BTreeSet<crate::TrustDomain> {
         &self.trust_domains
     }
 
@@ -327,7 +329,7 @@ impl EmptySvidBundleTargets {
 
     fn add(&mut self, trust_domain: &crate::TrustDomain) {
         if !self.trust_domains.contains(trust_domain) {
-            self.trust_domains.push(trust_domain.clone());
+            self.trust_domains.insert(trust_domain.clone());
         }
     }
 
@@ -356,7 +358,7 @@ impl EmptySvidBundleTargets {
 pub(crate) struct EmptySvidTargets {
     /// SPIFFE IDs of the entries' leaf certificates and `spiffe_id` fields, where those can
     /// be read.
-    spiffe_ids: Vec<crate::SpiffeId>,
+    spiffe_ids: BTreeSet<crate::SpiffeId>,
     /// Whether every held SVID is a target, because an entry names no SPIFFE ID that can be
     /// read.
     held_svids: bool,
@@ -364,7 +366,7 @@ pub(crate) struct EmptySvidTargets {
 
 #[cfg(feature = "x509-source")]
 impl EmptySvidTargets {
-    pub(crate) const fn new(spiffe_ids: Vec<crate::SpiffeId>, held_svids: bool) -> Self {
+    pub(crate) const fn new(spiffe_ids: BTreeSet<crate::SpiffeId>, held_svids: bool) -> Self {
         Self {
             spiffe_ids,
             held_svids,
@@ -373,13 +375,13 @@ impl EmptySvidTargets {
 
     /// Targets for an empty value whose entry is unknown: every held SVID.
     pub(crate) const fn held_svids_only() -> Self {
-        Self::new(Vec::new(), true)
+        Self::new(BTreeSet::new(), true)
     }
 
     /// SPIFFE IDs of the entries' leaf certificates and of their `spiffe_id` fields.
     // Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
     #[cfg(all(fuzzing, feature = "workload-api-jwt"))]
-    pub(crate) fn spiffe_ids(&self) -> &[crate::SpiffeId] {
+    pub(crate) const fn spiffe_ids(&self) -> &BTreeSet<crate::SpiffeId> {
         &self.spiffe_ids
     }
 
@@ -395,12 +397,6 @@ impl EmptySvidTargets {
         self.held_svids || self.spiffe_ids.contains(spiffe_id)
     }
 
-    fn add(&mut self, spiffe_id: crate::SpiffeId) {
-        if !self.spiffe_ids.contains(&spiffe_id) {
-            self.spiffe_ids.push(spiffe_id);
-        }
-    }
-
     /// Adds the SPIFFE IDs `entry` may have been for: its `spiffe_id` field, and its leaf
     /// read as the accepted path reads it. If neither can be read, every held SVID.
     fn add_entry(&mut self, entry: &X509svid) {
@@ -409,9 +405,7 @@ impl EmptySvidTargets {
         if named.is_none() && leaf.is_none() {
             self.held_svids = true;
         }
-        for spiffe_id in [named, leaf].into_iter().flatten() {
-            self.add(spiffe_id);
-        }
+        self.spiffe_ids.extend([named, leaf].into_iter().flatten());
     }
 }
 
@@ -841,7 +835,32 @@ mod tests {
         assert_eq!(
             targets.bundles().cloned(),
             Some(EmptySvidBundleTargets::new(
-                vec![workload.trust_domain().clone()],
+                BTreeSet::from([workload.trust_domain().clone()]),
+                false
+            ))
+        );
+
+        // An identity named by several entries, as `spiffe_id` and as the leaf, is one
+        // target, and so is its trust domain.
+        let named_only = entry(&workload.to_string(), &[], b"key");
+        let mut leaf_only = entry("", leaf, &[]);
+        leaf_only.bundle = Vec::new().into();
+        let mut repeated = entry(&workload.to_string(), leaf, &[]);
+        repeated.bundle = Vec::new().into();
+        let targets = update(vec![
+            repeated.clone(),
+            named_only.clone(),
+            repeated.clone(),
+            leaf_only.clone(),
+            named_only,
+            leaf_only,
+            repeated,
+        ]);
+        assert_eq!(targets.svids().cloned(), svids(&[&workload], false));
+        assert_eq!(
+            targets.bundles().cloned(),
+            Some(EmptySvidBundleTargets::new(
+                BTreeSet::from([workload.trust_domain().clone()]),
                 false
             ))
         );
