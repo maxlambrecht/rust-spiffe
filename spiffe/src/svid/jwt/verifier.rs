@@ -106,7 +106,7 @@ pub trait JwtSignatureVerifier {
 /// What made a [`JwtSignatureVerifier`] fail.
 ///
 /// Every kind rejects the token; the distinction is diagnostic. Only
-/// [`InvalidSignature`] classifies the
+/// [`InvalidSignature`](JwtSignatureErrorKind::InvalidSignature) classifies the
 /// [`InvalidToken`](super::JwtSvidError::InvalidToken) error reported by
 /// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier)
 /// as [`InvalidSignature`](super::JwtVerificationErrorKind::InvalidSignature);
