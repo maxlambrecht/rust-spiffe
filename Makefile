@@ -166,7 +166,13 @@ SPIRE_API_DEV_FEATURES := \
 RUSTLS_TOKIO_DEV_FEATURES := \
   $(DEFAULT_LANE)
 
-# Full matrix lanes (main CI + coverage).
+# Lanes that run the signed JWT source regression tests: jwt-source with each
+# JWT verification backend. Shared by the full matrix and the CI lanes.
+SPIFFE_SIGNED_JWT_SOURCE_FEATURES := \
+  x509-source,x509-verify,jwt-source,jwt-verify-rust-crypto,tracing \
+  x509-source,jwt-source,jwt-verify-aws-lc-rs,logging
+
+# Full matrix lanes (make spiffe, make ci, coverage).
 SPIFFE_ALL_FEATURES := \
   x509 \
   x509-verify \
@@ -193,7 +199,8 @@ SPIFFE_ALL_FEATURES := \
   jwt-source,logging \
   jwt-source,tracing \
   broker-api \
-  broker-api-server
+  broker-api-server \
+  $(SPIFFE_SIGNED_JWT_SOURCE_FEATURES)
 
 RUSTLS_ALL_FEATURES := \
   $(DEFAULT_LANE) \
@@ -221,8 +228,7 @@ SPIFFE_CI_FEATURES := \
   jwt \
   jwt-verify-rust-crypto \
   jwt-verify-aws-lc-rs \
-  x509-source,x509-verify,jwt-source,jwt-verify-rust-crypto,tracing \
-  x509-source,jwt-source,jwt-verify-aws-lc-rs,logging
+  $(SPIFFE_SIGNED_JWT_SOURCE_FEATURES)
 
 RUSTLS_CI_FEATURES      := $(RUSTLS_ALL_FEATURES)
 SPIRE_API_CI_FEATURES   := $(SPIRE_API_ALL_FEATURES)
