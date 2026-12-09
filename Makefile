@@ -57,7 +57,7 @@ NO_FEATURES_LANE := @none
   coverage \
   msrv \
   examples \
-  audit deny release-check \
+  audit deny release-check release-docs-check \
   lanes \
   codegen-check secret-inventory \
   spiffe spire-api spiffe-rustls spiffe-rustls-tokio \
@@ -102,6 +102,7 @@ help:
 	@echo "  make msrv                MSRV policy checks (representative lanes)"
 	@echo "  make audit | deny        Dependency checks"
 	@echo "  make release-check CRATE=<name>"
+	@echo "  make release-docs-check CRATE=<name>  Release doc link and version checks"
 	@echo "  make fuzz                Fuzz targets (see make/fuzz.mk)"
 	@echo "  make loom                Loom protocol models (see loom-tests/README.md)"
 	@echo "  make lanes               Print lane definitions"
@@ -601,9 +602,87 @@ _require_clean_tree = status="$$(git status --porcelain --untracked-files=all)" 
 # spire-api-sdk is a codegen input, not packaged; it must still match its committed revision.
 _require_pinned_submodules = subs="$$(git submodule status --recursive)" && ! printf '%s\n' "$$subs" | grep -q '^[-+U]' || { echo "Error: run 'git submodule update --init --recursive'; submodules must match their committed revisions" >&2; exit 1; }
 
+_require_release_crate = $(if $(filter-out 1,$(words $(CRATE)))$(filter-out $(RELEASE_CRATES),$(CRATE)),$(error CRATE must be exactly one of: $(RELEASE_CRATES)))
+
+# docs.rs renders the crate's rustdoc for the released version, so repository
+# links in src/ (blob, tree, raw and raw.githubusercontent.com) must name the
+# release tag (<crate>-<version>), not a branch. The crate's dependency snippets
+# in every published crate README, the root README and the guides in docs/ must
+# be a minimum the release satisfies: for version X.Y.P, "X.Y" or "X.Y.Q" with
+# Q <= P (0.x included, X = 0); for a prerelease (X.Y.P-pre), only the exact
+# "X.Y.P-pre". Build metadata (+...) in the manifest version is ignored, as
+# Cargo does. Other forms (^, ~, =, ranges) fail. Migration guides and design
+# notes are version-specific and not checked. A file grep cannot read fails the
+# check.
+release-docs-check:
+	$(_require_release_crate)
+	@echo "==> Release doc links and versions: $(CRATE)"
+	@set -euo pipefail; \
+	version="$$(awk '/^\[/ { pkg = ($$0 == "[package]") } pkg && /^version[[:space:]]*=/ { print; exit }' $(CRATE)/Cargo.toml | sed -E 's/^[^"]*"([^"]*)".*/\1/')"; \
+	[ -n "$$version" ] || { echo "Error: no [package] version in $(CRATE)/Cargo.toml" >&2; exit 1; }; \
+	tag="$(CRATE)-$$version"; \
+	semver="$${version%%+*}"; \
+	req="$$(printf '%s\n' "$$semver" | cut -d. -f1,2)"; \
+	patch="$$(printf '%s\n' "$$semver" | cut -d. -f3)"; \
+	case "$$semver" in \
+		*-*) expected="exactly \"$$semver\" for a prerelease" ;; \
+		*) expected="\"$$req\" or \"$$req.Q\" with Q <= $$patch" ;; \
+	esac; \
+	failed=0; \
+	link_re="(github\.com/maxlambrecht/rust-spiffe/(blob|tree|raw)|raw\.githubusercontent\.com/maxlambrecht/rust-spiffe)/[^[:space:])>\"'?#]+"; \
+	rc=0; links="$$(grep -rnoE "$$link_re" $(CRATE)/src)" || rc=$$?; \
+	if [ "$$rc" -gt 1 ]; then echo "Error: could not read all of $(CRATE)/src (grep exit $$rc)" >&2; failed=1; fi; \
+	while IFS= read -r hit; do \
+		[ -n "$$hit" ] || continue; \
+		file="$${hit%%:*}"; rest="$${hit#*:}"; line="$${rest%%:*}"; url="$${rest#*:}"; \
+		path="$${url#*/rust-spiffe/}"; \
+		case "$$url" in github.com/*) path="$${path#*/}" ;; esac; \
+		case "$$path" in \
+			refs/heads/*) ref="$${path#refs/heads/}"; ref="refs/heads/$${ref%%/*}" ;; \
+			refs/tags/*) ref="$${path#refs/tags/}"; ref="$${ref%%/*}" ;; \
+			*) ref="$${path%%/*}" ;; \
+		esac; \
+		if [ "$$ref" != "$$tag" ]; then \
+			echo "Error: $$file:$$line: repository link uses ref '$$ref', expected release tag '$$tag'" >&2; \
+			failed=1; \
+		fi; \
+	done <<< "$$links"; \
+	pattern="^[[:space:]]*(#[[:space:]]*)?$(CRATE)[[:space:]]*=[[:space:]]*([\"']|\{[^}]*version[[:space:]]*=[[:space:]]*[\"'])"; \
+	for file in $(addsuffix /README.md,$(RELEASE_CRATES)) README.md docs/*.md; do \
+		case "$$file" in docs/migration-*) continue ;; esac; \
+		rc=0; hits="$$(grep -nE "$$pattern" "$$file")" || rc=$$?; \
+		if [ "$$rc" -gt 1 ]; then echo "Error: could not read $$file (grep exit $$rc)" >&2; failed=1; continue; fi; \
+		while IFS= read -r hit; do \
+			[ -n "$$hit" ] || continue; \
+			found="$$(printf '%s\n' "$${hit#*:}" | sed -E "s/^[^=]*=[[:space:]]*(\{[^}]*version[[:space:]]*=[[:space:]]*)?[\"']([^\"']*)[\"'].*/\2/")"; \
+			ok=0; \
+			case "$$semver" in \
+				*-*) if [ "$$found" = "$$semver" ]; then ok=1; fi ;; \
+				*) \
+					case "$$found" in \
+						"$$req") ok=1 ;; \
+						"$$req".*) \
+							q="$${found#"$$req".}"; \
+							case "$$q" in \
+								''|*[!0-9]*|0?*) ;; \
+								*) if [ "$$q" -le "$$patch" ]; then ok=1; fi ;; \
+							esac ;; \
+					esac ;; \
+			esac; \
+			if [ "$$ok" -ne 1 ]; then \
+				echo "Error: $$file:$${hit%%:*}: $(CRATE) requirement \"$$found\" does not match version $$version (expected $$expected)" >&2; \
+				failed=1; \
+			fi; \
+		done <<< "$$hits"; \
+	done; \
+	if [ "$$failed" -ne 0 ]; then \
+		echo "Error: $(CRATE) $$version docs are not ready for release; see RELEASING.md" >&2; \
+		exit 1; \
+	fi
+
 release-check: export CARGO_TARGET_DIR := $(CURDIR)/target
-release-check: lock-check
-	$(if $(filter-out 1,$(words $(CRATE)))$(filter-out $(RELEASE_CRATES),$(CRATE)),$(error CRATE must be exactly one of: $(RELEASE_CRATES)))
+release-check: lock-check release-docs-check
+	$(_require_release_crate)
 	@command -v cargo-semver-checks >/dev/null 2>&1 || { echo "Error: cargo-semver-checks not found. Install with: cargo install cargo-semver-checks --locked"; exit 1; }
 	@$(call _require_clean_tree,release validation requires a clean working tree)
 	@$(_require_pinned_submodules)

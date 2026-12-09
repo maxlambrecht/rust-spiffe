@@ -54,7 +54,7 @@
 //! breaking releases. The generated types also expose `prost` and `tonic`, so a major upgrade of
 //! either can break users of this module. See the [stability and versioning policy].
 //!
-//! [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/main/STABILITY.md#experimental-features
+//! [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/STABILITY.md#experimental-features
 //!
 //! [`WorkloadReference`]: pb::spiffe::broker::WorkloadReference
 //! [`WorkloadPidReference`]: pb::spiffe::broker::WorkloadPidReference

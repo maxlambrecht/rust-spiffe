@@ -102,8 +102,8 @@
 //!
 //! [`tokio-rustls`]: https://docs.rs/tokio-rustls
 //! [`spiffe-rustls-tokio`]: https://docs.rs/spiffe-rustls-tokio
-//! [integration recipes]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/spiffe-rustls-integrations.md
-//! [migration guide]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/migration-spiffe-rustls-0.12.md
+//! [integration recipes]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.0/docs/spiffe-rustls-integrations.md
+//! [migration guide]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.0/docs/migration-spiffe-rustls-0.12.md
 //!
 //! ## Behavior
 //!

@@ -5,8 +5,14 @@ tag does not publish it.
 
 ## Prepare the release
 
-1. Update the crate version in `Cargo.toml` and update `CHANGELOG.md`. Check that the
-   version numbers in the crate's `README.md` and in `docs/` match the release.
+1. Update the crate version in `Cargo.toml` and update `CHANGELOG.md`. Rustdoc links
+   to repository files must name the release tag (for example
+   `blob/spiffe-0.20.0/docs/observability.md`), not a branch. The crate's
+   dependency versions in every crate `README.md`, the root `README.md` and `docs/`
+   must be a minimum the release satisfies: for `0.20.1`, `"0.20"`, `"0.20.0"` or
+   `"0.20.1"`; for a prerelease such as `0.20.1-rc.1`, only `"0.20.1-rc.1"`.
+   Migration guides and `docs/design/` are version-specific and stay as they are.
+   `make release-check` enforces both.
 2. Update dependent crate requirements or documentation if needed.
 3. From a clean commit with pinned submodules initialized, run:
 
@@ -65,6 +71,9 @@ publishes through crates.io Trusted Publishing.
 
 After publishing succeeds, create the GitHub release from the tag using the
 reviewed changelog notes.
+
+Once docs.rs has rendered the release, follow the docs.rs links and anchors in the
+crate's `README.md` and the root `README.md`, and fix any that 404.
 
 ## If publishing fails
 

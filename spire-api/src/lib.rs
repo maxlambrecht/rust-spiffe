@@ -77,7 +77,7 @@
 ///
 /// Regenerate with: `cargo run -p xtask -- gen spire-api` from the repo root.
 ///
-/// [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/main/STABILITY.md#beyond-cargos-semver-rules
+/// [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/spire-api-0.12.0/STABILITY.md#beyond-cargos-semver-rules
 ///
 /// ## Lint Suppressions
 ///
