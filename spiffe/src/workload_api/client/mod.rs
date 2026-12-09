@@ -115,6 +115,11 @@ impl WorkloadApiClient {
     ///
     /// Returns a [`WorkloadApiError`] if the endpoint cannot be reached or the gRPC
     /// connection fails.
+    ///
+    /// # Security
+    ///
+    /// An [`Endpoint::Tcp`] connection is plaintext. See the
+    /// [`Endpoint` security note](crate::transport::Endpoint#security).
     pub async fn connect(endpoint: Endpoint) -> Result<Self, WorkloadApiError> {
         let channel = connect(&endpoint).await?;
         Ok(Self {
@@ -133,6 +138,17 @@ impl WorkloadApiClient {
     ///
     /// Unix paths are percent-decoded by [`Endpoint::parse`](crate::transport::Endpoint::parse).
     ///
+    /// # Security
+    ///
+    /// Prefer a Unix socket. A TCP endpoint is plaintext gRPC: private keys and
+    /// JWT-SVIDs travel in cleartext, and the client trusts whatever answers at
+    /// that address. Use TCP only where the network authenticates the workload
+    /// to the endpoint (loopback in a network namespace no other workload
+    /// shares, or equivalent controls), as the
+    /// SPIFFE Workload Endpoint specification requires, and no one else can
+    /// observe the traffic (for example, loopback). See the
+    /// [`Endpoint` security note](crate::transport::Endpoint#security).
+    ///
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if the endpoint string is invalid, the endpoint
@@ -148,6 +164,11 @@ impl WorkloadApiClient {
     ///
     /// Returns a [`WorkloadApiError`] if the endpoint socket is not set, cannot be
     /// reached, or the gRPC connection fails.
+    ///
+    /// # Security
+    ///
+    /// `SPIFFE_ENDPOINT_SOCKET` may name a TCP endpoint, which is plaintext. See
+    /// the [`Endpoint` security note](crate::transport::Endpoint#security).
     pub async fn connect_env() -> Result<Self, WorkloadApiError> {
         let endpoint = crate::workload_api::endpoint::from_env()?;
         Self::connect(endpoint).await

@@ -219,6 +219,12 @@ Build the source on the runtime that will serve the workload.
 Write endpoints as `unix:/tmp/spire-agent/public/api.sock` or `tcp://127.0.0.1:8081`. The path
 is percent-decoded once, so write a literal `%` as `%25`.
 
+Prefer a Unix socket. The TCP transport has no TLS, so private keys and JWT-SVIDs travel in
+cleartext and the workload trusts whatever answers at that address. Use TCP only where the
+network authenticates the workload to the endpoint (loopback in a network namespace no other
+workload shares, or equivalent controls), as the [Workload Endpoint specification](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#3-transport)
+requires, and no one else can observe the traffic (for example, loopback).
+
 ## Feature flags
 
 No feature is on by default. Each row includes the features it names.

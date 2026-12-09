@@ -278,6 +278,17 @@ impl JwtSourceBuilder {
     /// When neither is called, `build()` reads `SPIFFE_ENDPOINT_SOCKET` once, with the
     /// same validation, and uses that endpoint for the life of the source.
     ///
+    /// # Security
+    ///
+    /// Prefer a Unix socket. A TCP endpoint is plaintext gRPC: JWT-SVIDs
+    /// travel in cleartext, and the source trusts whatever answers at that
+    /// address. Use TCP only where the network authenticates the workload to the
+    /// endpoint (loopback in a network namespace no other workload shares, or
+    /// equivalent controls), as the SPIFFE
+    /// Workload Endpoint specification requires, and no one else can observe
+    /// the traffic (for example, loopback). See the
+    /// [`Endpoint` security note](crate::transport::Endpoint#security).
+    ///
     /// # Examples
     ///
     /// ```no_run

@@ -52,10 +52,14 @@ fn tcp_uri(host: IpAddr, port: u16) -> String {
 ///
 /// # Security
 ///
-/// This transport does **not** use TLS. Private key material and JWT tokens
-/// are transmitted in cleartext. Only use TCP transport on trusted networks
-/// (e.g., loopback) or behind an external TLS layer. The SPIFFE specification
-/// recommends Unix domain sockets for local Workload API communication.
+/// This transport does **not** use TLS. Private key material and JWT-SVIDs
+/// are transmitted in cleartext, and the caller trusts whatever answers at the
+/// address. The SPIFFE Workload Endpoint specification prefers Unix domain
+/// sockets and allows TCP only where the network lets the endpoint strongly
+/// authenticate the workload (loopback in a network namespace no other workload
+/// shares, or equivalent controls).
+/// The traffic must also be unobservable by anyone else, for example loopback.
+/// The public statement of this boundary is on [`Endpoint`].
 async fn connect_tcp(host: IpAddr, port: u16) -> Result<Channel, TransportError> {
     let uri = tcp_uri(host, port);
     TonicEndpoint::try_from(uri)
