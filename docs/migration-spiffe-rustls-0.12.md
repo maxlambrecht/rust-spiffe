@@ -324,9 +324,14 @@ if let Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, error, .. })
 Path validation failures, such as an unknown issuer or an expired certificate, keep the
 `rustls::Error` and alert that rustls gives them. When several candidate paths fail,
 the most specific failure is reported, which can differ from the one 0.11 reported.
-Only the `rustls::Error` variant and the alert are stable: the payload of a
-`CertificateError::Other` that isn't a `spiffe_rustls::Error`, such as a path length
-violation, is a `rustls-webpki` error whose type follows the `rustls-webpki` version.
+Only the `rustls::Error` variant and the alert of a rejection that carries a
+`spiffe_rustls::Error` are stable. Path validation failures follow `rustls` and
+`rustls-webpki` and can change with them: the payload of a `CertificateError::Other`
+that isn't a `spiffe_rustls::Error`, such as a path length violation, is a
+`rustls-webpki` error whose type follows the `rustls-webpki` version.
+The
+[`spiffe_rustls::Error` docs](https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors)
+keep the current mapping.
 
 ## 7. Bundle authorities must be able to issue certificates
 

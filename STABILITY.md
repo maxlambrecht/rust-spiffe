@@ -109,8 +109,11 @@ section covers what it doesn't.
   `Error::AmbiguousCryptoProvider`.
 - JWT crypto: the JWT-SVID verification backend is chosen by `spiffe`'s `jwt-verify-*`
   features; `jsonwebtoken`, its version and its process-default provider are internal.
-- Errors: how `spiffe-rustls` maps rejections to `rustls::Error` values and TLS alerts
-  is stable. A `source()` type is stable only where the docs name the concrete type.
+- Errors: how `spiffe-rustls` maps its own rejections, the ones that carry a
+  `spiffe_rustls::Error`, to `rustls::Error` values and TLS alerts is stable, as the
+  [`spiffe_rustls::Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
+  list it. Path validation failures follow `rustls` and `rustls-webpki` and can change
+  with them. A `source()` type is stable only where the docs name the concrete type.
   Public error enums are `#[non_exhaustive]`, so match them with a wildcard arm.
   `Display` and `Debug` text isn't stable, so don't parse error messages.
 - Metrics: the strings `MetricsErrorKind::as_str()` returns are stable, because

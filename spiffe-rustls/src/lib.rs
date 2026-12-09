@@ -90,8 +90,8 @@
 //! * [`TrustDomainPolicy`] limits which trust domains' bundles verify peers.
 //! * [`TerminalSourcePolicy`] decides what happens after the source closes, and
 //!   [`TlsStatus`], from `build_with_status`, reports the material in use.
-//! * [`Error`] is returned by the builders and carried in handshake errors; the
-//!   [README] maps each rejection to its rustls error and TLS alert.
+//! * [`Error`] is returned by the builders and carried in handshake errors; its
+//!   docs map each rejection to its rustls error and TLS alert.
 //! * [`server_cert_verifier`], [`client_cert_verifier`], [`server_cert_resolver`] and
 //!   [`client_cert_resolver`] build the SPIFFE pieces alone, for rustls
 //!   configurations you build yourself.
@@ -103,7 +103,6 @@
 //! [`tokio-rustls`]: https://docs.rs/tokio-rustls
 //! [`spiffe-rustls-tokio`]: https://docs.rs/spiffe-rustls-tokio
 //! [integration recipes]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/spiffe-rustls-integrations.md
-//! [README]: https://github.com/maxlambrecht/rust-spiffe/blob/main/spiffe-rustls/README.md#handshake-errors
 //! [migration guide]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/migration-spiffe-rustls-0.12.md
 //!
 //! ## Behavior

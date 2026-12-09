@@ -207,34 +207,13 @@ document the states.
 
 ## Handshake errors
 
-The verifiers report a failure to rustls as a `rustls::Error` that wraps a
-`spiffe_rustls::Error`:
-
-| Cause | `spiffe_rustls::Error` | `rustls::Error` | Alert sent |
-| --- | --- | --- | --- |
-| The peer's certificate is not a valid X.509-SVID | `MissingSpiffeId`, `CertParse`, `InvalidLeaf` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
-| The peer's identity is not accepted | `TrustDomainNotAllowed`, `NoBundle`, `UnauthorizedSpiffeId` | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
-| This side has no usable material | `SourceClosed`, `PendingRevision`, `MaterialUnavailable` and the other variants | `Other(_)` | `handshake_failure` |
-| The path does not validate (unknown issuer, expired, bad signature) | — | the error rustls gives a `rustls-webpki` failure | the matching alert |
-
-To read why a peer was rejected, downcast the payload:
-
-```rust
-use rustls::{CertificateError, Error as TlsError};
-
-if let TlsError::InvalidCertificate(CertificateError::Other(other)) = &handshake_error {
-    if let Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, error, .. }) =
-        other.0.downcast_ref::<spiffe_rustls::Error>()
-    {
-        eprintln!("{spiffe_id} rejected: {}", error.reason());
-    }
-}
-```
-
-The `rustls::Error` variant and the alert are stable. A `CertificateError::Other` payload
-that is not a `spiffe_rustls::Error`, such as a path longer than a `pathLenConstraint`
-allows, is a `rustls-webpki` error and not part of this crate's API. With
-`spiffe-rustls-tokio`, the `rustls::Error` is the payload of `Error::Rustls`.
+The verifiers report a failure to rustls as a `rustls::Error`. A failure of the SPIFFE
+checks, or of this side, carries a `spiffe_rustls::Error` payload; a path validation failure
+does not. The
+[`Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
+map each cause to its `rustls::Error` and TLS alert, and show how to read why a peer was
+rejected. The mapping of failures that carry a `spiffe_rustls::Error` is stable; path
+validation failures follow `rustls` and `rustls-webpki`.
 
 ## Builder options
 

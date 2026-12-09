@@ -117,7 +117,7 @@ an ID that no trust bundle vouched for.
 handshake, including a peer that failed verification or authorization, `Error::Io` for a
 transport failure, and `Error::CertParse` when the handshake succeeded but the SPIFFE ID can't
 be read from the peer's certificate. To read why a peer was rejected, see
-[Handshake errors](../spiffe-rustls/README.md#handshake-errors) in the `spiffe-rustls` README.
+[Handshake errors](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors) in the `spiffe_rustls::Error` docs.
 
 ## Examples
 
