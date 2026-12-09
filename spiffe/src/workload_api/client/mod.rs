@@ -290,12 +290,17 @@ fn normalize_bundle_keys(
 /// Reads one bundle map key as [`normalize_bundle_keys`] does: a bare trust domain name or a
 /// pathless SPIFFE ID.
 fn normalize_bundle_key(key: &str, field: &'static str) -> Result<TrustDomain, WorkloadApiError> {
-    let trust_domain = TrustDomain::try_from(key)?;
-    // TrustDomain parsing extracts the domain even when the URI has a path.
-    if key
+    // A bundle key must not have a path, even a valid one. Parse the key without its path,
+    // so a bad scheme or trust domain is reported as before, and reject any path here.
+    let (without_path, path) = key
         .split_once("://")
-        .is_some_and(|(_, authority_and_path)| authority_and_path.contains('/'))
-    {
+        .and_then(|(scheme, authority_and_path)| {
+            let path_start = scheme.len() + "://".len() + authority_and_path.find('/')?;
+            key.split_at_checked(path_start)
+        })
+        .unwrap_or((key, ""));
+    let trust_domain = TrustDomain::try_from(without_path)?;
+    if !path.is_empty() {
         return Err(WorkloadApiError::InvalidResponseField { field });
     }
     Ok(trust_domain)

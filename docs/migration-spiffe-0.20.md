@@ -421,6 +421,10 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   decode the path yourself, and write a literal `%` in a socket name as `%25`.
 * Malformed URI SAN entries, and trailing data inside Basic Constraints, Key Usage and
   Subject Alternative Name extensions, are rejected.
+* `TrustDomain::new`, `TryFrom` and `FromStr` validate a SPIFFE ID input whole, path
+  included, and return the error `SpiffeId::new` gives for it, as go-spiffe does.
+  `spiffe://example.org/../x`, `spiffe://example.org/a?x` and `spiffe://example.org/`
+  no longer yield `example.org`. Pass a valid SPIFFE ID or a bare trust-domain name.
 * Workload API bundle maps are rejected when a key is a SPIFFE ID with a path, or two
   keys name the same trust domain. X.509 contexts also reject a federated bundle for the
   local trust domain. The source keeps its last accepted material.
