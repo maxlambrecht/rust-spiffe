@@ -122,8 +122,6 @@ workload-api-core = [
     "dep:futures",
     "dep:tokio",
     "dep:tokio-util",
-    "dep:arc-swap",
-    "dep:fastrand",
     "dep:tonic-prost",
     "dep:prost",
     "dep:prost-types",
@@ -142,11 +140,11 @@ workload-api = ["workload-api-x509", "workload-api-jwt"]
 
 # X.509 watcher/caching API built on the Workload API.
 # Depends on the X.509-only Workload API bundle to avoid pulling in JWT dependencies.
-x509-source = ["workload-api-x509", "futures/std"]
+x509-source = ["workload-api-x509", "futures/std", "dep:arc-swap", "dep:fastrand"]
 
 # JWT watcher/caching API built on the Workload API.
 # Depends on the JWT-only Workload API bundle to avoid pulling in X.509 dependencies.
-jwt-source = ["workload-api-jwt", "futures/std"]
+jwt-source = ["workload-api-jwt", "futures/std", "dep:arc-swap", "dep:fastrand"]
 
 # --- SPIFFE Broker API (experimental) ---
 
