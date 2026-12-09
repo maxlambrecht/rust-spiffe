@@ -268,6 +268,19 @@ source, so it needs no name and fails closed while the source has no usable SVID
 non-federated deployment, it is usually the policy to use. `allow_list` returns
 `TrustDomainPolicyError` for an invalid name.
 
+`allow_list` takes names (`&str`, `String`) or `TrustDomain`s, so it can't infer the
+element type of a set you fill with `.try_into()?`, which `AllowList(set)` used to fix.
+Annotate the set, or pass the names directly:
+
+```rust
+let mut domains = BTreeSet::<TrustDomain>::new();
+domains.insert("example.org".try_into()?);
+let policy = TrustDomainPolicy::allow_list(domains)?;
+
+// or
+let policy = TrustDomainPolicy::allow_list(["example.org"])?;
+```
+
 `TrustDomainPolicy::allows` is no longer public, because it can't answer for
 `own_trust_domain()`. Compare against the trust domains you built the policy from.
 
@@ -471,6 +484,9 @@ resumption back on, build your own configuration with these pieces instead. See
   `Error::MissingSpiffeId` instead.
 * `Error::CertParse` carries the opaque `CertParseError`; patterns such as
   `Error::CertParse(_)` compile unchanged.
+* **Tokio's `rt` feature.** `spiffe-rustls-tokio` no longer enables it. If your code
+  calls `tokio::spawn` or uses `tokio::task::JoinHandle` and got `rt` only through this
+  crate, enable it on your own dependency: `tokio = { version = "1", features = ["rt"] }`.
 * `spiffe-rustls-tokio` depends on `spiffe` with only the `x509` feature. If you use
   `X509Source` without depending on `spiffe-rustls`, enable `spiffe`'s `x509-source`
   feature yourself.

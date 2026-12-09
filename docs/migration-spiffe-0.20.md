@@ -83,6 +83,10 @@ that isn't reachable yet is still retried.
   with the builders' `reconnect_backoff(min, max)`.
 * `ResourceLimitExceeded` is non-exhaustive on both source errors: match
   `{ kind, limit, actual, .. }`.
+* `BundleSource` and `SvidSource` are implemented for `&T` and `Box<T>`, and
+  `SvidPicker` for `&'static T` and `Box<T>`, forwarding every call. If you implemented
+  one of these traits for `&MyType` or `Box<MyType>` to forward to `MyType`, remove that
+  impl: it now overlaps with the one in `spiffe` and fails with E0119.
 * `X509Source` publishes a new context, with a new revision, when the Workload API's
   default SVID changes, even if a custom SVID picker still selects the same credential.
   Code that waits for updates may see a revision whose selected SVID didn't change.
@@ -242,8 +246,8 @@ after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload AP
 | `client.fetch_all_jwt_svids(aud, None)` | `client.fetch_all_jwt_svids(aud)` |
 | `client.fetch_all_jwt_svids(aud, Some(&id))` | `client.fetch_all_jwt_svids_for(aud, &id)` |
 | `client.fetch_jwt_svid_by_hint(aud, None, hint)` | `client.fetch_jwt_svid_by_hint(aud, hint)` |
-| `client.fetch_jwt_token(aud, None)` | `client.fetch_jwt_svid(aud).await?.token()` |
-| `client.fetch_jwt_token(aud, Some(&id))` | `client.fetch_jwt_svid_for(aud, &id).await?.token()` |
+| `let token = client.fetch_jwt_token(aud, None).await?;` | `let svid = client.fetch_jwt_svid(aud).await?;`, then `svid.token()` |
+| `let token = client.fetch_jwt_token(aud, Some(&id)).await?;` | `let svid = client.fetch_jwt_svid_for(aud, &id).await?;`, then `svid.token()` |
 | `source.fetch_jwt_svid_with_id(aud, None)` (deprecated) | `source.fetch_jwt_svid(aud)` |
 | `source.fetch_jwt_svid_with_id(aud, Some(&id))` (deprecated) | `source.fetch_jwt_svid_for(aud, &id)` |
 
@@ -252,9 +256,10 @@ after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload AP
   `fetch_all_jwt_svids_for(aud, &id)` and select by `hint()`.
 * `fetch_jwt_token` is removed. It returned the bearer token as a plain `String`, which
   isn't zeroized and which `Debug` prints, without checking its audience or subject.
-  Keep the `JwtSvid` while you use its `token()`. A response that `fetch_jwt_token`
-  returned and the typed fetch rejects, such as a token for an unrequested audience,
-  now fails.
+  Keep the `JwtSvid` while you use its `token()`: `token()` borrows from it, so
+  `let token = client.fetch_jwt_svid(aud).await?.token();` doesn't compile (E0716).
+  A response that `fetch_jwt_token` returned and the typed fetch rejects, such as a
+  token for an unrequested audience, now fails.
 * `JwtSource::fetch_jwt_svid_with_id` still works, and is removed at the earliest in the
   next scheduled breaking release.
 
@@ -559,7 +564,9 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
   rejects more than 32 audiences before the request, rejects a returned token whose
   `aud` holds a value you didn't request, and fails with `MissingRequiredField` on a
   response with no JWT-SVID. It takes the audience as any iterator of strings; drop a
-  turbofish such as `fetch_jwt_svids::<String>(...)`.
+  turbofish such as `fetch_jwt_svids::<String>(...)`. A call that relied on deref
+  coercion to a slice no longer compiles: for `audience: Arc<[String]>`, pass
+  `audience.iter()` or `&audience[..]` instead of `&audience`.
 * `DelegatedIdentityError::Transport` no longer includes the agent's status message: it
   formats as `gRPC status {code}`. Read the message with `GrpcStatusError::message()`
   and treat it as untrusted.
