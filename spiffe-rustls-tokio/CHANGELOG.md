@@ -13,7 +13,7 @@ From this release on, the crates follow the [stability and versioning policy](..
 - `TlsConnector::connect_addr` takes `(server_name, addr)` instead of `(addr, server_name)`, and `addr` is any `tokio::net::ToSocketAddrs`, such as `"host:port"`. Migration: swap the arguments; a call in the old order doesn't compile. Pass the address string directly instead of `"...".parse()?`.
 - `Error::CertParse` carries the opaque `CertParseError` instead of a `String`; its `source()` is the `spiffe::cert::error::CertificateError`. Patterns such as `Error::CertParse(_)` compile unchanged.
 - Peer identity extraction returns a `PeerIdentity` without a SPIFFE ID, instead of `Error::CertParse`, when the peer leaf has no subject alternative name extension. The `spiffe-rustls` verifiers already reject such peers. Migration: call `identity.require_spiffe_id()`, which returns `Error::MissingSpiffeId`.
-- No longer enables `tokio`'s `rt` feature. The crate uses only `tokio::net` and the I/O traits. A build that relied on getting `rt` through feature unification, for example one that calls `tokio::spawn` or `#[tokio::main]` without enabling `rt` itself, no longer compiles. Migration: enable it on your own `tokio` dependency (`features = ["rt"]`).
+- No longer enables `tokio`'s `rt` feature, and no longer brings in `tokio`'s `macros` feature through `spiffe` and `tonic`: the crate uses only `tokio::net` and the I/O traits, and depends on `spiffe` with only `x509`. A build that relied on getting either through feature unification no longer compiles. Migration: enable what you use on your own `tokio` dependency: `rt` for `tokio::spawn`, `macros` and `rt` for `#[tokio::main(flavor = "current_thread")]`, `macros` and `rt-multi-thread` for `#[tokio::main]`.
 
 ### Changed
 

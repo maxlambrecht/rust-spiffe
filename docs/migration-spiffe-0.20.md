@@ -76,6 +76,14 @@ of the source. An unset or invalid value fails `build()` immediately, with
 `Source(Endpoint(_))`, instead of retrying until the initial sync times out. An agent
 that isn't reachable yet is still retried.
 
+### `build()` needs the Tokio time driver
+
+Build sources on a runtime with Tokio's I/O and time drivers: `#[tokio::main]`, or
+`enable_all()` (or `enable_io()` and `enable_time()`) on a runtime you build yourself.
+Without the time driver, `X509Source` and `JwtSource` `build()` now panic in the calling
+task before contacting the Workload API. In 0.19, `build()` returned a source on such a
+runtime, and the source closed for good at its first reconnect.
+
 ### Other source changes
 
 * `x509_source::ReconnectConfig`, `jwt_source::ReconnectConfig` and the root aliases
@@ -85,8 +93,10 @@ that isn't reachable yet is still retried.
   `{ kind, limit, actual, .. }`.
 * `BundleSource` and `SvidSource` are implemented for `&T` and `Box<T>`, and
   `SvidPicker` for `&'static T` and `Box<T>`, forwarding every call. If you implemented
-  one of these traits for `&MyType` or `Box<MyType>` to forward to `MyType`, remove that
-  impl: it now overlaps with the one in `spiffe` and fails with E0119.
+  one of these traits for both `MyType` and `&MyType` or `Box<MyType>`, the second impl
+  now overlaps with the one in `spiffe` and fails with E0119. If it only forwarded to
+  `MyType`, remove it. If it behaved differently, for example by filtering trust domains,
+  move that behavior to a local wrapper type and implement the trait on the wrapper.
 * `X509Source` publishes a new context, with a new revision, when the Workload API's
   default SVID changes, even if a custom SVID picker still selects the same credential.
   Code that waits for updates may see a revision whose selected SVID didn't change.
@@ -135,7 +145,9 @@ emptied too. Until a valid complete response arrives:
   their SVID;
 * `is_healthy()` returns `false` if it is the selected SVID's trust domain: it now also
   requires that trust domain to have a bundle with at least one authority;
-* the revision advances with an update notification.
+* the revision advances with an update notification if a held bundle with authorities
+  was emptied and the source isn't withdrawn. A repeated empty value still counts as a
+  rejection, but doesn't advance the revision again.
 
 The rest of the rejected response is not applied: the held SVIDs and every other bundle
 keep their last accepted values, and a withdrawal stays in place. The rejection is
@@ -162,7 +174,9 @@ removed. Until a valid complete response arrives:
 * `spiffe-rustls` configurations whose SVID was removed stop presenting it, and new
   handshakes fail;
 * `is_healthy()` returns `false` if no SVID is selected;
-* the revision advances with an update notification.
+* the revision advances with an update notification if a held SVID was removed and the
+  source isn't withdrawn. A repeated empty value still counts as a rejection, but doesn't
+  advance the revision again.
 
 The bundles and the other SVIDs are kept, and a withdrawal stays in place. As for an empty
 bundle, the rejection is recorded as `UpdateRejected` and the stream stays open (before,
@@ -177,20 +191,23 @@ servers.
 specification requires. The response is still rejected (`last_rejection()` reports
 `MissingRequiredField`), but the source then holds an empty bundle set until a valid
 complete response arrives: `bundle_for_trust_domain` returns `None`,
-`JwtSvid::parse_and_validate` fails, `is_healthy()` returns `false`, and the revision
-advances with an update notification.
+`JwtSvid::parse_and_validate` fails, and `is_healthy()` returns `false`. If this drops
+held bundles and the source isn't withdrawn, the revision advances with an update
+notification; a repeated empty response doesn't advance it again.
 
 A zero-length value in the map does the same for its trust domain only: the response is
-rejected with the same `MissingRequiredField` (before, `InvalidBundle`), that trust
-domain's bundle is removed, and the rest of the response is not applied, so every other
-trust domain keeps its last accepted bundle, and `is_healthy()` stays `true` while
-another trust domain still has JWT keys. If the value's key can't be read as a trust
+rejected with the same `MissingRequiredField`, that trust domain's bundle is removed, and
+the rest of the response is not applied, so every other trust domain keeps its last
+accepted bundle, and `is_healthy()` stays `true` while another trust domain still has
+JWT keys. If the value's key can't be read as a trust
 domain name or a SPIFFE ID without a path, every held JWT bundle is dropped, as for an
 empty map. The rejection is recorded as
 `MetricsErrorKind::UpdateRejected` instead of `StreamError`, and the stream stays open.
 
 SPIRE always sends the local trust domain's bundle, so this affects only non-conforming
 servers. Malformed and over-limit responses still keep the last accepted bundles.
+In 0.19, a zero-length value failed as a JWT bundle parse error and the source kept the
+old bundle; direct `WorkloadApiClient` bundle calls still report it that way.
 
 ## 2. JWT-SVIDs
 
@@ -204,11 +221,13 @@ validation. Choose explicitly:
 let svid: JwtSvid = token.parse()?;
 
 // 0.20, for a token from a trusted source, such as the Workload API
-let svid = JwtSvid::parse_insecure(token)?;
+let svid = JwtSvid::parse_insecure(&token)?;
 
 // 0.20, for a token a peer sent you: verifies the signature and the audience
-let svid = JwtSvid::parse_and_validate(token, &bundles, &["my-audience"])?;
+let svid = JwtSvid::parse_and_validate(&token, &bundles, &["my-audience"])?;
 ```
+
+Both take `&str`: borrow an owned `String`, where `parse()` borrowed it for you.
 
 ### Times are `SystemTime`
 
@@ -223,7 +242,17 @@ use std::time::UNIX_EPOCH;
 let unix_seconds: i64 = svid.claims().exp();
 
 // 0.20
-let unix_seconds = svid.claims().exp().duration_since(UNIX_EPOCH)?.as_secs();
+let unix_seconds: u64 = svid.claims().exp().duration_since(UNIX_EPOCH)?.as_secs();
+```
+
+`duration_since` fails for an `exp` before the Unix epoch, which parsing accepts, for
+example when you inspect an expired token. To keep 0.19's signed seconds:
+
+```rust
+let unix_seconds: i64 = match svid.claims().exp().duration_since(UNIX_EPOCH) {
+    Ok(after) => i64::try_from(after.as_secs())?,
+    Err(before) => -i64::try_from(before.duration().as_secs())?,
+};
 ```
 
 `Claims` also gains `nbf()`, `iat()`, `iss()`, `jti()` and `claim(name)`. Trust them only
@@ -290,7 +319,9 @@ feature, and enabling both backends no longer fails to compile.
   the crate that enabled the other one.
 * **No backend**: `parse_and_validate` returns the new `JwtSvidError::NoCryptoProvider`
   for every token, before any input is read. The old `JwtVerifyNotEnabled`, which no
-  code path returned, is removed. Match `NoCryptoProvider` where you matched it.
+  code path returned, is removed. With `jwt-verify`, match `NoCryptoProvider` where you
+  matched it. With only `jwt` or `jwt-source`, `NoCryptoProvider` doesn't exist: remove
+  the arm.
 * **Libraries** should not enable a `jwt-verify-*` backend; leave the choice to the
   application.
 
@@ -335,9 +366,12 @@ feature, and enabling both backends no longer fails to compile.
   panicking when another crate enables a second `jsonwebtoken` backend and no process
   default is installed. Run
   `cargo tree -e features -i jsonwebtoken` to find it.
-* The two verification paths classify a token identically, and several inputs changed
-  error. A duplicate `iss` key rejects with `InvalidJson` during claims parsing (the
-  last value used to win). This also applies to `parse_insecure` and
+* The two verification paths apply the same header, claims, authority, audience and
+  time checks. Only the signature check depends on the verifier: a caller verifier that
+  can't use the token's algorithm or key fails it with `InvalidToken` of kind `Other`,
+  where the built-in backend may accept it. Several inputs changed error. A duplicate
+  `iss` key rejects with `InvalidJson` during claims parsing (the last value used to
+  win). This also applies to `parse_insecure` and
   `from_workload_api_token`, which share the required-claims parsing. A signature segment that is not canonical base64url returns
   `InvalidBase64`. A decodable signature of the wrong length for the algorithm and key
   returns `InvalidToken` with kind `Other`, never `InvalidSignature`. A correctly
@@ -422,7 +456,7 @@ Deprecated, and removed at the earliest in the next scheduled breaking release:
 | `JwtSource::fetch_jwt_svid_with_id` | `fetch_jwt_svid` or `fetch_jwt_svid_for` |
 | `spire_api::DelegatedIdentityClient::fetch_x509_svid` | `fetch_x509_svids` (see [section 7](#7-spire-api-012)) |
 | `constants::DEFAULT_SVID` | `X509Context::default_svid()`, or index `0` |
-| `constants::SPIFFE_SOCKET_ENV` | `workload_api::endpoint::WORKLOAD_API_ENDPOINT_ENV` |
+| `constants::SPIFFE_SOCKET_ENV` | `workload_api::endpoint::WORKLOAD_API_ENDPOINT_ENV` (needs `workload-api-x509` or `workload-api-jwt`), or the literal `"SPIFFE_ENDPOINT_SOCKET"` |
 | `WorkloadApiClient::new_with_channel` | `connect_to` or `connect_env` for a Unix socket or plain TCP endpoint; for a custom transport such as TLS, a client builder planned for a 0.20.x release |
 | `WorkloadApiClient::new_with_channel_and_interceptor`, `InterceptorFn` | The same client builder, which covers per-RPC metadata; these stay until it ships |
 | `CertificateError::MultipleSpiffeIds`, `CertificateError::TooManyUriSanEntries` (never returned) | `CertificateError::MultipleUriSanEntries` |
@@ -472,11 +506,15 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   certificate with its own key, and use RSA or EC keys encoded with their public point,
   as Go, OpenSSL, ring and RustCrypto write them by default.
 
-* Unix endpoint paths are percent-decoded once; malformed escapes, encoded slashes, NUL,
-  control characters, leading or trailing spaces and empty user info are rejected. Don't
-  decode the path yourself, and write a literal `%` in a socket name as `%25`.
-* Malformed URI SAN entries, and trailing data inside Basic Constraints, Key Usage and
-  Subject Alternative Name extensions, are rejected.
+* Unix endpoint paths are percent-decoded once; malformed escapes, encoded slashes,
+  encoded NUL, raw ASCII control characters, raw leading or trailing spaces and empty
+  user info are rejected. Other percent-encoded controls and encoded spaces are path
+  data. Don't decode the path yourself, and write a literal `%` in a socket name as
+  `%25`. This also applies to `spire-api`'s admin endpoint.
+* Malformed URI SAN entries, and trailing data inside the Subject Alternative Name
+  extension, are rejected. X.509-SVID parsing also rejects trailing data inside Basic
+  Constraints and Key Usage; `cert::spiffe_id_from_der` and `Certificate::spiffe_id`
+  don't read those extensions.
 * `TrustDomain::new`, `TryFrom` and `FromStr` validate a SPIFFE ID input whole, path
   included, and return the error `SpiffeId::new` gives for it, as go-spiffe does.
   `spiffe://example.org/../x`, `spiffe://example.org/a?x` and `spiffe://example.org/`
@@ -524,8 +562,11 @@ which the `spiffe-rustls` verifiers don't. Then authorize the returned SPIFFE ID
 enforces the X509-SVID leaf profile, so a listener that also accepts non-SVID certificates
 must decide which check a peer gets before calling it.
 
-You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the alerts the
-`spiffe-rustls` verifiers send (see [Handshake errors](https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors)):
+You map its `X509SvidError` to a `rustls::Error` yourself. The mapping below gives
+peers the alerts the `spiffe-rustls` verifiers send (see [Handshake errors](https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors))
+in most cases, but `kind()` is coarser than the errors they map: malformed DER, for
+example, has kind `Other`, and the built-in verifiers report it as
+`CertificateError::BadEncoding`. Use Route A where the exact errors and alerts matter.
 
 | `X509SvidError` | `rustls::Error` | Alert |
 | --- | --- | --- |
@@ -557,6 +598,11 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
   attempt. Point `SPIRE_ADMIN_ENDPOINT_SOCKET`, or the argument, at the agent's admin Unix
   socket. To use another transport on purpose, build a `tonic::transport::Channel` and
   pass it to `DelegatedIdentityClient::new`, which doesn't check the transport.
+* A `federates_with` value that is not a trust domain name or a SPIFFE ID with an empty
+  path, or that repeats a trust domain, rejects the whole response with
+  `InvalidResponseField { field: "SubscribeToX509SVIDsResponse.federates_with", .. }`,
+  also for the deprecated `fetch_x509_svid` and when every SVID is valid. 0.11 ignored
+  `federates_with`. An agent must send each trust domain once.
 * `fetch_x509_svid` is deprecated in favor of `fetch_x509_svids`, which returns a
   `DelegatedX509Svids`. Choose from `svids()`, and read `federates_with()` to scope the
   trust store. A workload with no identity gets an empty result, not an error.
@@ -575,7 +621,8 @@ You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the ale
   checked, fails as a whole with `DelegatedIdentityError::X509Svid` holding
   `X509SvidError::PrivateKeyMismatch` or `UnsupportedPrivateKey`.
 * `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and
-  `UnixPid::get()`.
+  `UnixPid::get()`. Where an API still takes `i32`, use `i32::try_from(pid.get())`,
+  which can't fail for a `DelegatePid`.
 * `Selector::Generic` is a struct variant: write `Generic { kind, value }` instead of
   `Generic((kind, value))`.
 * `selectors::Unix` is no longer `Copy`, so a later release can add selectors with

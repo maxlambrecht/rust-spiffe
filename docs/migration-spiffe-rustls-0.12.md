@@ -156,9 +156,11 @@ Related changes:
   are unaffected; convert other inputs to `SpiffeId` first.
 * `authorizer::trust_domains` and `TrustDomainAllowList::new` reject an entry that is a
   SPIFFE ID with a path, such as `spiffe://example.org/api` or `spiffe://example.org/`,
-  instead of reading its trust domain. Pass the bare name, or `TrustDomain::new(id)` for
-  the trust domain of a workload ID. Entries implement the sealed `TrustDomainEntry`
-  trait: `&str`, `&&str`, `String`, `&String`, `TrustDomain` and `&TrustDomain`.
+  instead of reading its trust domain. Pass the bare name. For the trust domain of a
+  workload ID, use `authorizer::trust_domains([TrustDomain::new(id_str)?])?` for a string
+  or `authorizer::trust_domains([id.trust_domain()])?` for a `SpiffeId`. Entries
+  implement the sealed `TrustDomainEntry` trait: `&str`, `&&str`, `String`, `&String`,
+  `TrustDomain` and `&TrustDomain`.
 * The `authorizer::TrustDomains` alias is removed; use `TrustDomainAllowList`.
 
 ## 3. Custom authorizers: the `Authorizer` trait
@@ -247,10 +249,12 @@ Build the source with `.shutdown_timeout(None)` to keep an unbounded wait. See
 The TLS material watcher runs on the Tokio runtime that is current when `build()` is
 called. It only converts new source revisions ahead of time, and handshakes convert a
 revision it hasn't reached yet, so a runtime that is entered but never driven is
-enough to build on. If that runtime shuts down first, the watcher stops and new
-handshakes fail with a generic rustls error; `build_with_status()` and
-`TlsStatus::current().error()` give the reason. Build configurations on a runtime that
-outlives them.
+enough to build on. If that runtime shuts down first, the watcher stops. Under the
+default `FailClosed`, new handshakes then fail with a generic rustls error;
+`build_with_status()` and `TlsStatus::current().error()` give the reason. Under
+`RetainFinal`, they keep using the last converted material while the source still
+permits it and its SVID is valid. Under either policy, a source revision the watcher
+hadn't converted fails them. Build configurations on a runtime that outlives them.
 
 ## 5. `TrustDomainPolicy` constructors
 
@@ -296,10 +300,15 @@ to tell failures apart, use `InvalidLeafError::kind()` or `source()`, not the me
 Other changes:
 
 * Removed variants the crate no longer returned: `NoSvid`, `Rustls` (and
-  `From<rustls::Error>`), `EmptyRootStore` and `MultipleSpiffeIds`.
+  `From<rustls::Error>`), `EmptyRootStore` and `MultipleSpiffeIds`. A function that
+  returns `spiffe_rustls::Result<_>` and uses `?` on a `rustls::Error` no longer
+  compiles: return your own error type with conversions from both, or
+  `Box<dyn std::error::Error>`.
 * `Error::PendingRevision` is non-exhaustive: match
   `{ source_revision, applied_revision, .. }`.
-* New variants: `NoCryptoProvider`, `AmbiguousCryptoProvider` and `CryptoProvider`.
+* New variants: `NoCryptoProvider`, `AmbiguousCryptoProvider`, `CryptoProvider` and
+  `TrustDomainPolicy`, which `?` produces from the `TrustDomainPolicyError` that
+  `TrustDomainPolicy::allow_list` returns.
 * `TlsStatusSnapshot` fields are private: use `source_revision()`, `applied_revision()`,
   `is_refreshing()`, `is_available()` and `error()`. `TlsStatus::changed()` returns
   `spiffe_rustls::Result<()>` and reports a closed watcher as `Error::SourceClosed`.
@@ -353,12 +362,18 @@ time, only if its `BasicConstraints` has `cA=true` (a version 1 certificate may 
 it), and only if its `KeyUsage`, if present, includes `keyCertSign`. In 0.11 the
 authority's own certificate wasn't checked.
 
-* A peer whose chain leads only to an expired, not yet valid or non-CA authority is
-  rejected with `CertificateError::UnknownIssuer`.
-* A bundle with no authority that can ever anchor a path is treated like an empty one:
-  its peers fail with `Error::NoBundle`.
-* If no bundle is usable, `build()` fails with `Error::NoUsableRootStores`, or, after a
-  source update, every new handshake fails, including serving this workload's own SVID.
+* A peer whose chain leads only to an authority that is expired or not yet valid at the
+  handshake, or that fails the CA checks above while another authority in the bundle
+  passes them, is rejected with `CertificateError::UnknownIssuer`. Validity is checked at
+  the handshake, so this includes a bundle whose authorities are all expired.
+* A bundle with no authority that can ever anchor a path, such as one holding only
+  non-CA certificates, is treated like an empty one: its peers fail with
+  `Error::NoBundle`.
+* If no bundle has such an authority, `build()` fails with `Error::NoUsableRootStores`,
+  or, after a source update, every new handshake fails, including serving this
+  workload's own SVID. An empty bundle for the workload's own trust domain is the
+  exception; see
+  [An empty bundle from the Workload API drops trust](#an-empty-bundle-from-the-workload-api-drops-trust).
 
 Before upgrading, rotate workloads onto a current authority before the old one expires,
 and remove retired or non-CA certificates from bundles you manage. SPIRE manages its
@@ -397,10 +412,11 @@ material without any root store builds when the workload's own trust domain's bu
 empty.
 
 `TlsStatus` stays available, `last_rejection()` reports `MissingRequiredField`, and
-`changed()` fires because the revision advances. A valid complete response restores
-trust. SPIRE agents don't send an empty bundle in normal operation; alert on
-`last_rejection()`. Other bundle sets without a usable root still fail with
-`NoUsableRootStores`.
+`changed()` fires when the source drops a bundle that had authorities; a repeat of the
+same empty value, or one while the source is withdrawn, doesn't fire it. A valid
+complete response restores trust. SPIRE agents don't send an empty bundle in normal
+operation; alert on `last_rejection()`. Other bundle sets without a usable root still
+fail with `NoUsableRootStores`.
 
 An SVID with an empty certificate or key drops that identity's SVID instead. When it is
 the SVID a configuration presents, and the source has no picker that selects another one,
@@ -438,8 +454,10 @@ resumption back on, build your own configuration with these pieces instead. See
   `config_customizer`. The old names still work, are deprecated, and are removed at the
   earliest in the next scheduled breaking release.
 * `config_customizer` requires a `Send + Sync + 'static` closure, because the builders
-  are now `Sync`. For a closure that captures a `Cell`, `RefCell` or `Rc`, compute the
-  value before calling `config_customizer` and move the result in, or use a `Mutex`.
+  are now `Sync`. For a closure that captures a `Cell` or `RefCell`, compute the value
+  before calling `config_customizer` and move the result in, or replace the cell with a
+  `Mutex`. To share mutable state with the caller, capture an `Arc<Mutex<T>>`. An `Rc`
+  was never accepted, since the closure already had to be `Send`.
 * New: `tls_client` and `tls_server` for one-way TLS, `peer_spiffe_id` to read the
   SPIFFE ID of a peer a verifier accepted, and `TlsStatusSnapshot::last_rejection()` and
   `consecutive_rejections()` for the source's rejected Workload API updates. A rejected
@@ -484,9 +502,13 @@ resumption back on, build your own configuration with these pieces instead. See
   `Error::MissingSpiffeId` instead.
 * `Error::CertParse` carries the opaque `CertParseError`; patterns such as
   `Error::CertParse(_)` compile unchanged.
-* **Tokio's `rt` feature.** `spiffe-rustls-tokio` no longer enables it. If your code
-  calls `tokio::spawn` or uses `tokio::task::JoinHandle` and got `rt` only through this
-  crate, enable it on your own dependency: `tokio = { version = "1", features = ["rt"] }`.
+* **Tokio features.** `spiffe-rustls-tokio` no longer enables Tokio's `rt` feature, and,
+  because it depends on `spiffe` with only `x509`, it no longer brings in `macros` through
+  `tonic` either. If you got them only through this crate, enable them on your own
+  `tokio` dependency:
+  * `tokio::spawn` or `tokio::task::JoinHandle`: `features = ["rt"]`;
+  * `#[tokio::main(flavor = "current_thread")]`: `features = ["macros", "rt"]`;
+  * `#[tokio::main]`: `features = ["macros", "rt-multi-thread"]`.
 * `spiffe-rustls-tokio` depends on `spiffe` with only the `x509` feature. If you use
   `X509Source` without depending on `spiffe-rustls`, enable `spiffe`'s `x509-source`
   feature yourself.
