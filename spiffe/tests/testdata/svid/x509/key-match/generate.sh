@@ -13,6 +13,39 @@ hex() {
     od -An -v -tx1 | tr -d ' \n'
 }
 
+# Keeps the existing P-256 key and point but gives ECPrivateKey a conflicting
+# P-384 curve while the PKCS#8 AlgorithmIdentifier still names P-256.
+p256_conflicting_curves() {
+    openssl ec -inform DER -in "$out/p256-key.der" -outform DER \
+        -out "$task_tmp/p256-sec1.der" 2>/dev/null
+    scalar=$(openssl asn1parse -inform DER -in "$task_tmp/p256-sec1.der" |
+        awk -F: '/OCTET STRING/ { print $NF; exit }')
+    public_point=$(openssl ec -inform DER -in "$out/p256-key.der" -pubout \
+        -outform DER 2>/dev/null | tail -c 65 | hex)
+    cat > "$task_tmp/curves.cnf" <<CNF
+asn1=SEQUENCE:key
+[key]
+version=INTEGER:0
+algorithm=SEQUENCE:algorithm
+private_key=OCTWRAP,SEQUENCE:ec
+[algorithm]
+oid=OID:id-ecPublicKey
+curve=OID:prime256v1
+[ec]
+version=INTEGER:1
+private_key=FORMAT:HEX,OCTETSTRING:$scalar
+parameters=EXPLICIT:0,OID:secp384r1
+public_key=EXPLICIT:1,FORMAT:HEX,BITSTRING:$public_point
+CNF
+    openssl asn1parse -genconf "$task_tmp/curves.cnf" -noout \
+        -out "$out/p256-conflicting-curves-key.der"
+}
+
+if [ "${1:-}" = "--curve-conflicts-only" ]; then
+    p256_conflicting_curves
+    exit
+fi
+
 # The first byte of the compressed public point: 02 for an even y, 03 for odd.
 compressed_prefix() {
     openssl ec -in "$1" -pubout -conv_form compressed -outform DER 2>/dev/null |
@@ -117,3 +150,4 @@ fields=$(sed -n '3p' "$task_tmp/rsa-fields" | cut -d= -f1)
     sed "s/^$fields=.*/$fields=INTEGER:0x010003/" "$task_tmp/rsa-fields"
 } > "$task_tmp/rsa-exponent.cnf"
 openssl asn1parse -genconf "$task_tmp/rsa-exponent.cnf" -noout -out "$out/rsa-other-exponent-key.der"
+p256_conflicting_curves

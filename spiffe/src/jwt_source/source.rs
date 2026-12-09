@@ -2871,6 +2871,16 @@ mod tests {
             None,
         );
         let held_other = source.state().bundles.get(&other);
+        for domain in [&example, &other] {
+            assert_eq!(
+                source.try_bundle_for_trust_domain(domain),
+                two_domains.get(domain)
+            );
+            assert!(source.try_bundle_for_trust_domain(domain).is_some());
+        }
+        assert!(source
+            .try_bundle_for_trust_domain(&TrustDomain::new("unknown.org").unwrap())
+            .is_none());
 
         assert!(source
             .inner
@@ -2878,6 +2888,8 @@ mod tests {
         let state = source.state();
         assert_eq!(state.bundles.get(&example), None);
         assert_eq!(state.bundles.get(&other), held_other);
+        assert!(source.try_bundle_for_trust_domain(&example).is_none());
+        assert_eq!(source.try_bundle_for_trust_domain(&other), held_other);
         assert_eq!(state.revision(), 1);
         assert_eq!(state.last_rejection(), Some(EMPTY_REJECTION));
         assert!(state.is_usable());
@@ -2894,7 +2906,13 @@ mod tests {
             source.inner.apply_update(Arc::new(two_domains)).unwrap(),
             ApplyUpdateResult::Applied
         );
+        for domain in [&example, &other] {
+            assert!(source.try_bundle_for_trust_domain(domain).is_some());
+        }
         source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        for domain in [&example, &other] {
+            assert!(source.try_bundle_for_trust_domain(domain).is_none());
+        }
         let revision = source.state().revision();
         assert!(source
             .inner

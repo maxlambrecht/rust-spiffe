@@ -21,6 +21,7 @@ by a throwaway P-256 CA that is not kept. Each chain is the leaf alone.
 | `p256-v2-key.der` | `p256-key.der` as PKCS#8 v2, its public key only in the PKCS#8 `publicKey` field |
 | `p256-v2-both-key.der` | `p256-key.der` as PKCS#8 v2, its public key in the PKCS#8 `publicKey` field and, compressed, in `ECPrivateKey` |
 | `p256-v2-conflicting-key.der` | PKCS#8 v2 key whose `publicKey` field holds the point of `p256-key.der` and whose `ECPrivateKey` is `p256-other-key.der`'s, with its point |
+| `p256-conflicting-curves-key.der` | `p256-key.der` with P-256 in its PKCS#8 algorithm and P-384 in its embedded `ECPrivateKey` parameters |
 | `rsa-other-exponent-key.der` | `rsa-key.der` with public exponent 65539: the leaf's modulus, another public key |
 
 Certificates generated on 2026-12-07 expire in 2046.
@@ -32,3 +33,9 @@ sh spiffe/tests/testdata/svid/x509/key-match/generate.sh
 ```
 
 Regeneration intentionally creates new test keys and certificate serial numbers.
+
+Regenerate only the conflicting-curve variant from the existing `p256-key.der` with:
+
+```sh
+sh spiffe/tests/testdata/svid/x509/key-match/generate.sh --curve-conflicts-only
+```

@@ -470,6 +470,7 @@ mod tests {
             let row = rows.iter().find(|r| r.name == "rsa_2048_RS256").unwrap();
             for exponent in [
                 vec![2],                // even
+                vec![4],                // even, within the permitted numeric range
                 vec![1],                // trivially forgeable
                 vec![2, 0, 0, 0, 0],    // 2^33, even
                 vec![2, 0, 0, 0, 1],    // 2^33 + 1, odd but above the bound
@@ -703,10 +704,30 @@ mod tests {
         fn key_policy_mutations_reject_before_the_verifier() {
             let rows = fixtures();
             let row = rows.iter().find(|r| r.name == "rsa_2048_RS256").unwrap();
+            for field in ["n", "e"] {
+                for (component, noncanonical) in [(vec![0], false), (vec![0, 1], true)] {
+                    let mut jwk = row.jwk.clone();
+                    jwk[field] = json!(Base64UrlUnpadded::encode_string(&component));
+                    let stub = CountingStub {
+                        calls: Cell::new(0),
+                        accept: true,
+                    };
+                    let error = verify(row, &jwk, &stub).unwrap_err();
+                    match (noncanonical, error) {
+                        (false, JwtSvidError::InvalidAuthorityKeyComponent(actual))
+                        | (true, JwtSvidError::NonCanonicalRsaComponent(actual)) => {
+                            assert_eq!(actual, field);
+                        }
+                        (_, other) => panic!("{field}={component:?}: {other:?}"),
+                    }
+                    assert_eq!(stub.calls.get(), 0, "invalid {field} reached the verifier");
+                }
+            }
             // Exponent values outside the shared policy are invalid key
             // components before any verifier runs.
             for exponent in [
                 vec![2],                // even
+                vec![4],                // even, within the permitted numeric range
                 vec![1],                // trivially forgeable
                 vec![2, 0, 0, 0, 0],    // 2^33, even
                 vec![2, 0, 0, 0, 1],    // 2^33 + 1, odd but above the bound

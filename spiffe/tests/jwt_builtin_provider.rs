@@ -14,7 +14,7 @@
 #[cfg(test)]
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
     use base64ct::{Base64UrlUnpadded, Encoding as _};
     use jsonwebtoken::crypto::{CryptoProvider, JwtVerifier, KeyUtils};
@@ -29,6 +29,7 @@ mod tests {
     /// requested. It reports one of the same family, so a check that compares
     /// only families would not catch it.
     static MISMATCH: AtomicBool = AtomicBool::new(true);
+    static FACTORY_ERROR: AtomicU8 = AtomicU8::new(0);
 
     /// Accepts every signature and reports a fixed algorithm, standing in for
     /// a misbehaving custom provider.
@@ -49,6 +50,11 @@ mod tests {
     static PROVIDER: CryptoProvider = CryptoProvider {
         signer_factory: |_, _| Err(ErrorKind::InvalidAlgorithm.into()),
         verifier_factory: |algorithm: &Algorithm, _key: &DecodingKey| {
+            match FACTORY_ERROR.load(Ordering::SeqCst) {
+                1 => return Err(ErrorKind::InvalidSignature.into()),
+                2 => return Err(ErrorKind::InvalidAlgorithm.into()),
+                _ => {}
+            }
             let reported = if MISMATCH.load(Ordering::SeqCst) {
                 Algorithm::ES384
             } else {
@@ -85,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_path_rejects_verifier_for_another_algorithm() {
+    fn builtin_path_checks_provider_algorithm_and_preserves_factory_errors() {
         PROVIDER
             .install_default()
             .expect("no jsonwebtoken default installed before this test");
@@ -106,5 +112,30 @@ mod tests {
         // algorithm owns the signature decision.
         MISMATCH.store(false, Ordering::SeqCst);
         JwtSvid::parse_and_validate(&token, &bundles, &["receiver"]).unwrap();
+
+        for (mode, kind, source_kind) in [
+            (
+                1,
+                JwtVerificationErrorKind::InvalidSignature,
+                ErrorKind::InvalidSignature,
+            ),
+            (
+                2,
+                JwtVerificationErrorKind::Other,
+                ErrorKind::InvalidAlgorithm,
+            ),
+        ] {
+            FACTORY_ERROR.store(mode, Ordering::SeqCst);
+            let error = JwtSvid::parse_and_validate(&token, &bundles, &["receiver"])
+                .expect_err("a provider factory error must reject the token");
+            let JwtSvidError::InvalidToken(error) = error else {
+                panic!("expected InvalidToken, got {error:?}");
+            };
+            assert_eq!(error.kind(), kind);
+            let source = std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<Error>())
+                .expect("the provider factory error must remain available");
+            assert_eq!(source.kind(), &source_kind);
+        }
     }
 }
