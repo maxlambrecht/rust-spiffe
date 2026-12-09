@@ -35,9 +35,11 @@ Readiness means different things for the two sources:
 | `Unavailable`, refused connection, absent Unix socket, interrupted HTTP/2 handshake | Retry with backoff | Retry and retain accepted material |
 | `PermissionDenied`, `NoIdentityIssued` from the material stream RPC | Retry while provisioning or authorization can recover | Withdraw the affected material, notify, and retry until a valid complete response reauthorizes it |
 | `DeadlineExceeded`, `Unauthenticated`, `Internal`, `Unknown`, `Cancelled` | Retry with backoff | Retry with backoff |
-| Malformed or over-limit response | Reject atomically and retry | Reject the update without withdrawing material |
+| Other malformed or over-limit responses | Reject atomically and retry | Reject the update without withdrawing material |
 | `X509SVID.bundle` empty (`X509Source`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held bundles of the trust domains of that SVID's leaf certificate and `spiffe_id` (all held SVIDs' if the leaf is not valid); the SVIDs and other bundles stay |
 | `X509SVID.x509_svid` or `X509SVID.x509_svid_key` empty (`X509Source`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held SVIDs with the SPIFFE ID of that SVID's leaf certificate or `spiffe_id` (all held SVIDs if neither can be read); the bundles and other SVIDs stay |
+| `JWTBundlesResponse.bundles` empty (`JwtSource`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop every held JWT bundle |
+| Zero-length values in `JWTBundlesResponse.bundles` (`JwtSource`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held bundles of the trust domains of every zero-length value in the response (every held bundle if any of their keys can't be read as a trust domain), even when other entries are malformed; the rest of the response is not adopted, and the other bundles stay |
 | Other custom factory errors, including endpoint errors returned by the factory | Retry with backoff, including repeated identical errors | Retry with backoff |
 | `initial_sync_timeout(...)` elapsed while retrying or while an attempt is pending | Return `InitialSyncTimeout { last_error }` | Not applicable: the deadline bounds construction only |
 

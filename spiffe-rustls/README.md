@@ -163,8 +163,11 @@ bundles together, and the builder fails without one.
 
 ## Rotation and shutdown
 
-Every handshake uses the SVID and bundles of one source revision. Once the source publishes a
-change, such as a rotated SVID or a removed bundle, no new handshake uses the older material.
+Each callback a handshake makes, to the certificate resolver or to the verifier (certificate
+and signature checks), acquires material from the current source revision on its own. Once the
+source publishes a change, such as a rotated SVID or a removed bundle, an acquisition that
+starts afterwards never uses the older material. A revision published during a handshake can
+apply to its later callbacks and not to the earlier ones.
 Open connections are not re-verified or closed. Session resumption is disabled, because
 rustls does not call the verifier on a resumed handshake.
 

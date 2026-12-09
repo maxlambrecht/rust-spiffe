@@ -66,7 +66,7 @@ Log lines don't contain private keys, tokens, or status messages sent by the age
 | `warn` | `... identity ... is unavailable per local clock`, `updated context selects no SVID` | `X509Source` applied an update whose selected SVID is expired or missing; `svid()` fails until a better update. Check for clock skew |
 | `warn` | `Initial ... rejected; will retry`, `Initial sync: ...; will retry` | A startup attempt failed; `build()` keeps trying |
 | `warn` | `Initial sync: ... not retrying` | Startup failed for good: `INVALID_ARGUMENT` or `UNIMPLEMENTED` from the agent |
-| `warn` | `Shutdown grace expired` | `shutdown()` hit its timeout and aborted the background task |
+| `warn` | `Shutdown grace expired` | `shutdown()` hit its timeout, requested an abort of the background task and waited for it to finish |
 
 A failure that repeats, during startup or later, is logged at `warn` the first three times
 in a row, then at `debug`, with another `warn` every five minutes while it continues. A
@@ -121,8 +121,10 @@ let source = X509Source::builder()
     .await?;
 ```
 
-The methods run on the source's background task. They must not block or panic: a panic ends
-the task, and the source stops updating.
+The methods run on the caller's task during `build()`, which records the startup attempts, on
+the source's background task afterwards, and on the task that shuts the source down when it
+records `supervisor_join_failed`. They must not block or panic: a panic on the background task
+ends it, and the source stops updating.
 
 - `record_update()`: new material was applied. Re-deliveries of unchanged material are not
   counted.
@@ -161,7 +163,7 @@ Read these from a health check or a periodic task.
 | `source.state().withdrawal()` | `Some` while a permission error has withdrawn the material |
 | `source.state().last_rejection()`, `consecutive_rejections()` | The latest rejected response and how many in a row, since the last accepted one. Most rejections keep the material, so `is_healthy()` doesn't show them. An empty X.509-SVID bundle, certificate or key, or an empty JWT bundle map or value, also drops the material it replaces, and `is_healthy()` can then turn `false`; this path records `update_rejected`, not `no_suitable_svid` |
 | `source.state().is_closed()` | The source has shut down or its task has ended |
-| `TlsStatus::current().is_available()` | A `spiffe-rustls` configuration can complete handshakes now |
+| `TlsStatus::current().is_available()` | A `spiffe-rustls` configuration can acquire local material for a new handshake now. The handshake can still fail, for example when the peer fails verification or authorization |
 | `TlsStatus::current().error()` | Why it can't: `SourceClosed`, `PendingRevision`, `MaterialUnavailable` and so on |
 
 `TlsStatus` comes from a builder's `build_with_status()`.

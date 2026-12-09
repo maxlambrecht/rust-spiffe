@@ -15,11 +15,18 @@ pub enum Error {
     ///
     /// This typically occurs during the TLS handshake, but can also occur
     /// during connection operations. When a `spiffe-rustls` verifier rejects
-    /// the peer's certificate, the error is
-    /// `rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_))`
-    /// wrapping a `spiffe_rustls::Error`. When it cannot verify on this side,
+    /// the peer's certificate as an X.509-SVID or rejects its SPIFFE ID, the
+    /// error is `rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_))`
+    /// wrapping a `spiffe_rustls::Error`. When the certificate path does not
+    /// validate, it is the variant rustls gives that failure, for example
+    /// `InvalidCertificate(CertificateError::UnknownIssuer)`, with no
+    /// `spiffe_rustls::Error`. When the verifier cannot verify on this side,
     /// for example because its source is closed, the error is
-    /// `rustls::Error::Other(_)` wrapping a `spiffe_rustls::Error`.
+    /// `rustls::Error::Other(_)` wrapping a `spiffe_rustls::Error`. The peer
+    /// gets `rustls::Error::AlertReceived(_)` when it reads the resulting alert.
+    /// The [`spiffe_rustls::Error` docs] map each cause to its error and alert.
+    ///
+    /// [`spiffe_rustls::Error` docs]: https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors
     #[error("rustls error: {0}")]
     Rustls(#[from] rustls::Error),
 
