@@ -133,3 +133,25 @@ fn validate_rsa(jwk: &Value) -> Result<(), JwtSvidError> {
     // No shared upper bound: retain the backend's existing capacity limits.
     Ok(())
 }
+
+/// The exact decoded signature length the algorithm and authority key require:
+/// 64 bytes for ES256, 96 for ES384, and the modulus size in bytes for RSA.
+/// Checked in shared code before either verification path runs.
+///
+/// Only called on a JWK that `validate` already accepted, so its errors are
+/// unreachable in practice; they keep the function total.
+pub(super) fn signature_length(jwk: &Value, algorithm: JwtAlg) -> Result<usize, JwtSvidError> {
+    match algorithm {
+        // Raw R || S, each component padded to the coordinate width.
+        JwtAlg::ES256 => Ok(64),
+        JwtAlg::ES384 => Ok(96),
+        JwtAlg::ES512 => Err(JwtSvidError::BackendUnsupportedAlgorithm(algorithm)),
+        // PKCS#1 v1.5 and PSS signatures are always exactly the modulus size.
+        JwtAlg::RS256
+        | JwtAlg::RS384
+        | JwtAlg::RS512
+        | JwtAlg::PS256
+        | JwtAlg::PS384
+        | JwtAlg::PS512 => Ok(rsa_component(jwk, "n")?.len()),
+    }
+}

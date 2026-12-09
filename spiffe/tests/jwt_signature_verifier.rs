@@ -135,14 +135,18 @@ mod tests {
         padded
     }
 
-    /// An unsigned token: the signature segment is arbitrary, which only a stub
-    /// verifier (or a policy failure before the signature check) tolerates.
+    /// An unsigned token: the signature segment is a correctly sized dummy,
+    /// which only a stub verifier (or a policy failure before the signature
+    /// check) tolerates.
     fn unsigned_token(header: &str, claims: &str) -> String {
+        // The signature segment decodes to exactly 64 zero bytes, the ES256
+        // length the shared signature-length check requires, so these tokens
+        // reach the verifier instead of failing that check.
         format!(
             "{}.{}.{}",
             b64(header.as_bytes()),
             b64(claims.as_bytes()),
-            "AA"
+            "A".repeat(86)
         )
     }
 
@@ -417,10 +421,8 @@ mod tests {
             format!(r#"{{"sub":"spiffe://example.org/service","aud":"{aud}","exp":{exp}{nbf}}}"#)
         };
 
-        // The audience policy is the crate's own check, which reports the
-        // dedicated `InvalidAudience` variant (in the built-in lanes
-        // jsonwebtoken reports the same failure as
-        // `InvalidToken(AudienceMismatch)` first).
+        // The audience policy is the crate's own check on every verification
+        // path, and reports the dedicated `InvalidAudience` variant.
         assert!(matches!(
             validate(claims("other", FAR_FUTURE, None)),
             Err(JwtSvidError::InvalidAudience { expected, actual, .. })
