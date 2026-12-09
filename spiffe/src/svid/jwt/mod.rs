@@ -1,3 +1,15 @@
+#![cfg_attr(
+    not(feature = "jwt-verify"),
+    doc = crate::doc_links::docs_rs_link!("`JwtSvid::parse_and_validate`", "struct.JwtSvid.html#method.parse_and_validate")
+)]
+#![cfg_attr(
+    not(feature = "jwt-verify"),
+    doc = crate::doc_links::docs_rs_link!("`JwtSvid::parse_and_validate_with_verifier`", "struct.JwtSvid.html#method.parse_and_validate_with_verifier")
+)]
+#![cfg_attr(
+    not(feature = "jwt-verify"),
+    doc = crate::doc_links::docs_rs_link!("`JwtSignatureVerifier`", "svid/jwt/trait.JwtSignatureVerifier.html")
+)]
 //! JWT SVID types.
 //!
 //! [`JwtSvid::parse_insecure`] and [`JwtSvid::from_workload_api_token`] parse
@@ -1053,6 +1065,10 @@ impl JwtSvid {
         )
     }
 
+    #[cfg_attr(
+        not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs")),
+        doc = crate::doc_links::docs_rs_link!("`JwtSvidError::AmbiguousCryptoProvider`", "enum.JwtSvidError.html#variant.AmbiguousCryptoProvider")
+    )]
     /// Parses and validates `token` offline:
     /// - verifies the signature using the compiled-in jsonwebtoken backend,
     /// - validates the audience against `expected_audience`,

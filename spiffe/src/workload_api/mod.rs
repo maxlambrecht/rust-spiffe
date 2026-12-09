@@ -1,3 +1,11 @@
+#![cfg_attr(
+    not(feature = "x509-source"),
+    doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+)]
+#![cfg_attr(
+    not(feature = "jwt-source"),
+    doc = crate::doc_links::docs_rs_link!("`crate::JwtSource`", "struct.JwtSource.html")
+)]
 //! A client to interact with the SPIFFE Workload API to fetch X.509 and JWT materials.
 //!
 //! Higher-level types like [`crate::X509Source`] and [`crate::JwtSource`] provide automatic caching

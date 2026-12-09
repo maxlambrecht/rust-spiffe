@@ -9,10 +9,18 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
+#[cfg_attr(
+    not(any(feature = "workload-api-x509", feature = "workload-api-jwt")),
+    doc = crate::doc_links::docs_rs_link!("crate::WorkloadApiClient", "struct.WorkloadApiClient.html")
+)]
+#[cfg_attr(
+    not(feature = "x509-source"),
+    doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+)]
 /// Contains a collection of trusted X.509 authorities for a [`TrustDomain`].
 ///
 /// X.509 bundles are used to verify the signatures of [`crate::X509Svid`] certificates.
-/// Obtain bundles from the [Workload API](crate::WorkloadApiClient) or [`crate::X509Source`].
+/// Obtain bundles from the [Workload API][crate::WorkloadApiClient] or [`crate::X509Source`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X509Bundle {
     trust_domain: TrustDomain,

@@ -47,13 +47,21 @@ pub(crate) fn leaf_spiffe_id(cert_chain_der: &[u8]) -> Result<SpiffeId, X509Svid
     Ok(spiffe_id)
 }
 
+#[cfg_attr(
+    not(any(feature = "workload-api-x509", feature = "workload-api-jwt")),
+    doc = crate::doc_links::docs_rs_link!("crate::WorkloadApiClient", "struct.WorkloadApiClient.html")
+)]
+#[cfg_attr(
+    not(feature = "x509-source"),
+    doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+)]
 /// Represents a SPIFFE X.509-SVID.
 ///
 /// Contains a [`SpiffeId`], a certificate chain as DER-encoded X.509 certificates,
 /// and a private key as DER-encoded PKCS#8.
 ///
 /// Use [`X509Svid::parse_from_der`] to create an SVID from DER-encoded data, or
-/// obtain one from the [Workload API](crate::WorkloadApiClient) or [`crate::X509Source`].
+/// obtain one from the [Workload API][crate::WorkloadApiClient] or [`crate::X509Source`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X509Svid {
     spiffe_id: SpiffeId,
