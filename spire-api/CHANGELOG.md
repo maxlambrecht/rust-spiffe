@@ -10,7 +10,8 @@ From this release on, the crates follow the [stability and versioning policy](..
 - `DelegatedIdentityClient::connect`, `connect_to`, `connect_env` and `admin_endpoint_from_env` reject a `tcp:` endpoint with the new `DelegatedIdentityError::NonUnixEndpoint`, before any connection attempt (see Security). Migration: point `SPIRE_ADMIN_ENDPOINT_SOCKET` or the argument at the agent's admin Unix socket. To use another transport deliberately, build a `tonic::transport::Channel` and pass it to `DelegatedIdentityClient::new`, which does not check the transport.
 - A delegated X.509-SVID entry with no `X509SVID` message fails with `DelegatedIdentityError::MissingRequiredField { field: "X509SVIDWithKey.x509_svid" }` instead of `EmptyResponse`. `EmptyResponse` now means that the stream ended before its first response, or, for the deprecated `fetch_x509_svid`, that the response had no SVID. Migration: match `MissingRequiredField` where `EmptyResponse` was matched for a malformed entry.
 - `DelegatedIdentityError::Transport` no longer includes the status message sent by the SPIRE agent: it formats as `gRPC status {code}`, and `source()` is no longer the `tonic::Status`. Migration: read the message with `GrpcStatusError::message()` from `TransportError::Status`, and treat it as untrusted. Requires `spiffe` 0.20.
-- `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and `UnixPid::get()`; the range is unchanged. Migration: drop any `i32` conversion.
+- `DelegatePid::get()` returns `u32` instead of `i32`, like `for_pid` and `UnixPid::get()`; the range is unchanged. Migration: use the `u32` directly; where an API still takes `i32`, use `i32::try_from(pid.get())`, which can't fail for a `DelegatePid`.
+- Delegated X.509-SVID responses are rejected as a whole with `DelegatedIdentityError::InvalidResponseField { field: "SubscribeToX509SVIDsResponse.federates_with" }` when a `federates_with` value is not a trust domain name or a SPIFFE ID with an empty path, or when two values name the same trust domain. This applies to `stream_x509_svids`, `fetch_x509_svids` and the deprecated `fetch_x509_svid`, even when the SVIDs are valid. Before, `federates_with` was ignored. Migration: handle the error like other invalid responses; an agent must send each trust domain once.
 - `DelegatedIdentityError::InvalidBundleKey` and `DuplicateTrustDomain` are non-exhaustive, so they can gain fields in a minor release. Code outside the crate can no longer construct them, and patterns need `..`. Migration: write `InvalidBundleKey { key, .. }` and `DuplicateTrustDomain { trust_domain, .. }`.
 - `Selector::Generic` is a struct variant. Migration: write `Generic { kind, value }` instead of `Generic((kind, value))`; the selector sent to the agent is unchanged.
 - `selectors::Unix` no longer implements `Copy`, so a later release can add selectors with string values, such as SPIRE's `unix:user` or `unix:path`. `UnixId` and `UnixPid` are still `Copy`. Migration: call `.clone()` where a `Unix` is used after it was moved, and where `*unix` copied one out of a `&Selector` or `&Unix`, for example in a `match`.
@@ -28,7 +29,7 @@ From this release on, the crates follow the [stability and versioning policy](..
 
 - `DelegatedX509Svids` (non-exhaustive), the result of a delegated X.509-SVID fetch or stream update: `svids()`, `into_svids()`, `federates_with()` and `is_empty()`. `Debug` prints no private key. It is re-exported at the crate root and in the prelude.
 - `DelegatedIdentityClient::fetch_x509_svids`, which returns a `DelegatedX509Svids`. A workload with no identity returns an empty result, not an error: SPIRE answers with an empty response, not `PermissionDenied`, when no registration entry matches.
-- `federates_with` is parsed into `TrustDomain`s. A value may be a bare trust-domain name or a SPIFFE ID with an empty path, as for X.509 bundle keys. A malformed value, or one that repeats a trust domain, rejects the response with `DelegatedIdentityError::InvalidResponseField { field: "SubscribeToX509SVIDsResponse.federates_with" }`.
+- `federates_with` is parsed into `TrustDomain`s. A value may be a bare trust-domain name or a SPIFFE ID with an empty path, as for X.509 bundle keys. A malformed or repeated value rejects the response (see Breaking changes).
 - `DelegatedIdentityError::NonUnixEndpoint`.
 - `DelegatedIdentityError::MissingRequiredField { field, .. }` and `InvalidResponseField { field, .. }` (non-exhaustive), which report only the protocol field path, like `spiffe`'s `WorkloadApiError` variants of the same names.
 - `DelegateAttestationRequestError::TooManyAudiences { count, .. }` (non-exhaustive).
@@ -39,6 +40,10 @@ From this release on, the crates follow the [stability and versioning policy](..
 Deprecated items still work and are removed at the earliest in the next scheduled breaking release, at least six months from now.
 
 - `DelegatedIdentityClient::fetch_x509_svid`. It forwards to `fetch_x509_svids` and returns the first SVID, or `EmptyResponse` if there is none. Every SVID of the response is now validated, so an invalid later SVID fails the call. Migration: call `fetch_x509_svids` and choose from `svids()`; read `federates_with()` to scope the trust store.
+
+### Fixed
+
+- `DelegatedIdentityClient::connect_to`, `connect_env` and `admin_endpoint_from_env` parse a `unix:` endpoint as `spiffe` 0.20 does: the path is percent-decoded once, so `unix:///tmp/admin%20sock` selects `/tmp/admin sock`, and malformed escapes, encoded slashes or NUL, non-UTF-8 paths, raw ASCII controls and leading or trailing spaces are rejected with the new `EndpointError` variants. See the `spiffe` changelog. Migration: check `SPIRE_ADMIN_ENDPOINT_SOCKET` and `connect_to` arguments that contain `%`, and write a literal `%` in a socket name as `%25`: `admin%2520sock` for a file named `admin%20sock`.
 
 ### Security
 
