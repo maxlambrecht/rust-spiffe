@@ -519,7 +519,7 @@ enforces the X509-SVID leaf profile, so a listener that also accepts non-SVID ce
 must decide which check a peer gets before calling it.
 
 You map its `X509SvidError` to a `rustls::Error` yourself. To give peers the alerts the
-`spiffe-rustls` verifiers send (see [Handshake errors](../spiffe-rustls/README.md#handshake-errors)):
+`spiffe-rustls` verifiers send (see [Handshake errors](https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors)):
 
 | `X509SvidError` | `rustls::Error` | Alert |
 | --- | --- | --- |

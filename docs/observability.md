@@ -85,10 +85,11 @@ and `outage_secs`. The end of the outage is logged at `info` with the same two n
 | `warn` | `The bundle for trust domain ... has no authorities`, `No authority in the bundle ... can anchor a path` | Peers of that trust domain are rejected |
 | `info` | `x509 source closed; material watcher stopped` | The source shut down |
 
-A rejected peer is not logged. The handshake fails with a `rustls::Error` that wraps a
-`spiffe_rustls::Error`; log it where you accept or connect. The
-[`spiffe-rustls` README](../spiffe-rustls/README.md#handshake-errors) shows how to read the
-reason.
+A rejected peer is not logged. The handshake fails with a `rustls::Error`; log it where you
+accept or connect, with its `spiffe_rustls::Error` payload when it has one. Path validation
+failures, such as an unknown issuer, have none. The
+[`spiffe_rustls::Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
+show how to read the payload.
 
 ## Metrics
 

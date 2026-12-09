@@ -9,16 +9,79 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Errors returned by `spiffe-rustls`.
 ///
-/// During a handshake, the verifiers wrap this error in a `rustls::OtherError`.
-/// A defective peer certificate ([`Error::MissingSpiffeId`], [`Error::CertParse`],
-/// [`Error::InvalidLeaf`]) and an unacceptable peer identity
-/// ([`Error::TrustDomainNotAllowed`], [`Error::NoBundle`],
-/// [`Error::UnauthorizedSpiffeId`]) are reported as
-/// `rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_))`, and
-/// rustls sends the peer a `certificate_unknown` alert: `CertificateError::Other`
-/// is the only certificate error that can carry this error for downcasting. Any
-/// other error means this side cannot verify; it is reported as
-/// `rustls::Error::Other(_)`, and rustls sends `handshake_failure`.
+/// # Handshake errors
+///
+/// The verifiers report a failure to rustls as a `rustls::Error`. A failure of the
+/// SPIFFE checks, or of this side, wraps this error in a `rustls::OtherError`. A
+/// path validation failure does not: it is reported with the rustls certificate
+/// error for it.
+///
+/// | Cause | `Error` variant | `rustls::Error` | Alert sent |
+/// | --- | --- | --- | --- |
+/// | The SPIFFE ID or X509-SVID leaf checks reject the peer's certificate | [`MissingSpiffeId`](Error::MissingSpiffeId), [`CertParse`](Error::CertParse), [`InvalidLeaf`](Error::InvalidLeaf) | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+/// | The peer's identity is not accepted | [`TrustDomainNotAllowed`](Error::TrustDomainNotAllowed), [`NoBundle`](Error::NoBundle), [`UnauthorizedSpiffeId`](Error::UnauthorizedSpiffeId) | `InvalidCertificate(CertificateError::Other(_))` | `certificate_unknown` |
+/// | This side cannot verify the peer | [`SourceClosed`](Error::SourceClosed), [`PendingRevision`](Error::PendingRevision), [`MaterialUnavailable`](Error::MaterialUnavailable) and any other variant | `Other(_)` | `handshake_failure` |
+/// | Path validation: a certificate is not correctly encoded | none | `InvalidCertificate(CertificateError::BadEncoding)` | `bad_certificate` |
+/// | Path validation: a certificate is expired or not yet valid | none | `InvalidCertificate` with `Expired`, `ExpiredContext { .. }` or `NotValidYetContext { .. }` | `certificate_expired` |
+/// | Path validation: no path to a bundle authority | none | `InvalidCertificate(CertificateError::UnknownIssuer)` | `unknown_ca` |
+/// | Path validation: a bad signature or an unsupported signature algorithm | none | `InvalidCertificate` with `BadSignature` or an `UnsupportedSignatureAlgorithm` variant | `decrypt_error` |
+/// | Path validation: an extended key usage does not allow the role | none | `InvalidCertificate` with `InvalidPurpose` or `InvalidPurposeContext { .. }` | `unsupported_certificate` |
+/// | Path validation: any other failure, such as a path longer than a `pathLenConstraint` allows | none | `InvalidCertificate(CertificateError::Other(_))` with a `rustls-webpki` payload | `certificate_unknown` |
+///
+/// `CertificateError::Other` is the only certificate error that can carry this
+/// error. The `rustls::Error` variant and the alert of the three rows that carry
+/// this error are stable. The path validation rows show the current mapping with
+/// `rustls` 0.23 and `rustls-webpki`. They are not covered by the stability policy
+/// and can change with those crates. A certificate that fails more than one check
+/// is reported by one of them; which one is not specified. To read why a peer was
+/// rejected, downcast the payload. The example handles peer rejections only; a
+/// failure on this side arrives as `rustls::Error::Other(_)`, whose payload
+/// downcasts the same way.
+///
+/// ```
+/// use rustls::{CertificateError, Error as TlsError};
+///
+/// /// Returns the `spiffe_rustls::Error` that rejected the peer, if any.
+/// fn peer_rejection(handshake_error: &TlsError) -> Option<&spiffe_rustls::Error> {
+///     let TlsError::InvalidCertificate(CertificateError::Other(other)) = handshake_error else {
+///         return None;
+///     };
+///     other.0.downcast_ref::<spiffe_rustls::Error>()
+/// }
+///
+/// fn log_rejection(handshake_error: &TlsError) {
+///     if let Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, error, .. }) =
+///         peer_rejection(handshake_error)
+///     {
+///         eprintln!("{spiffe_id} rejected: {}", error.reason());
+///     }
+/// }
+/// # use std::sync::Arc;
+/// # let trust_domain = spiffe::TrustDomain::new("example.org").unwrap();
+/// # let rejected = TlsError::InvalidCertificate(CertificateError::Other(rustls::OtherError(
+/// #     Arc::new(spiffe_rustls::Error::TrustDomainNotAllowed(trust_domain)),
+/// # )));
+/// # assert!(matches!(
+/// #     peer_rejection(&rejected),
+/// #     Some(spiffe_rustls::Error::TrustDomainNotAllowed(_))
+/// # ));
+/// # log_rejection(&rejected);
+/// # let not_ours = TlsError::InvalidCertificate(CertificateError::Other(rustls::OtherError(
+/// #     Arc::new(std::io::Error::other("rustls-webpki error")),
+/// # )));
+/// # assert!(peer_rejection(&not_ours).is_none());
+/// # let path = TlsError::InvalidCertificate(CertificateError::UnknownIssuer);
+/// # assert!(peer_rejection(&path).is_none());
+/// # let local = TlsError::Other(rustls::OtherError(Arc::new(spiffe_rustls::Error::SourceClosed)));
+/// # assert!(peer_rejection(&local).is_none());
+/// ```
+///
+/// A `CertificateError::Other` payload that is not an `Error`, such as a path
+/// longer than a `pathLenConstraint` allows, is a `rustls-webpki` error whose type
+/// follows the `rustls-webpki` version. It is not part of this crate's API.
+///
+/// With `spiffe-rustls-tokio`, the `rustls::Error` is the payload of its
+/// `Error::Rustls`.
 #[expect(clippy::error_impl_error, reason = "unfortunate public API")]
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
