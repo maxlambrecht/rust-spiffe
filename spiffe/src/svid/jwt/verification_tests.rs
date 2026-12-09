@@ -7,9 +7,9 @@ use base64ct::{Base64UrlUnpadded, Encoding as _};
 use openssl::bn::{BigNum, BigNumContext};
 use openssl::ec::{EcGroup, EcKey};
 use openssl::ecdsa::EcdsaSig;
-use openssl::hash::MessageDigest;
+use openssl::hash::{hash, MessageDigest};
 use openssl::nid::Nid;
-use openssl::pkey::{PKey, Private};
+use openssl::pkey::{PKey, Private, Public};
 use openssl::rsa::{Padding, Rsa};
 use openssl::sign::{RsaPssSaltlen, Signer, Verifier};
 use std::time::{Duration, UNIX_EPOCH};
@@ -102,10 +102,35 @@ impl Fixture {
         self.sign(JwtAlg::ES256, HEADER, &payload(exp, nbf))
     }
 
+    /// Runs the token through both entry points, the built-in backend and
+    /// [`OpenSslVerifier`], and asserts they classify it identically; returns
+    /// the built-in path's result.
     fn validate(&self, token: &str, nanos: u32) -> Result<JwtSvid, JwtSvidError> {
-        JwtSvid::parse_and_validate_with_clock(token, &self.bundles, &["audience"], || {
-            UNIX_EPOCH + Duration::new(u64::try_from(N).unwrap(), nanos)
-        })
+        let (builtin, through_verifier) = self.validate_both(token, nanos);
+        assert_entry_points_agree(&builtin, &through_verifier);
+        builtin
+    }
+
+    /// The same token through the built-in backend and `OpenSslVerifier`,
+    /// with the same clock reading for both.
+    fn validate_both(
+        &self,
+        token: &str,
+        nanos: u32,
+    ) -> (Result<JwtSvid, JwtSvidError>, Result<JwtSvid, JwtSvidError>) {
+        let seconds = u64::try_from(N).unwrap();
+        (
+            JwtSvid::parse_and_validate_with_clock(token, &self.bundles, &["audience"], || {
+                UNIX_EPOCH + Duration::new(seconds, nanos)
+            }),
+            JwtSvid::parse_and_validate_verified(
+                token,
+                &self.bundles,
+                &["audience"],
+                || UNIX_EPOCH + Duration::new(seconds, nanos),
+                Some(&OpenSslVerifier),
+            ),
+        )
     }
 }
 
@@ -131,6 +156,167 @@ fn assert_kind(result: Result<JwtSvid, JwtSvidError>, kind: JwtVerificationError
         panic!("expected {kind:?}, got {error:?}");
     };
     assert_eq!(error.kind(), kind);
+}
+
+/// Asserts the two entry points classified the token identically.
+///
+/// `Debug` is redacted on both paths: kind only, no backend text.
+fn assert_entry_points_agree(
+    builtin: &Result<JwtSvid, JwtSvidError>,
+    through_verifier: &Result<JwtSvid, JwtSvidError>,
+) {
+    match (builtin, through_verifier) {
+        (Ok(builtin), Ok(verified)) => {
+            assert_eq!(builtin.token(), verified.token());
+            assert_eq!(builtin.claims(), verified.claims());
+        }
+        (Err(builtin), Err(verified)) => assert_eq!(
+            format!("{builtin:?}"),
+            format!("{verified:?}"),
+            "entry points disagree"
+        ),
+        _ => panic!("entry points disagree: {builtin:?} vs {through_verifier:?}"),
+    }
+}
+
+/// A real verifier implementation, the way an embedder routing signatures
+/// through the system OpenSSL module would write one. `Fixture::validate`
+/// runs every case through it next to the built-in backend, so the two entry
+/// points are exercised against each other.
+struct OpenSslVerifier;
+
+impl OpenSslVerifier {
+    fn digest(algorithm: JwtAlg) -> MessageDigest {
+        match algorithm {
+            JwtAlg::ES256 | JwtAlg::RS256 | JwtAlg::PS256 => MessageDigest::sha256(),
+            JwtAlg::ES384 | JwtAlg::RS384 | JwtAlg::PS384 => MessageDigest::sha384(),
+            // RS512 and PS512 in practice; ES512 never reaches the verifier.
+            _ => MessageDigest::sha512(),
+        }
+    }
+
+    fn component(jwk: &serde_json::Value, field: &str) -> Result<Vec<u8>, JwtSignatureError> {
+        let encoded = jwk
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                JwtSignatureError::invalid_key(format!("JWK field {field} is missing"))
+            })?;
+        Base64UrlUnpadded::decode_vec(encoded).map_err(JwtSignatureError::invalid_key)
+    }
+
+    fn verify_ec(
+        algorithm: JwtAlg,
+        jwk: &serde_json::Value,
+        signed_bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<(), JwtSignatureError> {
+        let (nid, width) = match algorithm {
+            JwtAlg::ES256 => (Nid::X9_62_PRIME256V1, 32),
+            JwtAlg::ES384 => (Nid::SECP384R1, 48),
+            _ => {
+                return Err(JwtSignatureError::unsupported_algorithm(
+                    "unsupported algorithm",
+                ))
+            }
+        };
+        let x = BigNum::from_slice(&Self::component(jwk, "x")?)
+            .map_err(JwtSignatureError::invalid_key)?;
+        let y = BigNum::from_slice(&Self::component(jwk, "y")?)
+            .map_err(JwtSignatureError::invalid_key)?;
+        let group = EcGroup::from_curve_name(nid).map_err(JwtSignatureError::invalid_key)?;
+        let key = EcKey::from_public_key_affine_coordinates(&group, &x, &y)
+            .map_err(JwtSignatureError::invalid_key)?;
+        let (r, s) = signature.split_at(width);
+        let signature = EcdsaSig::from_private_components(
+            BigNum::from_slice(r).map_err(JwtSignatureError::invalid_signature)?,
+            BigNum::from_slice(s).map_err(JwtSignatureError::invalid_signature)?,
+        )
+        .map_err(JwtSignatureError::invalid_signature)?;
+        let digest = hash(Self::digest(algorithm), signed_bytes)
+            .map_err(JwtSignatureError::invalid_signature)?;
+        if signature
+            .verify(&digest, &key)
+            .map_err(JwtSignatureError::invalid_signature)?
+        {
+            Ok(())
+        } else {
+            Err(JwtSignatureError::invalid_signature(
+                "signature does not verify",
+            ))
+        }
+    }
+
+    fn verify_rsa(
+        algorithm: JwtAlg,
+        jwk: &serde_json::Value,
+        signed_bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<(), JwtSignatureError> {
+        let digest = Self::digest(algorithm);
+        let n = BigNum::from_slice(&Self::component(jwk, "n")?)
+            .map_err(JwtSignatureError::invalid_key)?;
+        let e = BigNum::from_slice(&Self::component(jwk, "e")?)
+            .map_err(JwtSignatureError::invalid_key)?;
+        let key = PKey::<Public>::from_rsa(
+            Rsa::from_public_components(n, e).map_err(JwtSignatureError::invalid_key)?,
+        )
+        .map_err(JwtSignatureError::invalid_key)?;
+        let mut verifier = Verifier::new(digest, &key).map_err(JwtSignatureError::invalid_key)?;
+        if matches!(algorithm, JwtAlg::PS256 | JwtAlg::PS384 | JwtAlg::PS512) {
+            verifier
+                .set_rsa_padding(Padding::PKCS1_PSS)
+                .map_err(JwtSignatureError::invalid_key)?;
+            verifier
+                .set_rsa_mgf1_md(digest)
+                .map_err(JwtSignatureError::invalid_key)?;
+            verifier
+                .set_rsa_pss_saltlen(RsaPssSaltlen::DIGEST_LENGTH)
+                .map_err(JwtSignatureError::invalid_key)?;
+        }
+        verifier
+            .update(signed_bytes)
+            .map_err(JwtSignatureError::invalid_signature)?;
+        if verifier
+            .verify(signature)
+            .map_err(JwtSignatureError::invalid_signature)?
+        {
+            Ok(())
+        } else {
+            Err(JwtSignatureError::invalid_signature(
+                "signature does not verify",
+            ))
+        }
+    }
+}
+
+impl JwtSignatureVerifier for OpenSslVerifier {
+    fn verify_signature(
+        &self,
+        algorithm: JwtAlg,
+        authority: &JwtAuthority,
+        signed_bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<(), JwtSignatureError> {
+        let jwk: serde_json::Value =
+            serde_json::from_slice(authority.jwk_json()).map_err(JwtSignatureError::invalid_key)?;
+        match algorithm {
+            JwtAlg::ES256 | JwtAlg::ES384 => {
+                Self::verify_ec(algorithm, &jwk, signed_bytes, signature)
+            }
+            JwtAlg::RS256
+            | JwtAlg::RS384
+            | JwtAlg::RS512
+            | JwtAlg::PS256
+            | JwtAlg::PS384
+            | JwtAlg::PS512 => Self::verify_rsa(algorithm, &jwk, signed_bytes, signature),
+            // ES512 is rejected by the shared policy before the verifier
+            // runs; the arm keeps this implementation safe to call directly.
+            _ => Err(JwtSignatureError::unsupported_algorithm(
+                "ES512 is not supported",
+            )),
+        }
+    }
 }
 
 #[test]

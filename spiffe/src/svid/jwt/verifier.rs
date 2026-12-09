@@ -49,11 +49,11 @@ use crate::bundle::jwt::JwtAuthority;
 ///                 // the algorithm's EVP verify over signed_bytes and the raw
 ///                 // R || S signature
 /// #               let _ = (authority, signed_bytes, signature);
-/// #               Err(JwtSignatureError::new("not implemented"))
+/// #               Err(JwtSignatureError::invalid_signature("not implemented"))
 ///             }
 ///             // Reject every other algorithm instead of accepting the
 ///             // token: a verifier must fail closed.
-///             _ => Err(JwtSignatureError::new("unsupported algorithm")),
+///             _ => Err(JwtSignatureError::unsupported_algorithm("unsupported algorithm")),
 ///         }
 ///     }
 /// }
@@ -90,9 +90,10 @@ pub trait JwtSignatureVerifier {
     ///
     /// # Errors
     ///
-    /// Return [`JwtSignatureError`] when the signature does not verify or the
-    /// authority key cannot be used. Both reject the token; the distinction is
-    /// diagnostic only.
+    /// Return [`JwtSignatureError`] when the signature does not verify, the
+    /// algorithm is unsupported, or the authority key cannot be used, wrapping
+    /// the backend's own error with the matching constructor. Every kind
+    /// rejects the token; the distinction is diagnostic only.
     fn verify_signature(
         &self,
         algorithm: JwtAlg,
@@ -102,26 +103,75 @@ pub trait JwtSignatureVerifier {
     ) -> Result<(), JwtSignatureError>;
 }
 
+/// What made a [`JwtSignatureVerifier`] fail.
+///
+/// Every kind rejects the token; the distinction is diagnostic. Only
+/// [`InvalidSignature`] classifies the
+/// [`InvalidToken`](super::JwtSvidError::InvalidToken) error reported by
+/// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier)
+/// as [`InvalidSignature`](super::JwtVerificationErrorKind::InvalidSignature);
+/// the other kinds report [`Other`](super::JwtVerificationErrorKind::Other),
+/// because a verifier that rejects the algorithm or the key has not seen a
+/// forged signature.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum JwtSignatureErrorKind {
+    /// The signature does not verify with the authority key.
+    InvalidSignature,
+    /// The verifier does not support the token's algorithm.
+    UnsupportedAlgorithm,
+    /// The authority key cannot be used.
+    InvalidKey,
+}
+
 /// The failure reported by a [`JwtSignatureVerifier`].
 ///
-/// Wrap the backend's own error with [`Self::new`]; spiffe keeps it as the
+/// Wrap the backend's own error with the constructor matching the failure:
+/// [`invalid_signature`](Self::invalid_signature),
+/// [`unsupported_algorithm`](Self::unsupported_algorithm) or
+/// [`invalid_key`](Self::invalid_key). spiffe keeps it as the
 /// [`source`](std::error::Error::source) of the
 /// [`InvalidToken`](super::JwtSvidError::InvalidToken) error reported by
 /// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier),
-/// classified as [`InvalidSignature`](super::JwtVerificationErrorKind::InvalidSignature),
 /// so callers can inspect it. `Display` and `Debug` print nothing beyond the
 /// failure itself: the backend error text is not written by this crate and may
 /// quote token bytes.
 pub struct JwtSignatureError {
+    kind: JwtSignatureErrorKind,
     source: Box<dyn StdError + Send + Sync + 'static>,
 }
 
 impl JwtSignatureError {
-    /// Wraps the backend error that made the signature check fail.
-    pub fn new(source: impl Into<Box<dyn StdError + Send + Sync + 'static>>) -> Self {
+    /// Wraps the backend error for a signature that does not verify.
+    pub fn invalid_signature(source: impl Into<Box<dyn StdError + Send + Sync + 'static>>) -> Self {
+        Self::new_kind(JwtSignatureErrorKind::InvalidSignature, source)
+    }
+
+    /// Wraps the backend error for an algorithm the verifier does not support.
+    pub fn unsupported_algorithm(
+        source: impl Into<Box<dyn StdError + Send + Sync + 'static>>,
+    ) -> Self {
+        Self::new_kind(JwtSignatureErrorKind::UnsupportedAlgorithm, source)
+    }
+
+    /// Wraps the backend error for an authority key that cannot be used.
+    pub fn invalid_key(source: impl Into<Box<dyn StdError + Send + Sync + 'static>>) -> Self {
+        Self::new_kind(JwtSignatureErrorKind::InvalidKey, source)
+    }
+
+    fn new_kind(
+        kind: JwtSignatureErrorKind,
+        source: impl Into<Box<dyn StdError + Send + Sync + 'static>>,
+    ) -> Self {
         Self {
+            kind,
             source: source.into(),
         }
+    }
+
+    /// The failure category.
+    pub const fn kind(&self) -> JwtSignatureErrorKind {
+        self.kind
     }
 }
 
