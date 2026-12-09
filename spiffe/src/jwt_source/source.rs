@@ -348,12 +348,25 @@ impl Inner {
         self.recreate_client_inner().await
     }
 
-    /// Recreates the cached client and stores it atomically.
+    /// Replaces `failed` with a new cached client, stored atomically.
     ///
-    /// This method should be called when the cached client fails or becomes invalid.
-    /// It serializes creation to avoid concurrent recreation.
-    pub(super) async fn recreate_client(&self) -> Result<Arc<WorkloadApiClient>, JwtSourceError> {
+    /// This method should be called when `failed` returned a retryable error.
+    /// It serializes creation to avoid concurrent recreation: if another task
+    /// already replaced `failed` while this one waited, the cached replacement
+    /// is returned instead of building another client.
+    pub(super) async fn recreate_client(
+        &self,
+        failed: &Arc<WorkloadApiClient>,
+    ) -> Result<Arc<WorkloadApiClient>, JwtSourceError> {
         let _guard = self.client_creation_mutex.lock().await;
+
+        let cached = self.cached_client.load();
+        if let Some(client) = cached.as_ref() {
+            if !Arc::ptr_eq(client, failed) {
+                return Ok(Arc::clone(client));
+            }
+        }
+
         self.recreate_client_inner().await
     }
 
@@ -808,7 +821,7 @@ impl JwtSource {
             Err(e) if is_retryable_jwt_fetch_error(&e) => {
                 debug!("JWT-SVID fetch failed with retryable Workload API error; recreating client and retrying once: error={}", error_chain(&e));
                 self.assert_open()?; // Check if closed before retry
-                let new_client = self.inner.recreate_client().await?;
+                let new_client = self.inner.recreate_client(&client).await?;
                 new_client
                     .fetch_first_jwt_svid(audience, spiffe_id)
                     .await
@@ -1661,6 +1674,58 @@ mod tests {
         ));
         assert_eq!(test_source.factory_calls.load(Ordering::SeqCst), 2);
         assert_eq!(test_source.fetch_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_fetch_retries_share_one_replacement_client() {
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        // Holds both fetches on the first client until both have reached it,
+        // so both fail on it before either retries.
+        let first_client_gate = Arc::new(tokio::sync::Barrier::new(2));
+
+        let make_client: ClientFactory = {
+            let factory_calls = Arc::clone(&factory_calls);
+            Arc::new(move || {
+                let client_index = factory_calls.fetch_add(1, Ordering::SeqCst);
+                let gate = Arc::clone(&first_client_gate);
+                let hook: JwtFetchTestHook = Arc::new(move |_audience, _spiffe_id| {
+                    let gate = Arc::clone(&gate);
+                    Box::pin(async move {
+                        if client_index == 0 {
+                            gate.wait().await;
+                            FetchOutcome::Unavailable.into_result()
+                        } else {
+                            FetchOutcome::Ok.into_result()
+                        }
+                    })
+                });
+                Box::pin(async move {
+                    Ok(WorkloadApiClient::new_with_jwt_fetch_hook(
+                        Endpoint::parse("tcp://127.0.0.1:1").unwrap(),
+                        hook,
+                    ))
+                })
+            })
+        };
+
+        let source = JwtSource::new_for_test_with_client_factory(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            make_client,
+        );
+        let spiffe_id = SpiffeId::new("spiffe://example.org/service").unwrap();
+
+        let (first, second) = tokio::join!(
+            source.fetch_jwt_svid_for(["aud1"], &spiffe_id),
+            source.fetch_jwt_svid_for(["aud1"], &spiffe_id),
+        );
+
+        first.expect("first fetch should succeed on the replacement client");
+        second.expect("second fetch should succeed on the replacement client");
+        // The original client plus exactly one replacement.
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 2);
     }
 
     /// Trust domain present but no JWT keys (e.g. empty JWKS) — not sufficient for `is_healthy`.
