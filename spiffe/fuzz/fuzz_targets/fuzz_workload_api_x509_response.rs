@@ -29,6 +29,7 @@ fuzz_target!(|data: &[u8]| {
         assert_same(&results.context, &again.context);
         assert_same(&results.context_update, &again.context_update);
         assert_eq!(results.empty_bundle_targets, again.empty_bundle_targets);
+        assert_eq!(results.empty_svid_targets, again.empty_svid_targets);
 
         // Every parser checks the same required fields and parses every entry.
         assert_eq!(results.default_svid.is_ok(), results.svids.is_ok());
@@ -51,7 +52,8 @@ fuzz_target!(|data: &[u8]| {
             );
         }
 
-        // X509Source sees the same outcome; it only learns more about an empty bundle.
+        // X509Source sees the same outcome; it only learns more about an empty bundle,
+        // certificate or key.
         assert_same(&results.context_update, &results.context);
         if let (Err(update), Err(direct)) = (&results.context_update, &results.context) {
             assert_eq!(update.to_string(), direct.to_string());
@@ -60,6 +62,14 @@ fuzz_target!(|data: &[u8]| {
         // every held SVID's when its leaf can't be read.
         if let Some(targets) = &results.empty_bundle_targets {
             assert!(!targets.trust_domains.is_empty() || targets.held_svids);
+        }
+        // So does an empty certificate or key: an identity it names, or every held SVID
+        // when it names none.
+        if let Some(targets) = &results.empty_svid_targets {
+            assert!(!targets.spiffe_ids.is_empty() || targets.held_svids);
+        }
+        if results.empty_bundle_targets.is_some() || results.empty_svid_targets.is_some() {
+            assert!(results.context_update.is_err());
         }
     }
 

@@ -87,7 +87,8 @@ that isn't reachable yet is still retried.
   Code that waits for updates may see a revision whose selected SVID didn't change.
 * New: `X509SourceState::last_rejection()` and `consecutive_rejections()`, and the same
   on `JwtSourceState`, report Workload API responses the source rejected. A rejection
-  keeps the current material, except an empty bundle value (see below). Alert on them, or on
+  keeps the current material, except an empty bundle, certificate or key value (see
+  below). Alert on them, or on
   the `update_rejected` metric, which now counts every rejected response, including one
   the client could not parse; `is_healthy()` doesn't look at them.
 * Metrics (`MetricsErrorKind`) record one kind per event, and some events moved to a
@@ -138,6 +139,31 @@ stays open instead of reconnecting. SPIRE builds the field from the local bundle
 authorities, which are not empty in normal operation, so this affects only
 non-conforming servers. Malformed and over-limit responses, and an empty `svids` list,
 still keep the last accepted material.
+
+### An empty X.509-SVID certificate or key drops that SVID
+
+For the same reason, `X509Source` no longer keeps an SVID after an `X509SVIDResponse` in
+which the SVID for that identity has an empty `x509_svid` (certificate chain) or
+`x509_svid_key`. The response is still rejected (`last_rejection()` reports
+`MissingRequiredField` for `X509SVID.x509_svid` or `X509SVID.x509_svid_key`, or for
+`X509SVID.bundle` if an SVID's bundle is empty too), but the source removes the held SVIDs
+with the SPIFFE ID of that SVID's leaf certificate, read as X.509-SVID parsing reads it,
+and with the one its `spiffe_id` names. If neither can be read, every held SVID is
+removed. Until a valid complete response arrives:
+
+* a configured picker selects among the SVIDs left; without a picker, `svid()` returns
+  `NoSuitableSvid` if the selected SVID was removed, instead of promoting another
+  identity;
+* `spiffe-rustls` configurations whose SVID was removed stop presenting it, and new
+  handshakes fail;
+* `is_healthy()` returns `false` if no SVID is selected;
+* the revision advances with an update notification.
+
+The bundles and the other SVIDs are kept, and a withdrawal stays in place. As for an empty
+bundle, the rejection is recorded as `UpdateRejected` and the stream stays open (before,
+it reconnected), and an SVID with both an empty bundle and an empty key drops both in one
+revision. SPIRE always sends the certificate and key, so this affects only non-conforming
+servers.
 
 ### An empty JWT bundle map or value drops those JWT bundles
 

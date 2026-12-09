@@ -7,7 +7,7 @@ use crate::bundle::BundleSource;
 use crate::cert::Certificate;
 use crate::prelude::{info, warn};
 use crate::svid::SvidSource;
-use crate::workload_api::client::{EmptySvidBundleTargets, X509_SVID_BUNDLE_FIELD};
+use crate::workload_api::client::{EmptySvidBundleTargets, EmptyValueTargets};
 use crate::workload_api::supervisor_common::{
     assert_time_driver, with_initial_deadline, ClientConfig, ClientSetup, SourceOwner,
     SupervisorTask,
@@ -196,7 +196,14 @@ impl X509SourceUpdates {
 /// source then holds empty bundles for them, so peers of those trust domains fail validation
 /// until a valid complete response arrives. If the leaf is not one X.509-SVID parsing
 /// accepts (the private key aside), the bundles of all held SVIDs' trust domains are dropped
-/// too. The rest of the response, including its `federated_bundles`, is not applied. Read
+/// too. A response whose SVID has an empty `x509_svid` or `x509_svid_key` is rejected the
+/// same way and drops the held SVIDs it may replace: those with the SPIFFE ID of that SVID's
+/// leaf certificate or the one its `spiffe_id` names, or every held SVID if neither can be
+/// read. A configured picker then selects among the SVIDs left; without one,
+/// [`X509Source::svid`] returns `NoSuitableSvid` if the selected SVID was dropped, until a
+/// valid complete response arrives. [`X509Context::default_svid`] still names the first
+/// remaining SVID, so present [`X509Source::svid`], not `context().default_svid()`. The rest of the response, including its
+/// `federated_bundles`, is not applied, and the held bundles stay. Read
 /// [`X509Source::state`] to see the latest rejection and count since the last accepted
 /// response, including when the material revision stays the same.
 ///
@@ -225,7 +232,7 @@ pub struct X509Source {
 /// One coherent authoritative X.509 observation, including final state after closure.
 ///
 /// The revision changes on accepted material changes, withdrawal, recovery, and a rejected
-/// empty SVID bundle that drops permitted authorities. Other rejections change only the
+/// empty SVID bundle, certificate or key that drops permitted material. Other rejections change only the
 /// diagnostics, at the same revision. Diagnostics clear on any accepted response. Closure
 /// is separate: `context()` and `svid()` describe final permission, while source getters
 /// additionally reject closure. Previously acquired credentials remain caller-owned.
@@ -258,7 +265,9 @@ impl X509SourceState {
     ///
     /// Most rejections keep the last accepted material. An empty SVID bundle
     /// ([`X509UpdateRejection::MissingRequiredField`] for `X509SVID.bundle`) also drops the
-    /// bundle of that SVID's trust domain; see [`X509UpdateRejection`].
+    /// bundle of that SVID's trust domain, and an empty SVID certificate or key (for
+    /// `X509SVID.x509_svid` or `X509SVID.x509_svid_key`) drops the held SVID it replaces;
+    /// see [`X509UpdateRejection`].
     pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
         self.last_rejection
     }
@@ -464,8 +473,8 @@ impl X509Source {
     /// SVIDs or bundle authorities does not notify. The initial sync does not trigger a
     /// notification, and neither do re-deliveries of unchanged material (e.g. on reconnect
     /// after a dropped stream or agent restart). A byte-identical valid response following
-    /// withdrawal restores permission and advances the sequence. An empty SVID bundle that
-    /// drops permitted authorities also advances it.
+    /// withdrawal restores permission and advances the sequence. An empty SVID bundle,
+    /// certificate or key that drops permitted material also advances it.
     /// Observe rejection diagnostics through [`Self::state`]. Diagnostic changes alone leave
     /// this sequence unchanged.
     ///
@@ -502,7 +511,8 @@ impl X509Source {
     /// malformed or over-limit update keeps the last accepted material. An empty SVID bundle
     /// for the selected SVID's trust domain drops that bundle, so this method then returns
     /// `false` until a valid complete response arrives; one for another trust domain doesn't
-    /// change the result. Use
+    /// change the result. An empty SVID certificate or key that drops the selected SVID
+    /// also makes it return `false`. Use
     /// [`X509SourceState::last_rejection`] and [`X509SourceState::consecutive_rejections`] to
     /// alert on rejected updates.
     ///
@@ -967,6 +977,56 @@ pub(super) enum ApplyUpdateResult {
     Unchanged,
 }
 
+/// What a rejected response with empty required values dropped from the held material,
+/// permitted or hidden by a withdrawal.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct EmptyValueDrops {
+    /// Whether held SVIDs were removed.
+    svids: bool,
+    /// Whether held bundle authorities were dropped.
+    bundles: bool,
+}
+
+impl EmptyValueDrops {
+    /// Whether held SVIDs were removed.
+    pub(super) const fn svids(self) -> bool {
+        self.svids
+    }
+
+    /// Whether held bundle authorities were dropped.
+    pub(super) const fn bundles(self) -> bool {
+        self.bundles
+    }
+
+    /// Whether held material was dropped.
+    pub(super) const fn any(self) -> bool {
+        self.svids || self.bundles
+    }
+}
+
+/// `ctx`'s bundle set with the bundles `targets` names replaced by empty ones, or `None`
+/// when none of them holds an authority.
+fn emptied_bundles(ctx: &X509Context, targets: &EmptySvidBundleTargets) -> Option<X509BundleSet> {
+    let held = ctx.bundle_set();
+    let mut bundles = held.as_ref().clone();
+    let mut dropped = false;
+    let held_svid_domains = ctx
+        .svids()
+        .iter()
+        .filter(|_| targets.includes_held_svids())
+        .map(|svid| svid.spiffe_id().trust_domain());
+    for trust_domain in targets.trust_domains().iter().chain(held_svid_domains) {
+        if held
+            .get_ref(trust_domain)
+            .is_some_and(|bundle| !bundle.authorities().is_empty())
+        {
+            bundles.add_bundle(X509Bundle::new(trust_domain.clone()));
+            dropped = true;
+        }
+    }
+    dropped.then_some(bundles)
+}
+
 fn unix_timestamp_now() -> Option<i64> {
     let duration = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(duration.as_secs()).ok()
@@ -1054,54 +1114,76 @@ impl Inner {
         Ok(ApplyUpdateResult::Applied)
     }
 
-    /// Rejects a response with an empty `X509SVID.bundle` and drops the bundles it was for.
+    /// Rejects a response with an empty `X509SVID.bundle`, `X509SVID.x509_svid` or
+    /// `X509SVID.x509_svid_key`, and drops the held SVIDs and bundles those values replace.
     ///
-    /// The field is required (Workload API §5.1), so the response is reported as rejected
-    /// (§4.5: report an error and discard the message). Previously received values must not be
-    /// retained after an empty value (§4.4), so the held bundle of each trust domain in
-    /// `targets` becomes an empty bundle until a valid complete response, whether it is a held
-    /// SVID's trust domain or only a federated one. The targets are the trust domains of the
-    /// leaf certificates of the entries whose bundle arrived empty, which key the bundle on
-    /// the accepted path, and the ones their `spiffe_id` fields name. When a leaf is not
-    /// valid, the trust domains of all held SVIDs are targets too. A target the source holds no
-    /// bundle for gets none. The rest of the response is not adopted: the held SVIDs and other
-    /// bundles stay. Dropping permitted authorities advances the revision and notifies. A
-    /// withdrawal stays in place: an empty bundle does not reauthorize, and the authorities it
-    /// hid are dropped without a new revision.
+    /// The fields are required (Workload API §5.1), so the response is reported as rejected
+    /// (§4.5: report an error and discard the message), with the field direct callers see.
+    /// Previously received values must not be retained after an empty value (§4.4):
     ///
-    /// Returns whether held authorities were dropped, permitted or hidden by a withdrawal.
-    pub(super) fn reject_empty_svid_bundle(&self, targets: &EmptySvidBundleTargets) -> bool {
+    /// - An empty `bundle` makes the held bundle of each trust domain in its targets an empty
+    ///   bundle until a valid complete response, whether it is a held SVID's trust domain or
+    ///   only a federated one. The targets are the trust domains of the leaf certificates of
+    ///   the entries whose bundle arrived empty, which key the bundle on the accepted path,
+    ///   and the ones their `spiffe_id` fields name. When a leaf is not valid, the trust
+    ///   domains of all held SVIDs are targets too. A target the source holds no bundle for
+    ///   gets none.
+    /// - An empty `x509_svid` or `x509_svid_key` removes every held SVID whose SPIFFE ID is
+    ///   in its targets: the SPIFFE IDs of the entries' leaf certificates, read as the
+    ///   accepted path reads them, and of their `spiffe_id` fields. When an entry has neither,
+    ///   every held SVID is removed. The picker then selects among the SVIDs left; without a
+    ///   picker, the selection stays only if the selected SVID is left, since another SVID
+    ///   is not the agent's default.
+    ///
+    /// Both drops are computed from the held material and published together. The rest of
+    /// the response is not adopted: the other SVIDs and bundles stay. Dropping permitted
+    /// material advances the revision once and notifies. A withdrawal stays in place: an
+    /// empty value does not reauthorize, and the material it hid is dropped without a new
+    /// revision.
+    pub(super) fn reject_empty_values(&self, targets: &EmptyValueTargets) -> EmptyValueDrops {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(X509UpdateRejection::MissingRequiredField {
-            field: X509_SVID_BUNDLE_FIELD,
+            field: targets.field(),
         });
         rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
-        let held = current.ctx.bundle_set();
-        let mut bundles = held.as_ref().clone();
-        let mut dropped = false;
-        let held_svid_domains = current
-            .ctx
-            .svids()
-            .iter()
-            .filter(|_| targets.includes_held_svids())
-            .map(|svid| svid.spiffe_id().trust_domain());
-        for trust_domain in targets.trust_domains().iter().chain(held_svid_domains) {
-            if held
-                .get_ref(trust_domain)
-                .is_some_and(|bundle| !bundle.authorities().is_empty())
-            {
-                bundles.add_bundle(X509Bundle::new(trust_domain.clone()));
-                dropped = true;
-            }
+
+        let held_svids = current.ctx.svids();
+        let svids: Vec<Arc<X509Svid>> = match targets.svids() {
+            Some(dropped) => held_svids
+                .iter()
+                .filter(|svid| !dropped.contains(svid.spiffe_id()))
+                .cloned()
+                .collect(),
+            None => held_svids.to_vec(),
+        };
+        let svids_dropped = svids.len() != held_svids.len();
+        let emptied = targets
+            .bundles()
+            .and_then(|dropped| emptied_bundles(&current.ctx, dropped));
+        let drops = EmptyValueDrops {
+            svids: svids_dropped,
+            bundles: emptied.is_some(),
+        };
+        if drops.any() {
+            let bundles = emptied.map_or_else(|| Arc::clone(current.ctx.bundle_set()), Arc::new);
+            rejected.ctx = Arc::new(X509Context::new(svids, bundles));
         }
-        if dropped {
-            rejected.ctx = Arc::new(X509Context::new(
-                current.ctx.svids().iter().cloned(),
-                bundles,
-            ));
+        if svids_dropped {
+            rejected.selected = match self.svid_picker.as_deref() {
+                Some(picker) => select_svid(&rejected.ctx, Some(picker)),
+                // Another SVID is not the agent's default.
+                None => current
+                    .selected
+                    .clone()
+                    .filter(|selected| rejected.ctx.svids().contains(selected)),
+            };
+            rejected.expiry_unix = rejected
+                .selected
+                .as_ref()
+                .map_or(0, |svid| svid.expiry_unix());
         }
-        let notify = dropped && current.withdrawal.is_none();
+        let notify = drops.any() && current.withdrawal.is_none();
         if notify {
             rejected.revision += 1;
         }
@@ -1109,7 +1191,7 @@ impl Inner {
         if notify {
             self.notify_update();
         }
-        dropped
+        drops
     }
 
     pub(super) fn publish_rejection(&self, reason: X509UpdateRejection) {
@@ -1246,6 +1328,8 @@ impl BundleSource for X509Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workload_api::client::EmptySvidTargets;
+    use crate::SpiffeId;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -2604,6 +2688,103 @@ mod tests {
         Arc::new(X509Context::new(local.svids().iter().cloned(), bundles))
     }
 
+    /// Rejects an empty `X509SVID.bundle` for `targets`; returns whether authorities dropped.
+    fn reject_empty_bundle(source: &X509Source, targets: &EmptySvidBundleTargets) -> bool {
+        let targets = EmptyValueTargets::new("X509SVID.bundle", Some(targets.clone()), None);
+        let drops = source.inner.reject_empty_values(&targets);
+        assert!(!drops.svids);
+        drops.bundles
+    }
+
+    /// Rejects an empty `X509SVID.x509_svid_key` naming `spiffe_ids`, or every held SVID.
+    fn reject_empty_key(source: &X509Source, spiffe_ids: Option<&[&str]>) -> EmptyValueDrops {
+        let svids = spiffe_ids.map_or_else(EmptySvidTargets::held_svids_only, |ids| {
+            EmptySvidTargets::new(
+                ids.iter().map(|id| SpiffeId::new(id).unwrap()).collect(),
+                false,
+            )
+        });
+        source.inner.reject_empty_values(&EmptyValueTargets::new(
+            "X509SVID.x509_svid_key",
+            None,
+            Some(svids),
+        ))
+    }
+
+    #[test]
+    fn empty_key_drops_the_named_svids_once() {
+        let source = X509Source::new_for_test(
+            test_x509_context(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        let held = source.svid().unwrap().spiffe_id().to_string();
+
+        // An identity the source doesn't hold drops nothing.
+        let drops = reject_empty_key(&source, Some(&["spiffe://example.org/unheld"]));
+        assert!(!drops.any());
+        assert_eq!(source.state().revision(), 0);
+        source.svid().unwrap();
+
+        assert_eq!(
+            reject_empty_key(&source, Some(&[&held])),
+            EmptyValueDrops {
+                svids: true,
+                bundles: false
+            }
+        );
+        let state = source.state();
+        assert_eq!(state.revision(), 1);
+        assert_eq!(source.updated().last(), 1);
+        assert_eq!(state.context().unwrap().svids(), []);
+        assert!(matches!(state.svid(), Err(X509SourceError::NoSuitableSvid)));
+        assert_eq!(local_authorities(&source.inner.snapshot.load()), 1);
+
+        // A repeat finds nothing left to drop. Every rejection counts.
+        assert!(!reject_empty_key(&source, None).any());
+        let state = source.state();
+        assert_eq!((state.revision(), state.consecutive_rejections()), (1, 3));
+        assert_eq!(
+            state.last_rejection(),
+            Some(X509UpdateRejection::MissingRequiredField {
+                field: "X509SVID.x509_svid_key"
+            })
+        );
+    }
+
+    #[test]
+    fn empty_key_under_withdrawal_drops_the_hidden_svid_without_a_revision() {
+        let initial = test_x509_context();
+        let source = X509Source::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+
+        assert!(reject_empty_key(&source, None).svids);
+        let held = source.inner.snapshot.load_full();
+        assert_eq!(held.ctx.svids(), []);
+        assert!(held.selected.is_none());
+        assert_eq!(held.revision, 1);
+        assert!(held.withdrawal.is_some());
+        source.svid().unwrap_err();
+
+        // A valid complete response reauthorizes and restores it.
+        assert_eq!(
+            source.inner.apply_update(Arc::clone(&initial)).unwrap(),
+            ApplyUpdateResult::Applied
+        );
+        let state = source.state();
+        assert_eq!(state.revision(), 2);
+        assert!(state.withdrawal().is_none());
+        source.svid().unwrap();
+    }
+
     #[test]
     fn empty_svid_bundle_reports_whether_authorities_were_dropped() {
         let source = X509Source::new_for_test(
@@ -2613,14 +2794,16 @@ mod tests {
             None,
             None,
         );
-        assert!(source
-            .inner
-            .reject_empty_svid_bundle(&EmptySvidBundleTargets::held_svids_only()));
+        assert!(reject_empty_bundle(
+            &source,
+            &EmptySvidBundleTargets::held_svids_only()
+        ));
         assert_eq!(local_authorities(&source.inner.snapshot.load()), 0);
         // A repeat finds the bundle already empty.
-        assert!(!source
-            .inner
-            .reject_empty_svid_bundle(&EmptySvidBundleTargets::held_svids_only()));
+        assert!(!reject_empty_bundle(
+            &source,
+            &EmptySvidBundleTargets::held_svids_only()
+        ));
         assert_eq!(source.state().revision(), 1);
         assert_eq!(source.state().consecutive_rejections(), 2);
     }
@@ -2639,9 +2822,10 @@ mod tests {
 
         // The hidden authorities are dropped (and reported), but nothing permitted changed,
         // so the revision stays.
-        assert!(source
-            .inner
-            .reject_empty_svid_bundle(&EmptySvidBundleTargets::held_svids_only()));
+        assert!(reject_empty_bundle(
+            &source,
+            &EmptySvidBundleTargets::held_svids_only()
+        ));
         let held = source.inner.snapshot.load_full();
         assert_eq!(local_authorities(&held), 0);
         assert_eq!(held.revision, 1);
@@ -2675,7 +2859,7 @@ mod tests {
                 None,
                 None,
             );
-            let dropped = source.inner.reject_empty_svid_bundle(&named);
+            let dropped = reject_empty_bundle(&source, &named);
             let held = source.inner.snapshot.load_full();
             assert_eq!(local_authorities(&held), local_left, "{named:?}");
             assert_eq!(authorities(&held, "other.org"), other_left, "{named:?}");
@@ -2721,12 +2905,10 @@ mod tests {
         let other_peer = [fixture("leaf-other"), fixture("intermediate-b")];
         verify_chain(&other_peer, &source, &options).unwrap();
 
-        assert!(source
-            .inner
-            .reject_empty_svid_bundle(&EmptySvidBundleTargets::new(
-                vec![TrustDomain::new("other.org").unwrap()],
-                false,
-            )));
+        assert!(reject_empty_bundle(
+            &source,
+            &EmptySvidBundleTargets::new(vec![TrustDomain::new("other.org").unwrap()], false,)
+        ));
         let error = verify_chain(&other_peer, &source, &options).unwrap_err();
         assert!(matches!(error, X509SvidError::InvalidChain(_)), "{error:?}");
         verify_chain(&local_peer, &source, &options).unwrap();

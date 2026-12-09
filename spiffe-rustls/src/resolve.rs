@@ -192,7 +192,9 @@ impl TlsStatusSnapshot {
     /// publishes a new revision (see [`spiffe::x509_source::X509UpdateRejection`]).
     /// That material stays available, also without federated bundles: verifiers reject
     /// each peer of that trust domain with [`Error::NoBundle`], and the SVID is
-    /// still presented.
+    /// still presented. An SVID with an empty certificate or key drops that SVID
+    /// instead; if it was the presented one, the material is unavailable until a valid
+    /// response, as when it expires.
     pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
         self.last_rejection
     }

@@ -20,7 +20,9 @@
 //! and material. A response whose SVID has an empty `bundle` is rejected and drops the held
 //! bundles of the trust domains of that SVID's leaf certificate and `spiffe_id`, as the
 //! Workload API requires for empty values, so peers of those trust domains fail validation
-//! until a valid complete response arrives.
+//! until a valid complete response arrives. A response whose SVID has an empty certificate
+//! or key is rejected and drops the held SVIDs with the SPIFFE ID of that SVID's leaf
+//! certificate or `spiffe_id` (every held SVID if neither can be read).
 //! Complete responses
 //! replace trust even when the picker selects nothing or its SVID is expired. The picker
 //! never falls back. Use [`X509Source::state`] for a coherent revision,
