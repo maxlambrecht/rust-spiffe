@@ -1948,6 +1948,31 @@ mod tests {
     }
 
     #[test]
+    fn peer_spiffe_id_reports_missing_identity_when_san_has_only_dns() {
+        let mut leaf = fixture_spiffe_leaf_uri_only_der().to_vec();
+        let uri = b"spiffe://example.org/service";
+        let start = leaf
+            .windows(uri.len())
+            .position(|window| window == uri)
+            .expect("fixture contains the SPIFFE URI SAN");
+        let tag = leaf
+            .get_mut(start.checked_sub(2).expect("URI tag before its value"))
+            .expect("URI tag in fixture");
+        assert_eq!(*tag, 0x86);
+        *tag = 0x82;
+        let leaf = CertificateDer::from(leaf);
+
+        assert!(matches!(
+            spiffe::cert::spiffe_id_from_der(leaf.as_ref()),
+            Err(spiffe::cert::error::CertificateError::MissingSpiffeId)
+        ));
+        assert!(matches!(
+            peer_spiffe_id(&[leaf]),
+            Err(Error::MissingSpiffeId)
+        ));
+    }
+
+    #[test]
     fn peer_spiffe_id_reads_only_the_leaf() {
         let chain = [cert_with_spiffe(), cert_without_spiffe()];
         assert_eq!(
@@ -2845,6 +2870,27 @@ mod tests {
     }
 
     #[test]
+    fn cert_parse_cache_refreshes_an_existing_entry_on_insert() {
+        fn key(i: u8) -> Vec<u8> {
+            vec![i; 40]
+        }
+
+        let mut cache = CertParseCache::new();
+        let cached = CachedLeaf {
+            spiffe_id: SpiffeId::new("spiffe://example.org/service").unwrap(),
+            leaf_check: Ok(()),
+        };
+        for i in 0..CertParseCache::CAPACITY {
+            cache.insert(&key(i), cached.clone());
+        }
+        cache.insert(&key(0), cached.clone());
+        cache.insert(&key(u8::MAX), cached);
+
+        assert!(cache.entries.contains_key(key(0).as_slice()));
+        assert!(!cache.entries.contains_key(key(1).as_slice()));
+    }
+
+    #[test]
     fn lookup_or_parse_leaf_caches_pathless_leaf_result() {
         // A pathless leaf must be reported invalid on both the cache-miss (first) and
         // cache-hit (second) paths, so caching never turns a rejection into acceptance.
@@ -3002,6 +3048,93 @@ mod tests {
             .get_or_build_inner(&td)
             .expect("build must succeed once the root store is valid");
         assert_ne!(value.schemes, []);
+        let cell = Arc::clone(&lock_mutex(&verifier.cache).unwrap().front().unwrap().cell);
+        assert!(matches!(
+            &*lock_mutex(&cell.state).unwrap(),
+            ServerBuildState::Ready(_)
+        ));
+    }
+
+    #[test]
+    fn client_build_cell_recovers_after_build_failure() {
+        ensure_provider();
+
+        let td = TrustDomain::new("example.org").unwrap();
+        let provider = Arc::new(MutableMaterial(Arc::new(Mutex::new(snapshot_with_roots(
+            1,
+            &td,
+            TrustAnchors::empty(),
+        )))));
+        let verifier = SpiffeClientCertVerifier::for_test(
+            Arc::<MutableMaterial>::clone(&provider),
+            |_peer: &SpiffeId| true,
+            TrustDomainPolicy::any_in_bundle_set(),
+        );
+
+        assert!(matches!(
+            verifier.get_or_build_inner(&td),
+            Err(Error::VerifierBuilder(_))
+        ));
+        let cell = Arc::clone(&lock_mutex(&verifier.cache).unwrap().front().unwrap().cell);
+        assert!(matches!(
+            &*lock_mutex(&cell.state).unwrap(),
+            ClientBuildState::Empty
+        ));
+
+        *lock_mutex(&provider.0).unwrap() = snapshot_with_roots(1, &td, roots_with_ca());
+        verifier
+            .get_or_build_inner(&td)
+            .expect("build must succeed once the root store is valid");
+        assert!(matches!(
+            &*lock_mutex(&cell.state).unwrap(),
+            ClientBuildState::Ready(_)
+        ));
+    }
+
+    #[test]
+    fn verifier_build_caches_keep_eight_recent_generations() {
+        ensure_provider();
+
+        let td = TrustDomain::new("example.org").unwrap();
+        let roots = roots_with_ca();
+        let provider = Arc::new(MutableMaterial(Arc::new(Mutex::new(snapshot_with_roots(
+            1,
+            &td,
+            Arc::clone(&roots),
+        )))));
+        let policy = TrustDomainPolicy::any_in_bundle_set();
+        let server = SpiffeServerCertVerifier::for_test(
+            Arc::<MutableMaterial>::clone(&provider),
+            |_peer: &SpiffeId| true,
+            policy.clone(),
+        );
+        let client = SpiffeClientCertVerifier::for_test(
+            Arc::<MutableMaterial>::clone(&provider),
+            |_peer: &SpiffeId| true,
+            policy,
+        );
+
+        for generation in 1..=9 {
+            *lock_mutex(&provider.0).unwrap() =
+                snapshot_with_roots(generation, &td, Arc::clone(&roots));
+            server.get_or_build_inner(&td).unwrap();
+            client.get_or_build_inner(&td).unwrap();
+        }
+
+        for keys in [
+            lock_mutex(&server.cache)
+                .unwrap()
+                .iter()
+                .map(|entry| entry.key.0)
+                .collect::<Vec<_>>(),
+            lock_mutex(&client.cache)
+                .unwrap()
+                .iter()
+                .map(|entry| entry.key.0)
+                .collect(),
+        ] {
+            assert_eq!(keys, (2..=9).collect::<Vec<_>>());
+        }
     }
 
     #[test]

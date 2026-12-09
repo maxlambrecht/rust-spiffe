@@ -1118,6 +1118,7 @@ mod x509_svid_tests {
     }
 
     mod key_match {
+        use spiffe::cert::error::PrivateKeyError;
         use spiffe::{X509Svid, X509SvidError};
 
         const P256_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/p256-leaf.der");
@@ -1137,6 +1138,8 @@ mod x509_svid_tests {
             include_bytes!("testdata/svid/x509/key-match/p256-v2-both-key.der");
         const P256_V2_CONFLICTING_KEY: &[u8] =
             include_bytes!("testdata/svid/x509/key-match/p256-v2-conflicting-key.der");
+        const P256_CONFLICTING_CURVES_KEY: &[u8] =
+            include_bytes!("testdata/svid/x509/key-match/p256-conflicting-curves-key.der");
         const P384_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/p384-leaf.der");
         const P384_KEY: &[u8] = include_bytes!("testdata/svid/x509/key-match/p384-key.der");
         const RSA_LEAF: &[u8] = include_bytes!("testdata/svid/x509/key-match/rsa-leaf.der");
@@ -1298,6 +1301,22 @@ mod x509_svid_tests {
             for result in parse_both(P256_LEAF, P256_V2_CONFLICTING_KEY) {
                 assert!(
                     matches!(result, Err(X509SvidError::PrivateKey(_))),
+                    "{result:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn rejects_a_key_whose_curve_identifiers_disagree() {
+            for result in parse_both(P256_LEAF, P256_KEY) {
+                result.unwrap();
+            }
+            for result in parse_both(P256_LEAF, P256_CONFLICTING_CURVES_KEY) {
+                assert!(
+                    matches!(
+                        result,
+                        Err(X509SvidError::PrivateKey(PrivateKeyError::DecodePkcs8(_)))
+                    ),
                     "{result:?}"
                 );
             }

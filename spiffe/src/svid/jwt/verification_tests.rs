@@ -1028,6 +1028,23 @@ fn jwt_temporal_clock_read_once_and_failure() {
             Err(JwtSvidError::InvalidVerificationTime)
         ));
     }
+    // The final supported nanosecond is a valid clock reading, at which this
+    // token is expired. It must not be classified as an invalid clock.
+    let last_instant = UNIX_EPOCH + Duration::new(253_402_300_799, 999_999_999);
+    for result in [
+        JwtSvid::parse_and_validate_with_clock(&token, &fixture.bundles, &["audience"], || {
+            last_instant
+        }),
+        JwtSvid::parse_and_validate_verified(
+            &token,
+            &fixture.bundles,
+            &["audience"],
+            || last_instant,
+            Some(&OpenSslVerifier),
+        ),
+    ] {
+        assert_kind(result, JwtVerificationErrorKind::Expired);
+    }
 }
 
 // Retaining the claim set must not change which tokens parse or verify. The

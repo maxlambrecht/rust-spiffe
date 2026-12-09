@@ -3043,6 +3043,127 @@ mod tests {
         assert!(after.context().unwrap().bundle_set().is_empty());
     }
 
+    #[tokio::test]
+    async fn state_and_getters_follow_identity_availability() {
+        let initial = test_x509_context();
+        let source = X509Source::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        set_selected_svid_expiry_for_test(&source, i64::MAX);
+        let permitted = source.state();
+        assert!(permitted.is_usable());
+        assert_eq!(source.try_svid().unwrap(), permitted.svid().unwrap());
+
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        let withdrawn = source.state();
+        assert!(!withdrawn.is_usable());
+        assert!(source.try_svid().is_none());
+        assert!(matches!(
+            withdrawn.svid(),
+            Err(X509SourceError::Withdrawn(_))
+        ));
+        assert!(
+            permitted.is_usable(),
+            "an observation retains its permission"
+        );
+
+        source.inner.apply_update(initial).unwrap();
+        set_selected_svid_expiry_for_test(&source, i64::MAX);
+        assert!(source.state().is_usable());
+        assert!(source.try_svid().is_some());
+        assert!(
+            !withdrawn.is_usable(),
+            "reauthorization does not change an old observation"
+        );
+
+        set_selected_svid_expiry_for_test(&source, 0);
+        let expired = source.state();
+        assert!(!expired.is_usable());
+        assert!(source.try_svid().is_none());
+        assert!(matches!(
+            expired.svid(),
+            Err(X509SourceError::NoSuitableSvid)
+        ));
+        expired.context().unwrap();
+
+        set_selected_svid_expiry_for_test(&source, i64::MAX);
+        source.shutdown().await.unwrap();
+        let closed = source.state();
+        assert!(closed.is_closed());
+        assert!(
+            closed.is_usable(),
+            "closure does not withdraw final permission"
+        );
+        assert!(matches!(source.svid(), Err(X509SourceError::Closed)));
+        assert!(source.try_svid().is_none());
+    }
+
+    #[tokio::test]
+    async fn try_bundle_preserves_domain_selection_and_permission() {
+        let initial = federated_x509_context();
+        let source = X509Source::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            None,
+        );
+        let local = TrustDomain::new("example.org").unwrap();
+        let other = TrustDomain::new("other.org").unwrap();
+        let unknown = TrustDomain::new("unknown.org").unwrap();
+        for domain in [&local, &other] {
+            let bundle = source.try_bundle_for_trust_domain(domain).unwrap();
+            assert_eq!(bundle.trust_domain(), domain);
+            assert_eq!(
+                bundle.authorities(),
+                initial.bundle_set().get(domain).unwrap().authorities()
+            );
+            assert_ne!(bundle.authorities(), []);
+        }
+        assert!(source.try_bundle_for_trust_domain(&unknown).is_none());
+
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        for domain in [&local, &other] {
+            assert!(source.try_bundle_for_trust_domain(domain).is_none());
+        }
+        source.inner.apply_update(initial).unwrap();
+        assert_ne!(
+            source
+                .try_bundle_for_trust_domain(&local)
+                .unwrap()
+                .authorities(),
+            []
+        );
+
+        assert!(reject_empty_bundle(
+            &source,
+            &EmptySvidBundleTargets::held_svids_only()
+        ));
+        assert_eq!(
+            source
+                .try_bundle_for_trust_domain(&local)
+                .unwrap()
+                .authorities(),
+            []
+        );
+        assert_ne!(
+            source
+                .try_bundle_for_trust_domain(&other)
+                .unwrap()
+                .authorities(),
+            []
+        );
+
+        source.shutdown().await.unwrap();
+        for domain in [&local, &other] {
+            assert!(source.try_bundle_for_trust_domain(domain).is_none());
+        }
+    }
+
     #[test]
     fn state_expiry_and_unavailable_clock_affect_identity_without_reverting_trust() {
         let source = X509Source::new_for_test(

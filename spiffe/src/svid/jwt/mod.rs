@@ -2225,14 +2225,21 @@ mod tests {
 
     #[test]
     fn parse_insecure_json_error_kinds() {
-        for (claims, kind) in [
+        for (claims, kind, line) in [
             (
                 r#"{"sub":"spiffe://example.org/service","aud":"aud1","exp":"x"}"#,
                 JwtSvidJsonErrorKind::Data,
+                1,
             ),
             (
                 r#"{"sub":"spiffe://example.org/service","aud":"aud1""#,
                 JwtSvidJsonErrorKind::Eof,
+                1,
+            ),
+            (
+                "{\n\"sub\":\"spiffe://example.org/service\",\n\"aud\":\"aud1\",\n\"exp\":\"x\"}",
+                JwtSvidJsonErrorKind::Data,
+                4,
             ),
         ] {
             let token = mk_token(r#"{"alg":"ES256","kid":"k1"}"#, claims);
@@ -2240,7 +2247,7 @@ mod tests {
             let JwtSvidError::InvalidJson(error) = err else {
                 panic!("expected a JSON error, got {err:?}");
             };
-            assert_eq!((error.kind(), error.line()), (kind, 1));
+            assert_eq!((error.kind(), error.line()), (kind, line));
             assert!(error.column() <= claims.len(), "{error:?}");
         }
     }

@@ -576,6 +576,33 @@ fn does_not_anchor_a_path_at_an_authority_that_cannot_sign() {
 }
 
 #[test]
+fn rejects_an_authority_with_an_unterminated_extension_oid() {
+    let mut authority = fixture("root-a");
+    let key_usage_extension = b"\x06\x03\x55\x1d\x0f\x01\x01\xff";
+    let offset = authority
+        .windows(key_usage_extension.len())
+        .position(|window| window == key_usage_extension)
+        .expect("root-a has a KeyUsage extension");
+    // Turn KeyUsage into an unrecognized noncritical extension whose OID
+    // ends in a continuation byte. The modified root is still an anchor
+    // candidate if the OID check is weakened.
+    *authority
+        .get_mut(offset + 4)
+        .expect("OID byte in extension") = 0x81;
+    *authority
+        .get_mut(offset + 7)
+        .expect("critical flag in extension") = 0;
+    let domain = TrustDomain::new("example.org").unwrap();
+    let bundle = X509Bundle::from_x509_authorities(domain, &[authority.as_slice()]).unwrap();
+    let mut source = X509BundleSet::new();
+    source.add_bundle(bundle);
+    assert_chain_error(
+        verify_chain(&chain(&["leaf", "intermediate-a"]), &source, &options()),
+        X509VerificationErrorKind::UnknownIssuer,
+    );
+}
+
+#[test]
 fn an_authority_that_cannot_sign_does_not_hide_one_that_can() {
     for authority in INELIGIBLE_AUTHORITIES {
         for authorities in [[authority, "root-a"], ["root-a", authority]] {
