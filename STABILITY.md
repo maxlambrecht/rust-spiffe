@@ -28,10 +28,14 @@ changes to it.
 | `spiffe-rustls`       | 0.12                         | 1.88 |
 | `spiffe-rustls-tokio` | 0.8                          | 1.88 |
 
-A compatible release never breaks code that compiles against an earlier release of the
-same line. It can make previously accepted input fail in one case only: a security
-fix, or rejecting input the SPIFFE specifications forbid. The CHANGELOG lists what now
-fails (see [Beyond Cargo's SemVer rules](#beyond-cargos-semver-rules)).
+A compatible release doesn't break code that compiles against an earlier release of the
+same line, when built with a Rust version the new release supports (see
+[Minimum supported Rust version](#minimum-supported-rust-version)). The exceptions are
+listed under [Beyond Cargo's SemVer rules](#beyond-cargos-semver-rules): `UnwindSafe` and
+`RefUnwindSafe`, `const`-ness that an item's docs don't promise, and discriminants of
+enums without a `repr`. A compatible release can make previously accepted input fail in
+one case only: a security fix, or rejecting input the SPIFFE specifications forbid. The
+CHANGELOG lists what now fails.
 
 ## Breaking releases
 
@@ -109,6 +113,9 @@ section covers what it doesn't.
   `Error::AmbiguousCryptoProvider`.
 - JWT crypto: the JWT-SVID verification backend is chosen by `spiffe`'s `jwt-verify-*`
   features; `jsonwebtoken`, its version and its process-default provider are internal.
+  A `jsonwebtoken` process default that the application installs is used, but it isn't
+  a supported way to configure `spiffe`; choose the backend with the `jwt-verify-*`
+  features.
 - Errors: how `spiffe-rustls` maps its own rejections, the ones that carry a
   `spiffe_rustls::Error`, to `rustls::Error` values and TLS alerts is stable, as the
   [`spiffe_rustls::Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
@@ -181,9 +188,10 @@ method, builder option or error variant, are stable from the start.
 
 Experimental features follow the same SemVer rules, so they don't break in compatible
 releases. But they can change or go away in any scheduled breaking release without a
-deprecation period. A feature stops being experimental when all three hold:
+deprecation period. A feature stops being experimental when these hold:
 
-- SPIRE no longer gates the API it implements behind its experimental configuration;
+- for a feature that binds an API SPIRE gates behind its experimental configuration
+  (`broker-api`, `broker-api-server`), SPIRE no longer gates it;
 - a public project outside this repository uses the feature;
 - one scheduled breaking release has passed with no change to its Rust API.
 

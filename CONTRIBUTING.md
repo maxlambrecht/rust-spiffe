@@ -12,6 +12,8 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 
 - Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version))
 - `make` (for running the test suite)
+- `protoc` (to build `spiffe-rustls-grpc-examples`, which `make examples` and `make all`
+  include)
 - SPIRE agent (for integration tests)
 
 ### Getting Started
@@ -21,13 +23,17 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 git clone https://github.com/maxlambrecht/rust-spiffe.git
 cd rust-spiffe
 
+# Fetch the spire-api-sdk submodule (needed by make codegen-check,
+# make secret-inventory and make ci)
+git submodule update --init --recursive
+
 # Quick check (formatting + linting + build, no tests)
 make check
 
 # Full check (formatting + linting + build + tests)
 make all
 
-# Run full CI checks locally (includes MSRV verification)
+# Run CI checks locally: everything CI runs except loom, fuzz-check and examples
 make ci
 
 # Run integration tests (requires SPIRE setup)
@@ -44,8 +50,10 @@ make release-check CRATE=spiffe
 
 * Follow standard Rust formatting (`make fmt` or `cargo fmt`)
 * Run `make lint` to check for clippy warnings (or `cargo clippy` directly)
-* Ensure all public APIs are documented (`#![deny(missing_docs)]`)
-* No `unsafe` code blocks (enforced by `#![deny(unsafe_code)]`)
+* Document all public APIs and don't add `unsafe` code. `missing_docs` and
+  `unsafe_code` are `warn` in `[workspace.lints.rust]`. In the dev feature lanes
+  of the four published crates, CI fails on both through `make lint` (clippy with
+  `-D warnings`), and `make doc-check` also fails on missing docs
 
 ---
 
@@ -54,12 +62,13 @@ make release-check CRATE=spiffe
 ### Unit Tests
 
 ```bash
-# Run tests on all crates (default features only)
+# Test the four published crates (dev feature lanes; `make lanes` lists them)
 make test
 
 # Test a specific crate (full feature matrix)
 make spiffe
 make spiffe-rustls
+make spiffe-rustls-tokio
 make spire-api
 ```
 
@@ -131,7 +140,7 @@ increase the duration.
 
 1. **Fork and branch**: Create a feature branch from `main`
 2. **Make changes**: Follow code style guidelines
-3. **Test**: Ensure all tests pass (`make all` or `make ci` for full CI checks)
+3. **Test**: Ensure all tests pass (`make all`, or `make ci` for the CI checks)
 4. **Document**: Update README/docs if needed
 5. **Submit**: Open a PR with a clear description
 
@@ -196,17 +205,26 @@ This project follows **Conventional Commits** and **Conventional Pull Requests**
 
 Pull requests are checked using automated CI, including:
 
-* Formatting and linting
-* Unit and integration tests
+* Formatting and linting, including a compile check of the fuzz targets
+  (`make fuzz-check`)
+* Warning-free rustdoc for the published crates (`make doc-check`)
+* Unit and integration tests, and building the examples (`make examples`)
+* MSRV checks (`make msrv`)
 * Loom protocol models (`make loom` on Rust 1.88)
 * Dependency vulnerability scanning (`cargo-audit`)
 * Dependency, license, and source policy checks (`cargo-deny`)
 
-Release checks additionally validate package contents, warning-free rustdoc for
-the supported release feature lane, and public API compatibility with
-`cargo-semver-checks`. They intentionally run at release time rather than on
-every pull request because registry/tool availability failures are not source
-regressions.
+`make ci` runs these checks locally, with the full feature matrix where CI uses
+reduced test lanes. It leaves out `make loom`, `make fuzz-check` and
+`make examples`, which CI runs on their own: `loom` in its own job,
+`fuzz-check` in the lint job and `examples` in the `spiffe-rustls` unit test
+job. `make ci` also needs a running SPIRE agent, the Rust 1.88 toolchain,
+`cargo-audit` and `cargo-deny`.
+
+Release checks additionally validate package contents and public API
+compatibility with `cargo-semver-checks`. They intentionally run at release time
+rather than on every pull request because registry/tool availability failures
+are not source regressions.
 
 CI runs `make secret-inventory codegen-check`; run both after changing a
 `.proto` file, the `spire-api-sdk` submodule, `xtask` or a generator
@@ -233,7 +251,8 @@ together and give each one a reason and a reassessment trigger.
 
 ### Adding New Features
 
-* Keep features opt-in (no default features)
+* Don't add a feature to `default` outside a breaking release (see the
+  [feature flag rules](STABILITY.md#beyond-cargos-semver-rules))
 * Gate functionality behind feature flags in `Cargo.toml`
 * Update the feature matrix in crate documentation
 * Add tests for new functionality
