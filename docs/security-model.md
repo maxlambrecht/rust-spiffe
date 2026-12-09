@@ -404,6 +404,25 @@ anchor is outside the protection this library can provide.
 
 - The Workload API transport and endpoint permissions are configured so an
   unauthorized local process cannot impersonate the workload agent.
+- A Workload API endpoint should be a Unix domain socket. The built-in TCP
+  transport has no TLS: X.509-SVID private keys and JWT-SVIDs travel in
+  cleartext, and the workload accepts SVIDs and bundles from whatever answers
+  at that address. The library parses any IP address and doesn't check how the
+  network is configured. Choosing TCP is the operator's decision, and it's
+  their responsibility to use it only where both hold:
+  - the network lets the endpoint strongly authenticate the workload
+    (loopback in a network namespace no other workload shares, link-local, or
+    equivalent network policy), as the
+    [Workload Endpoint specification](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#3-transport)
+    requires. Workloads that share a network namespace all connect from
+    the same loopback address, so on a shared host the endpoint needs another
+    way to attest the caller;
+  - no one other than the workload and the endpoint can observe the traffic,
+    for example loopback. Authenticating the workload doesn't make the
+    traffic confidential.
+
+  That specification forbids requiring TLS, so the plaintext transport is
+  conformant.
 - Operators provision correct trust bundles and protect SVID private keys after
   delivery. The library cannot recover from a compromised trust anchor, agent,
   workload process, or host.

@@ -16,6 +16,23 @@ const TCP_SCHEME: &str = "tcp";
 const UNIX_SCHEME: &str = "unix";
 
 /// Parsed SPIFFE endpoint.
+///
+/// # Security
+///
+/// Prefer a Unix domain socket. The built-in TCP transport, used by
+/// `WorkloadApiClient`, `X509Source` and `JwtSource`, speaks gRPC without
+/// TLS: X.509-SVID private keys and JWT-SVIDs cross the connection in
+/// cleartext, and the workload accepts SVIDs and bundles from whatever answers
+/// at that address. Use TCP only where both hold: the network lets the
+/// endpoint strongly authenticate the workload, such as loopback in a network
+/// namespace no other workload shares, or an equivalent network policy, as the
+/// [SPIFFE Workload Endpoint specification][spec] requires; and no one other
+/// than the workload and the endpoint can observe the traffic, for example
+/// loopback. Authenticating the workload doesn't keep the traffic
+/// confidential. Ensuring both is the operator's responsibility; this crate
+/// doesn't check the address.
+///
+/// [spec]: https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#3-transport
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Endpoint {
@@ -23,6 +40,9 @@ pub enum Endpoint {
     Unix(PathBuf),
 
     /// TCP endpoint (host must be an IP address).
+    ///
+    /// The built-in transport sends key material and tokens in cleartext over
+    /// it. See the [security note](Endpoint#security).
     Tcp {
         /// IP address of the endpoint.
         host: IpAddr,
@@ -159,6 +179,10 @@ impl Endpoint {
     /// The host must be an IP address. An empty path is allowed. Any other
     /// path, user info, query, or fragment is rejected. A percent-encoded host
     /// that is not an IP address is rejected. TCP parsing is otherwise unchanged.
+    ///
+    /// Parsing accepts any IP address; it doesn't check that the network
+    /// authenticates the workload. See the [security note](Endpoint#security)
+    /// before using a TCP endpoint.
     ///
     /// ## Errors
     ///

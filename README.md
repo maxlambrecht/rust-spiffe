@@ -66,7 +66,10 @@ The [`spiffe-rustls` README](spiffe-rustls/README.md) has the server side and th
 - rustls 0.23.29 or later, Tokio 1. The Workload API client uses tonic 0.14.
 - Any agent that implements the SPIFFE Workload API. Integration tests run against SPIRE 1.16
   on Linux. Workload API endpoints are Unix domain sockets or TCP; Windows named pipes are
-  not supported.
+  not supported. Prefer Unix sockets: TCP has no TLS, so keys and tokens travel in cleartext.
+  Use it only where the network authenticates the workload to the endpoint and no one else can
+  observe the traffic, such as loopback in a network namespace no other workload shares
+  ([security model](docs/security-model.md#assumptions-and-non-goals)).
 - The library code contains no `unsafe`.
 
 The API follows [go-spiffe](https://github.com/spiffe/go-spiffe) where Rust allows:

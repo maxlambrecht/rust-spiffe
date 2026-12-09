@@ -48,7 +48,8 @@ A few details the table leaves out:
   first accepted response, and keeps the original `WorkloadApiError::Transport` as its
   cause. `Unimplemented` from a client factory isn't about that RPC, so it's retried.
 - The endpoint uses the `Endpoint::parse` grammar: an absolute Unix socket URI or a TCP
-  IP-address and port URI, without user info, query or fragment. It's parsed once in
+  IP-address and port URI, without user info, query or fragment. TCP is plaintext; see
+  the [security model](security-model.md#assumptions-and-non-goals). It's parsed once in
   `build()`, from `.endpoint(...)` or `SPIFFE_ENDPOINT_SOCKET`, and reused for every
   connection the source makes, including `JwtSource`'s JWT-SVID client. go-spiffe and
   java-spiffe also resolve the address once. If both `.endpoint(...)` and
