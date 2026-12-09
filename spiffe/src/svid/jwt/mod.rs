@@ -517,9 +517,10 @@ pub enum JwtSvidError {
     /// one crypto backend enabled and none selected.
     ///
     /// Both `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs` are compiled
-    /// in, either directly or through another crate in the build. Every
-    /// verification call through `parse_and_validate` returns this error,
-    /// whatever the token. Enable only one backend feature, or verify through
+    /// in, either directly or through another crate in the build, and no
+    /// `jsonwebtoken` process default is installed. Every verification call
+    /// through `parse_and_validate` then returns this error, whatever the
+    /// token. Enable only one backend feature, or verify through
     /// `parse_and_validate_with_verifier` with a caller-supplied verifier.
     /// Find the crate enabling the other backend with
     /// `cargo tree -e features -i jsonwebtoken`.
@@ -924,6 +925,9 @@ impl JwtSvid {
     ///
     /// This parse-only path treats `typ: null` as omission and ignores additional
     /// headers and optional claims. Offline verification applies a stricter policy.
+    /// `iss` is not validated, but a duplicate `iss` key rejects with
+    /// [`JwtSvidError::InvalidJson`], like a duplicate `sub` or `exp`, here and in
+    /// offline verification alike.
     /// Optional claims are still retained for [`Self::claims`], and a malformed
     /// optional claim is reported by its accessor, not here.
     pub fn parse_insecure(token: &str) -> Result<Self, JwtSvidError> {
@@ -985,7 +989,8 @@ impl JwtSvid {
     ///   Known encryption/derivation operations conflict with an explicit
     ///   signature purpose. Other operations do not grant verification.
     /// - **RSA strength**: Canonical unpadded `Base64urlUInt` `n` and `e`, without
-    ///   leading zero octets, and a significant modulus size of at least 2048 bits
+    ///   leading zero octets, an odd modulus with a significant size of at least
+    ///   2048 bits, and an odd exponent in `[3, 2^33 - 1]`
     ///
     /// JWK `alg`, `use`, and `key_ops` may be omitted. In particular, an RSA key
     /// without `alg` is not bound to a single algorithm; provision explicit
@@ -1064,8 +1069,9 @@ impl JwtSvid {
     /// Applies the same policy as
     /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier),
     /// with the signature check run by the compiled-in backend instead of a
-    /// caller-supplied verifier. When both backend features are compiled in,
-    /// every call returns [`JwtSvidError::AmbiguousCryptoProvider`]: enable
+    /// caller-supplied verifier. When both backend features are compiled in
+    /// and no `jsonwebtoken` process default is installed, every call returns
+    /// [`JwtSvidError::AmbiguousCryptoProvider`]: enable
     /// only one backend, or use
     /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier).
     ///
@@ -1193,14 +1199,7 @@ impl JwtSvid {
         // `InvalidBase64`, a decodable one of the wrong length for the
         // algorithm and key (64 bytes for ES256, 96 for ES384, the modulus
         // size for RSA) is `InvalidToken(Other)`.
-        #[cfg_attr(
-            not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs")),
-            expect(
-                unused_variables,
-                reason = "without a backend feature nothing consumes the encoded segment"
-            )
-        )]
-        let (signed_bytes, signature_b64, signature) = Self::split_signature(token)?;
+        let (signed_bytes, signature) = Self::split_signature(token)?;
         let expected_length = authority::signature_length(&jwk_json, untrusted.alg)?;
         if signature.len() != expected_length {
             return Err(JwtSvidError::InvalidToken(JwtVerificationError::from_kind(
@@ -1237,8 +1236,8 @@ impl JwtSvid {
                 // before any parsing.
                 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
                 Self::verify_with_builtin(
-                    signature_b64,
                     signed_bytes.as_bytes(),
+                    &signature,
                     jwk_json,
                     untrusted.alg,
                 )?;
@@ -1265,34 +1264,34 @@ impl JwtSvid {
     }
 
     /// Splits a compact token whose format `parse_with_header` already accepted
-    /// into the bytes covered by the signature, the encoded signature segment,
-    /// and the decoded signature.
+    /// into the bytes covered by the signature and the decoded signature.
     #[cfg(feature = "jwt-verify")]
-    fn split_signature(token: &str) -> Result<(&str, &str, Vec<u8>), JwtSvidError> {
+    fn split_signature(token: &str) -> Result<(&str, Vec<u8>), JwtSvidError> {
         // The last separator precedes the signature segment; earlier
         // separators belong to the signed bytes.
         let (signed_bytes, signature_b64) = token
             .rsplit_once('.')
             .ok_or(JwtSvidError::InvalidJwtFormat)?;
         let signature = decode_b64url_to_vec(signature_b64)?;
-        Ok((signed_bytes, signature_b64, signature))
+        Ok((signed_bytes, signature))
     }
 
-    /// Runs the signature check through the compiled-in jsonwebtoken backend.
+    /// Runs the signature check through the resolved jsonwebtoken crypto
+    /// provider.
     ///
-    /// `jwk_json` is the authority key after the shared JWK policy check. Only
-    /// the signature is checked here: `jsonwebtoken::crypto::verify` performs
-    /// no claims validation, so every claim decision stays in this crate and
-    /// the built-in path reports the same errors as a caller-supplied
-    /// verifier for the same token. The signature segment's base64url was
-    /// already decoded and length-checked in shared code.
+    /// `jwk_json` is the authority key after the shared JWK policy check, and
+    /// `signature` the signature already decoded and length-checked in shared
+    /// code. Only the signature is checked here, so every claim decision
+    /// stays in this crate and the built-in path reports the same errors as a
+    /// caller-supplied verifier for the same token.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     fn verify_with_builtin(
-        signature_b64: &str,
         signed_bytes: &[u8],
+        signature: &Vec<u8>,
         jwk_json: serde_json::Value,
         algorithm: JwtAlg,
     ) -> Result<(), JwtSvidError> {
+        use jsonwebtoken::crypto::CryptoProvider;
         use jsonwebtoken::jwk::Jwk;
 
         let jw_alg = algorithm
@@ -1305,17 +1304,29 @@ impl JwtSvid {
             JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
         })?;
 
-        // Authenticate the original bytes; a mismatch is a plain boolean.
-        let verified = jsonwebtoken::crypto::verify(signature_b64, signed_bytes, &dec_key, jw_alg)
-            .map_err(|source| {
-                JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
-            })?;
-        if !verified {
+        // `builtin_backend` already resolved the provider; once resolved, the
+        // process default does not change.
+        let provider =
+            CryptoProvider::try_get_default().ok_or(JwtSvidError::AmbiguousCryptoProvider)?;
+        let verifier = (provider.verifier_factory)(&jw_alg, &dec_key).map_err(|source| {
+            JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
+        })?;
+        // A provider may return a verifier for another algorithm, for example
+        // a custom one installed as the process default. Its verdict says
+        // nothing about this token's algorithm.
+        if verifier.algorithm() != jw_alg {
             return Err(JwtSvidError::InvalidToken(JwtVerificationError::from_kind(
-                JwtVerificationErrorKind::InvalidSignature,
+                JwtVerificationErrorKind::Other,
             )));
         }
-        Ok(())
+
+        // Authenticate the original bytes.
+        verifier.verify(signed_bytes, signature).map_err(|source| {
+            JwtSvidError::InvalidToken(JwtVerificationError::with_source(
+                JwtVerificationErrorKind::InvalidSignature,
+                source,
+            ))
+        })
     }
 
     /// Returns a copy of this JWT-SVID with the given usage hint attached.
@@ -1686,6 +1697,26 @@ mod tests {
                 JwtSvid::parse_insecure(&token),
                 Err(JwtSvidError::InvalidBase64)
             ));
+        }
+    }
+
+    #[test]
+    fn parse_only_entry_points_reject_duplicate_iss() {
+        // `iss` is part of the shared required-claims parse, so a duplicate
+        // rejects without any verification feature, like a duplicate `sub`.
+        // The value itself is not validated.
+        let header = r#"{"alg":"ES256","kid":"k1"}"#;
+        let base = r#""sub":"spiffe://example.org/service","aud":"aud1","exp":4294967295"#;
+        let single = mk_token(header, &format!(r#"{{{base},"iss":7}}"#));
+        JwtSvid::parse_insecure(&single).unwrap();
+        JwtSvid::from_workload_api_token(&single).unwrap();
+
+        let duplicate = mk_token(header, &format!(r#"{{{base},"iss":"a","iss":"a"}}"#));
+        for result in [
+            JwtSvid::parse_insecure(&duplicate),
+            JwtSvid::from_workload_api_token(&duplicate),
+        ] {
+            assert!(matches!(result, Err(JwtSvidError::InvalidJson(_))));
         }
     }
 

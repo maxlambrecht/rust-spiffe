@@ -500,6 +500,19 @@ mod tests {
                 ),
                 "2^33 - 1 must pass the exponent policy"
             );
+            // An even modulus is not an RSA modulus. It is an invalid key
+            // component under the shared policy, at full strength.
+            let mut n = Base64UrlUnpadded::decode_vec(row.jwk["n"].as_str().unwrap()).unwrap();
+            *n.last_mut().unwrap() &= 0xFE;
+            let mut jwk = row.jwk.clone();
+            jwk["n"] = json!(Base64UrlUnpadded::encode_string(&n));
+            assert!(
+                matches!(
+                    verify(row, &jwk),
+                    Err(JwtSvidError::InvalidAuthorityKeyComponent("n"))
+                ),
+                "accepted even modulus"
+            );
             let row = rows.iter().find(|r| r.name == "rsa_1024_RS256").unwrap();
             let n = Base64UrlUnpadded::decode_vec(row.jwk["n"].as_str().unwrap()).unwrap();
             let mut jwk = row.jwk.clone();
@@ -716,6 +729,22 @@ mod tests {
                     "exponent {exponent:?} reached the verifier"
                 );
             }
+            // An even modulus is an invalid key component before any verifier
+            // runs; a caller-supplied verifier may not check it.
+            let mut n = Base64UrlUnpadded::decode_vec(row.jwk["n"].as_str().unwrap()).unwrap();
+            *n.last_mut().unwrap() &= 0xFE;
+            let mut jwk = row.jwk.clone();
+            jwk["n"] = json!(Base64UrlUnpadded::encode_string(&n));
+            let stub = CountingStub {
+                calls: Cell::new(0),
+                accept: true,
+            };
+            let result = verify(row, &jwk, &stub);
+            assert!(
+                matches!(result, Err(JwtSvidError::InvalidAuthorityKeyComponent("n"))),
+                "accepted even modulus: {result:?}"
+            );
+            assert_eq!(stub.calls.get(), 0, "even modulus reached the verifier");
             // The odd upper bound 2^33 - 1 passes the exponent policy, so the
             // verifier sees the replaced key and rejects the signature.
             let mut jwk = row.jwk.clone();

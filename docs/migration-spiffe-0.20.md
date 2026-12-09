@@ -263,7 +263,8 @@ The `jwt-verify` feature set is restructured around a new backend-free `jwt-veri
 feature, and enabling both backends no longer fails to compile.
 
 * **Your own crypto implementation**: with `jwt-verify` alone, verify through the new
-  `JwtSvid::parse_and_validate_with_verifier(bundle, audience, clock, verifier)`. You
+  `JwtSvid::parse_and_validate_with_verifier(token, bundle_source, expected_audience, verifier)`,
+  which reads the clock itself. You
   implement the `JwtSignatureVerifier` trait, which receives the algorithm, the trusted
   authority key, and the two byte strings of the compact JWS, and answers whether the
   signature verifies; everything else (header, claims, authority, audience and temporal
@@ -275,7 +276,8 @@ feature, and enabling both backends no longer fails to compile.
 * **`jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs`** keep their meaning and now
   include `jwt-verify`. `parse_and_validate` works as before with exactly one of them
   enabled.
-* **Both backends enabled** no longer fails to compile: `parse_and_validate` returns
+* **Both backends enabled** no longer fails to compile: unless a `jsonwebtoken` process
+  default is installed, `parse_and_validate` returns
   `JwtSvidError::AmbiguousCryptoProvider` for every token, as it already did when
   another crate enabled the second backend. Enable only one, or use
   `parse_and_validate_with_verifier`. `cargo tree -e features -i jsonwebtoken` finds
@@ -324,16 +326,19 @@ feature, and enabling both backends no longer fails to compile.
   encoded bytes, before decoding, and rejects a JOSE header or claim set that is a JSON
   array.
 * `parse_and_validate` returns `JwtSvidError::AmbiguousCryptoProvider` instead of
-  panicking when another crate enables a second `jsonwebtoken` backend. Run
+  panicking when another crate enables a second `jsonwebtoken` backend and no process
+  default is installed. Run
   `cargo tree -e features -i jsonwebtoken` to find it.
 * The two verification paths classify a token identically, and several inputs changed
   error. A duplicate `iss` key rejects with `InvalidJson` during claims parsing (the
-  last value used to win). A signature segment that is not canonical base64url returns
+  last value used to win). This also applies to `parse_insecure` and
+  `from_workload_api_token`, which share the required-claims parsing. A signature segment that is not canonical base64url returns
   `InvalidBase64`. A decodable signature of the wrong length for the algorithm and key
   returns `InvalidToken` with kind `Other`, never `InvalidSignature`. A correctly
   signed token with a negative `exp` returns kind `Expired`, not `Other`. An RSA
   authority whose exponent is even, 1, or above `2^33 - 1` returns
-  `InvalidAuthorityKeyComponent("e")` before any verifier runs.
+  `InvalidAuthorityKeyComponent("e")`, and one with an even modulus
+  `InvalidAuthorityKeyComponent("n")`, before any verifier runs.
 * `JwtVerificationError` reports by kind: `Display` prints the kind's text only, and
   `Debug` prints the kind without the backend's error. A backend error is still
   available as `source()`; its type is not public API, and logging the source chain

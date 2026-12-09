@@ -129,6 +129,11 @@ fn validate_rsa(jwk: &Value) -> Result<(), JwtSvidError> {
     if value % 2 == 0 || !(3..=0x1_FFFF_FFFF).contains(&value) {
         return Err(JwtSvidError::InvalidAuthorityKeyComponent("e"));
     }
+    // An RSA modulus is a product of two odd primes. The `rsa` backend
+    // rejects an even one; a caller-supplied verifier might not.
+    if modulus.last().is_none_or(|last| last % 2 == 0) {
+        return Err(JwtSvidError::InvalidAuthorityKeyComponent("n"));
+    }
     let significant_first_bits = modulus
         .first()
         .and_then(|first| usize::try_from(8 - first.leading_zeros()).ok())

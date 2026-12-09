@@ -957,6 +957,30 @@ fn jwt_verification_controls_and_private_claims() {
 }
 
 #[test]
+fn jwt_builtin_invalid_signature_keeps_backend_source() {
+    // A token signed by another key reaches the backend and fails there. The
+    // backend's `signature::Error` stays available as the source, while
+    // `Display` and `Debug` report the kind only.
+    let fixture = Fixture::es256();
+    let token = Fixture::es256().token(N + 600, None);
+    let (builtin, _) = fixture.validate_both(&token, 0);
+    let JwtSvidError::InvalidToken(error) = builtin.unwrap_err() else {
+        panic!("expected InvalidToken");
+    };
+    assert_eq!(error.kind(), JwtVerificationErrorKind::InvalidSignature);
+    assert_eq!(error.to_string(), "invalid signature");
+    assert_eq!(
+        format!("{error:?}"),
+        "JwtVerificationError(InvalidSignature)"
+    );
+    let source = std::error::Error::source(&error).expect("backend error kept as source");
+    assert!(
+        source.is::<jsonwebtoken::signature::Error>(),
+        "unexpected source type"
+    );
+}
+
+#[test]
 fn jwt_verification_supported_asymmetric_algorithms() {
     let rsa = Fixture::rsa();
     for alg in [
