@@ -1191,6 +1191,13 @@ impl JwtSvid {
         // `InvalidBase64`, a decodable one of the wrong length for the
         // algorithm and key (64 bytes for ES256, 96 for ES384, the modulus
         // size for RSA) is `InvalidToken(Other)`.
+        #[cfg_attr(
+            not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs")),
+            expect(
+                unused_variables,
+                reason = "without a backend feature nothing consumes the encoded segment"
+            )
+        )]
         let (signed_bytes, signature_b64, signature) = Self::split_signature(token)?;
         let expected_length = authority::signature_length(&jwk_json, untrusted.alg)?;
         if signature.len() != expected_length {
@@ -1231,12 +1238,7 @@ impl JwtSvid {
                     feature = "jwt-verify-rust-crypto",
                     feature = "jwt-verify-aws-lc-rs"
                 )))]
-                {
-                    // No backend is compiled in: nothing consumes the encoded
-                    // segment.
-                    let _signature_b64 = signature_b64;
-                    return Err(JwtSvidError::NoCryptoProvider);
-                }
+                return Err(JwtSvidError::NoCryptoProvider);
             }
         }
 
