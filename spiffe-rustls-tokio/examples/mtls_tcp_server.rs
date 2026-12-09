@@ -102,7 +102,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Bounded by the builder's shutdown_timeout (30 s by default).
+    // Waits up to the builder's shutdown_timeout (30 s by default), then requests
+    // an abort and keeps waiting for the background task to finish.
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }

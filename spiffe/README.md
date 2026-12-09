@@ -67,9 +67,10 @@ println!("{} X.509 authorities", bundle.authorities().len());
 source.shutdown().await?;
 ```
 
-Clones of a source share one background task. `source.updated()` notifies on each change. When the
-agent returns several SVIDs, the source uses the first one unless you set
-`X509SourceBuilder::picker`, for example to select by the operator-defined hint.
+Clones of a source share one background task. `source.updated()` notifies when the material
+changes; a receiver sees the latest update sequence number, so a slow one can skip
+intermediate updates. When the agent returns several SVIDs, the source uses the first one
+unless you set `X509SourceBuilder::picker`, for example to select by the operator-defined hint.
 
 To use the source for TLS, pass it to `spiffe_rustls::mtls_client` or `mtls_server`.
 
@@ -202,8 +203,9 @@ and [`JwtSource`](https://docs.rs/spiffe/latest/spiffe/struct.JwtSource.html) ha
 and [Observability](../docs/observability.md) says what to log, count and alert on.
 
 `shutdown()` waits for the background task up to the builder's `shutdown_timeout` (30 seconds
-by default), then aborts it and returns `ShutdownTimeout`. Connections and credentials you
-already hold are not affected.
+by default). If the task is still running then, it requests an abort, keeps waiting until the
+task has finished, and returns `ShutdownTimeout`. Connections and credentials you already hold
+are not affected.
 
 ## Runtime requirements
 

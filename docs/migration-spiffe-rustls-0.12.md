@@ -425,17 +425,24 @@ resumption back on, build your own configuration with these pieces instead. See
 * New: `tls_client` and `tls_server` for one-way TLS, `peer_spiffe_id` to read the
   SPIFFE ID of a peer a verifier accepted, and `TlsStatusSnapshot::last_rejection()` and
   `consecutive_rejections()` for the source's rejected Workload API updates. A rejected
-  update keeps the accepted revision in use, except an SVID with an empty `bundle` (see
-  [An empty bundle from the Workload API drops trust](#an-empty-bundle-from-the-workload-api-drops-trust)).
+  update keeps the accepted revision in use, with two exceptions: an SVID with an empty
+  `bundle` drops the held bundles it may replace (see
+  [An empty bundle from the Workload API drops trust](#an-empty-bundle-from-the-workload-api-drops-trust)),
+  and an SVID with an empty `x509_svid` or `x509_svid_key` drops the held SVIDs it may
+  replace.
 
 ## 9. `spiffe-rustls-tokio` 0.8
 
 * **Handshake errors.** `TlsAcceptor::accept`, `TlsConnector::connect` and
   `connect_addr` return `Error::Rustls` when rustls rejects the handshake, including a
   rejected peer, instead of `Error::Io` with kind `InvalidData`. Transport failures are
-  still `Error::Io`. A rejected peer is
-  `Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::Other(_)))`; see
-  [Rejections map to certificate errors and alerts](#rejections-map-to-certificate-errors-and-alerts).
+  still `Error::Io`. The `rustls::Error` inside depends on the cause and on which side
+  you are: a peer rejected as an X.509-SVID or for its SPIFFE ID is
+  `InvalidCertificate(CertificateError::Other(_))`, a path that does not validate is
+  rustls's own variant, such as `InvalidCertificate(CertificateError::UnknownIssuer)`,
+  and the peer gets `AlertReceived(_)` when it reads the alert. See
+  [Handshake errors](https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors)
+  in the `spiffe_rustls::Error` docs.
 * **`connect_addr` argument order.** It takes `(server_name, addr)` instead of
   `(addr, server_name)`, and `addr` is any `tokio::net::ToSocketAddrs`, such as
   `"127.0.0.1:8443"`:

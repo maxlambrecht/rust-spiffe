@@ -24,8 +24,9 @@ too.
 `shutdown_timeout` (30 seconds by default) and return `Result<(), X509SourceError>` and
 `Result<(), JwtSourceError>`. In 0.19, `shutdown()` returned `()`, ignored the configured
 deadline and could wait indefinitely, so a service that called it on SIGTERM could
-overrun its grace period. When the deadline expires, the source's background task is
-aborted and `shutdown()` returns `ShutdownTimeout`.
+overrun its grace period. When the deadline expires, `shutdown()` requests an abort of
+the source's background task, keeps waiting until the task has finished, and returns
+`ShutdownTimeout`.
 
 ```rust
 // 0.19
