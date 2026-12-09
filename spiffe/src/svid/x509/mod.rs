@@ -139,7 +139,8 @@ pub enum X509SvidError {
     #[error("cannot check that the private key matches the leaf certificate's public key")]
     UnsupportedPrivateKey,
 
-    /// The bundle source has no X.509 bundle for the leaf's trust domain.
+    /// The bundle source has no X.509 bundle for the leaf's trust domain, or
+    /// returned one labeled for another trust domain.
     #[cfg(feature = "x509-verify")]
     #[error("cannot find X.509 bundle for trust domain: {0}")]
     BundleNotFound(crate::TrustDomain),

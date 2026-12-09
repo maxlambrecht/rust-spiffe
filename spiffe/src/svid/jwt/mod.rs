@@ -408,6 +408,9 @@ pub enum JwtSvidError {
     NotYetValid,
 
     /// Cannot find a JWT bundle for the trust domain, to validate the token signature.
+    ///
+    /// Also returned when the bundle source answers with a bundle labeled for another
+    /// trust domain.
     #[error("cannot find JWT bundle for trust domain: {0}")]
     BundleNotFound(TrustDomain),
 
@@ -919,7 +922,8 @@ impl JwtSvid {
     ///   or cannot be decoded,
     /// - required headers/claims are missing or invalid (e.g. `kid`, `sub`, `exp`),
     /// - the token uses an unsupported signature algorithm,
-    /// - the trust domain bundle or authority (`kid`) cannot be found,
+    /// - the trust domain bundle or authority (`kid`) cannot be found; a bundle
+    ///   labeled for another trust domain counts as not found,
     /// - the selected authority has invalid or incompatible metadata, malformed
     ///   public components, noncanonical RSA integers, or a weak RSA modulus,
     /// - the signature verification fails,
@@ -1113,6 +1117,10 @@ impl JwtSvid {
             .bundle_for_trust_domain(trust_domain)
             .map_err(|e| JwtSvidError::BundleSourceError(Box::new(e)))?
             .ok_or_else(|| JwtSvidError::BundleNotFound(trust_domain.clone()))?;
+        // A bundle labeled for another trust domain must not supply the key.
+        if bundle.trust_domain() != trust_domain {
+            return Err(JwtSvidError::BundleNotFound(trust_domain.clone()));
+        }
 
         bundle
             .find_jwt_authority(key_id) // Option<&Arc<Jwk>>

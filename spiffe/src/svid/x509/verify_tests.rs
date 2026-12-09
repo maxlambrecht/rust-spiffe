@@ -775,3 +775,39 @@ fn errors_keep_their_cause() {
     );
     assert!(std::error::Error::source(&error).is_some());
 }
+
+/// Returns one bundle whatever trust domain is asked for, as a source with a
+/// miskeyed cache would.
+struct MiskeyedSource(Arc<X509Bundle>);
+
+impl BundleSource for MiskeyedSource {
+    type Item = X509Bundle;
+    type Error = std::convert::Infallible;
+
+    fn bundle_for_trust_domain(
+        &self,
+        _trust_domain: &TrustDomain,
+    ) -> Result<Option<Arc<X509Bundle>>, Self::Error> {
+        Ok(Some(Arc::clone(&self.0)))
+    }
+}
+
+// The bundle is labeled example.org but holds other.org's root, so the chain of
+// the other.org leaf would verify under it. The label alone must reject it.
+#[test]
+fn rejects_a_bundle_labeled_for_another_trust_domain() {
+    let source = MiskeyedSource(Arc::new(bundle("example.org", &["root-b"])));
+    let leaf_chain = chain(&["leaf-other", "intermediate-b"]);
+
+    // Sanity check: the chain verifies when the bundle is labeled for its domain.
+    let mut matching = X509BundleSet::new();
+    matching.add_bundle(bundle("other.org", &["root-b"]));
+    verify_chain(&leaf_chain, &matching, &options()).unwrap();
+
+    match verify_chain(&leaf_chain, &source, &options()) {
+        Err(X509SvidError::BundleNotFound(trust_domain)) => {
+            assert_eq!(trust_domain.as_str(), "other.org");
+        }
+        other => panic!("expected BundleNotFound, got {other:?}"),
+    }
+}
