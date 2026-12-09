@@ -1,5 +1,7 @@
 # Using `spiffe-rustls` with tokio-rustls, axum, hyper, reqwest and tonic
 
+> This page describes the `main` branch. For a released version, open it at that release's [tag](https://github.com/maxlambrecht/rust-spiffe/tags), for example `spiffe-0.20.0`.
+
 `spiffe-rustls` builds plain `rustls::ClientConfig` and `rustls::ServerConfig` values, so
 it works with `tokio-rustls` and with any HTTP or gRPC stack that runs on rustls 0.23.
 This page shows how to plug them into the common Rust stacks without an extra TLS

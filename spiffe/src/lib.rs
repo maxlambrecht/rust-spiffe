@@ -103,8 +103,8 @@
 //! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md
 //! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md
 //! [`spiffe-rustls`]: https://docs.rs/spiffe-rustls
-//! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/workload-api-startup.md
-//! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/main/docs/observability.md
+//! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/workload-api-startup.md
+//! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/observability.md
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]

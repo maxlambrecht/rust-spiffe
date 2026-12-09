@@ -1,5 +1,7 @@
 # Security model
 
+> This page describes the `main` branch. For a released version, open it at that release's [tag](https://github.com/maxlambrecht/rust-spiffe/tags), for example `spiffe-0.20.0`.
+
 This document describes the security boundaries and invariants implemented by
 `rust-spiffe`. It is a guide for maintainers and users, not a formal proof,
 certification, or claim that the project has been independently audited.
