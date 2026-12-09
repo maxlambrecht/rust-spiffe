@@ -23,8 +23,7 @@ The main trust boundaries are:
 Network peer input and decoded Workload API messages are treated as potentially
 malformed. The library trusts an authenticated local Workload API for issuance
 and validation decisions only after the applicable response checks succeed.
-Typed results require structural checks on the data they consume. An opaque JWT
-fetch checks required response fields and forwards the token without parsing it.
+Typed results require structural checks on the data they consume.
 A compromised workload agent, process, operating system, or configured trust
 anchor is outside the protection this library can provide.
 

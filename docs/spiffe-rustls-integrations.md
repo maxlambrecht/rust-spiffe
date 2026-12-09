@@ -91,10 +91,10 @@ loop {
 The client side, with the same `source`:
 
 ```rust
-use rustls::pki_types::ServerName;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use std::sync::Arc;
 use tokio::net::TcpStream;
+use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::TlsConnector;
 
 let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)

@@ -91,12 +91,13 @@ A ready `JwtSource` has bundles; it does not mean the workload can be issued a J
 service that sends JWT-SVIDs should fetch one at startup. Fetched tokens are parsed, not
 verified: the agent that issued them is trusted.
 
-There are three ways to handle a token you receive, and two of them authenticate it:
+There are four ways to handle a token you receive, and three of them authenticate it:
 
 | | Function | Checks the signature | Needs |
 | --- | --- | --- | --- |
 | Validate with the agent | `WorkloadApiClient::validate_jwt_token` | The agent does. The client also checks `aud`, `exp`, `nbf` and that the agent's answer names the token's subject | `workload-api-jwt` |
-| Validate locally | `JwtSvid::parse_and_validate`, or `JwtSvid::parse_and_validate_with_verifier` with your own verifier | Yes, against a JWT bundle source | a `jwt-verify-*` feature, or `jwt-verify` for `parse_and_validate_with_verifier` |
+| Validate locally | `JwtSvid::parse_and_validate` | Yes, against a JWT bundle source, with the built-in backend | a `jwt-verify-*` feature |
+| Validate locally with your own crypto | `JwtSvid::parse_and_validate_with_verifier` | Yes, against a JWT bundle source, with your `JwtSignatureVerifier`. Experimental, see [STABILITY.md](../STABILITY.md#experimental-features) | `jwt-verify` |
 | Parse only | `JwtSvid::parse_insecure` | No | `jwt` |
 
 ```rust
