@@ -257,10 +257,42 @@ after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload AP
 * `JwtSource::fetch_jwt_svid_with_id` still works, and is removed at the earliest in the
   next scheduled breaking release.
 
+### Choose a JWT verification backend, or supply a verifier
+
+The `jwt-verify` feature set is restructured around a new backend-free `jwt-verify`
+feature, and enabling both backends no longer fails to compile.
+
+* **Your own crypto implementation**: with `jwt-verify` alone, verify through the new
+  `JwtSvid::parse_and_validate_with_verifier(bundle, audience, clock, verifier)`. You
+  implement the `JwtSignatureVerifier` trait, which receives the algorithm, the trusted
+  authority key, and the two byte strings of the compact JWS, and answers whether the
+  signature verifies; everything else (header, claims, authority, audience and temporal
+  policy) stays enforced by `spiffe`. This is for embedders that route signatures
+  through their own module, such as the system OpenSSL in a FIPS deployment. The
+  trait's documentation states the contract, including the signature encodings
+  (raw `R || S` for ECDSA, not DER) and the requirement to fail closed on unsupported
+  algorithms.
+* **`jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs`** keep their meaning and now
+  include `jwt-verify`. `parse_and_validate` works as before with exactly one of them
+  enabled.
+* **Both backends enabled** no longer fails to compile: `parse_and_validate` returns
+  `JwtSvidError::AmbiguousCryptoProvider` for every token, as it already did when
+  another crate enabled the second backend. Enable only one, or use
+  `parse_and_validate_with_verifier`. `cargo tree -e features -i jsonwebtoken` finds
+  the crate that enabled the other one.
+* **No backend**: `parse_and_validate` returns the new `JwtSvidError::NoCryptoProvider`
+  for every token, before any input is read. The old `JwtVerifyNotEnabled`, which no
+  code path returned, is removed. Match `NoCryptoProvider` where you matched it.
+* **Libraries** should not enable a `jwt-verify-*` backend; leave the choice to the
+  application.
+
 ### Audiences are checked
 
 * **Offline verification** (`parse_and_validate`) requires an `aud` claim and an exact,
-  case-sensitive match of the expected audience, after the signature is verified.
+  case-sensitive match of the expected audience, after the signature is verified. A
+  mismatch fails with `JwtSvidError::InvalidAudience { .. }` on both verification
+  paths, like `validate_jwt_token`; `JwtVerificationErrorKind::AudienceMismatch` is
+  deprecated and no longer returned.
 * **Workload API fetches** that return a `JwtSvid` reject the response with
   `WorkloadApiError::InvalidResponseField { field: "JWTSVID.svid.aud" }` when a token's
   `aud` holds a value you didn't request. A token for a subset of the requested
@@ -294,6 +326,19 @@ after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload AP
 * `parse_and_validate` returns `JwtSvidError::AmbiguousCryptoProvider` instead of
   panicking when another crate enables a second `jsonwebtoken` backend. Run
   `cargo tree -e features -i jsonwebtoken` to find it.
+* The two verification paths classify a token identically, and several inputs changed
+  error. A duplicate `iss` key rejects with `InvalidJson` during claims parsing (the
+  last value used to win). A signature segment that is not canonical base64url returns
+  `InvalidBase64`. A decodable signature of the wrong length for the algorithm and key
+  returns `InvalidToken` with kind `Other`, never `InvalidSignature`. A correctly
+  signed token with a negative `exp` returns kind `Expired`, not `Other`. An RSA
+  authority whose exponent is even, 1, or above `2^33 - 1` returns
+  `InvalidAuthorityKeyComponent("e")` before any verifier runs.
+* `JwtVerificationError` reports by kind: `Display` prints the kind's text only, and
+  `Debug` prints the kind without the backend's error. A backend error is still
+  available as `source()`; its type is not public API, and logging the source chain
+  can expose backend error text, which may quote token bytes. Classify with `kind()`
+  and sanitize `source()` chains before logging them.
 * `jsonwebtoken` is upgraded to 12.
 
 ## 3. Errors no longer echo untrusted text

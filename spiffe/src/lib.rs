@@ -95,8 +95,9 @@
 //! | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API] bindings ([`broker_api`]) |
 //!
 //! The `jwt-verify-*` backends can be enabled together; `parse_and_validate`
-//! then needs a process-default provider to select one. Libraries should not
-//! enable a `jwt-verify-*` backend; leave it to the application.
+//! then returns `AmbiguousCryptoProvider` for every token. Enable only one
+//! backend, or verify through `parse_and_validate_with_verifier`. Libraries
+//! should not enable a `jwt-verify-*` backend; leave it to the application.
 //!
 //! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md
 //! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md

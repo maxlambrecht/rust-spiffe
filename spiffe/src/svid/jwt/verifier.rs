@@ -43,10 +43,18 @@ use crate::bundle::jwt::JwtAuthority;
 ///         signed_bytes: &[u8],
 ///         signature: &[u8],
 ///     ) -> Result<(), JwtSignatureError> {
-///         // parse authority.jwk_json(), build the key, run the
-///         // algorithm's EVP verify over signed_bytes and signature
-/// #       let _ = (algorithm, authority, signed_bytes, signature);
-/// #       Ok(())
+///         match algorithm {
+///             JwtAlg::ES256 => {
+///                 // parse authority.jwk_json(), build the P-256 key, and run
+///                 // the algorithm's EVP verify over signed_bytes and the raw
+///                 // R || S signature
+/// #               let _ = (authority, signed_bytes, signature);
+/// #               Err(JwtSignatureError::new("not implemented"))
+///             }
+///             // Reject every other algorithm instead of accepting the
+///             // token: a verifier must fail closed.
+///             _ => Err(JwtSignatureError::new("unsupported algorithm")),
+///         }
 ///     }
 /// }
 /// ```
@@ -55,13 +63,30 @@ pub trait JwtSignatureVerifier {
     ///
     /// `signed_bytes` is the ASCII `base64url(header).base64url(claims)` text
     /// of the compact JWS, exactly the bytes covered by the signature.
-    /// `signature` is the decoded signature segment.
+    /// `signature` is the decoded signature segment, and its length has
+    /// already been checked against the algorithm and key.
     ///
     /// `algorithm` is the token's `alg` header, already checked against the
     /// algorithms the SPIFFE JWT-SVID specification permits, and the authority
     /// key has already passed this crate's JWK policy (curve, RSA modulus
-    /// size, purpose). An implementation should reject algorithms it does not
-    /// support rather than accept the token.
+    /// size and exponent, purpose).
+    ///
+    /// # Contract
+    ///
+    /// - `Ok` means the signature was verified with exactly the given
+    ///   algorithm and authority key. Anything else, including an unsupported
+    ///   algorithm or an unusable key, must return `Err`.
+    /// - ECDSA signatures (`ES256`, `ES384`) are raw `R || S`, each component
+    ///   zero-padded to the coordinate width, not DER. Validate the point on
+    ///   the curve.
+    /// - `RS256`, `RS384` and `RS512` use RSASSA-PKCS1-v1_5. `PS256`, `PS384`
+    ///   and `PS512` use RSASSA-PSS with MGF1 over the same hash and a salt
+    ///   length equal to the hash length.
+    /// - Bind the hash to the algorithm: the token must not be able to select
+    ///   it.
+    /// - Reject algorithms the implementation does not support (`JwtAlg` is
+    ///   non-exhaustive) rather than accept the token.
+    /// - Never panic: return `Err` for malformed keys or signatures.
     ///
     /// # Errors
     ///

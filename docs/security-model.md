@@ -147,20 +147,26 @@ anchor is outside the protection this library can provide.
   by [RFC 7519 sections 4.1.4–4.1.5](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.4).
   `exp` is required, in integer seconds. A present `nbf` must be an exact
   `NumericDate`, or the token is rejected; the `spiffe` README lists the accepted
-  forms. A pre-epoch or out-of-range verification clock fails closed. jsonwebtoken
-  verifies the signature and audience; its own time checks are off so there is
-  only one clock.
+  forms. A pre-epoch or out-of-range verification clock fails closed. The
+  signature check is the only step delegated to a backend (`jsonwebtoken::crypto::verify`
+  on the built-in path, a caller-supplied `JwtSignatureVerifier` otherwise);
+  it verifies the signature and nothing else, so every claim decision stays in
+  this crate and there is only one clock.
 - Offline verification does not panic when another crate in the build enables a
   second jsonwebtoken crypto backend and none is selected. Before any input is
   read, it returns `JwtSvidError::AmbiguousCryptoProvider`, for every token.
 - Offline validation authenticates the SPIFFE subject in `sub`. It leaves
   `iat` and `iss` unchecked, including issuer format and ownership of the
-  verification key. Applications relying on `iss` must establish that binding.
+  verification key: the `iss` value is never validated (any single JSON value
+  is accepted), but a duplicate `iss` key rejects the token during claims
+  parsing, like a duplicate `sub` or `exp`. Applications relying on `iss` must
+  establish that binding.
   Additional private claims remain permitted. Typed Workload API fetches add
   no local temporal policy; `validate_jwt_token` checks `exp` (below). [RFC 8725 §3.8](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.8)
 - Workload API JWKS input is a purpose-specific JWT bundle. JWKs must have a
-  `kid`; cryptographic key validity is checked by the verification backend when
-  the key is used.
+  `kid`; what the shared policy can check without a crypto library (encodings,
+  curve widths, modulus size, exponent range) it checks itself, and the
+  backend or caller-supplied verifier validates the key when it is used.
 - After exact domain/`kid` selection, offline verification enforces explicit JWK
   `alg`, `use`, and `key_ops` restrictions. `alg` must match the token; `use`
   must be `sig` or `jwt-svid`; operations must be distinct strings and include
@@ -169,9 +175,23 @@ anchor is outside the protection this library can provide.
   alongside `verify`. EC curve labels and coordinate widths must agree with
   ES256/P-256 or ES384/P-384; backend point/signature checks remain authoritative.
 - RSA verification authorities require canonical unpadded Base64urlUInt `n/e`
-  without leading zero octets and an actual modulus of at least 2048 bits.
-  Both backends verify RSA signatures up to the token signature limit of 8192
-  bits.
+  without leading zero octets, an actual modulus of at least 2048 bits, and an
+  odd exponent in `[3, 2^33 - 1]`. The exponent policy is shared: it rejects
+  before any verifier runs, so an exponent of 1 (under which every signature
+  is trivially forgeable) cannot reach a caller-supplied verifier built on raw
+  primitives. Both backends verify RSA signatures up to the token signature
+  limit of 8192 bits.
+- The split of responsibility is fixed: this crate parses the header and
+  claims, selects the authority, enforces the JWK policy above, decodes the
+  signature segment (rejecting invalid base64url), checks the decoded length
+  against the algorithm and key (64 bytes for ES256, 96 for ES384, the modulus
+  size for RSA), validates the audience, and applies the temporal policy. The
+  verifier (built-in backend or caller-supplied) performs the signature
+  mathematics only: it must validate EC points, bind the hash to the algorithm,
+  reject algorithms it does not support, and never panic; the
+  `JwtSignatureVerifier` documentation states the full contract. A wrong-length
+  signature is rejected in shared code with `InvalidToken(Other)`, not
+  `InvalidSignature`.
 - Optional JWK `alg/use/key_ops` omissions remain supported. RSA keys without
   `alg` are not bound to one algorithm under RFC 8725; explicit trusted `alg`
   metadata is necessary to obtain that restriction. General JWK storage is not

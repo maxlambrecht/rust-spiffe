@@ -517,10 +517,11 @@ pub enum JwtSvidError {
     /// one crypto backend enabled and none selected.
     ///
     /// Both `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs` are compiled
-    /// in, either directly or through another crate in the build, and no
-    /// process-default crypto provider is installed to select one. Every
-    /// verification call returns this error, whatever the token. Install a
-    /// process default, or find the other crate with
+    /// in, either directly or through another crate in the build. Every
+    /// verification call through `parse_and_validate` returns this error,
+    /// whatever the token. Enable only one backend feature, or verify through
+    /// `parse_and_validate_with_verifier` with a caller-supplied verifier.
+    /// Find the crate enabling the other backend with
     /// `cargo tree -e features -i jsonwebtoken`.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error(
@@ -1064,8 +1065,9 @@ impl JwtSvid {
     /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier),
     /// with the signature check run by the compiled-in backend instead of a
     /// caller-supplied verifier. When both backend features are compiled in,
-    /// a process-default crypto provider of the JWT library must select one,
-    /// else every call returns [`JwtSvidError::AmbiguousCryptoProvider`].
+    /// every call returns [`JwtSvidError::AmbiguousCryptoProvider`]: enable
+    /// only one backend, or use
+    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier).
     ///
     /// # Errors
     ///
@@ -1113,8 +1115,8 @@ impl JwtSvid {
     /// In order: the process-default provider of the JWT library, then the
     /// one enabled backend feature. With no backend feature enabled there is
     /// no built-in verifier, and with both enabled there is no single one, so
-    /// the caller must choose (a `JwtSignatureVerifier`, or an installed
-    /// process default). Mirrors spiffe-rustls's crypto provider resolution.
+    /// the caller must choose (a `JwtSignatureVerifier`, or exactly one
+    /// backend feature). Mirrors spiffe-rustls's crypto provider resolution.
     ///
     /// jsonwebtoken panics on every call when its crate features leave it
     /// without a provider, so check before parsing. With exactly one backend
