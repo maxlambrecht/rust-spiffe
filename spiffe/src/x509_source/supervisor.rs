@@ -1117,6 +1117,15 @@ mod tests {
             responses: Vec<X509svidResponse>,
             picker: Option<Box<dyn SvidPicker>>,
         ) -> Self {
+            Self::start_with_limits(responses, picker, ResourceLimits::default()).await
+        }
+
+        /// Like [`Self::start`], with `limits` in place of the default resource limits.
+        async fn start_with_limits(
+            responses: Vec<X509svidResponse>,
+            picker: Option<Box<dyn SvidPicker>>,
+            limits: ResourceLimits,
+        ) -> Self {
             let (endpoint, _calls) = spawn_fetch_x509_svid_server(responses).await;
             let permits = Arc::new(tokio::sync::Semaphore::new(1));
             let factory: ClientFactory = {
@@ -1134,6 +1143,7 @@ mod tests {
             let mut builder = X509Source::builder()
                 .client_factory(factory)
                 .metrics(Arc::new(ErrorEvents(tx)))
+                .resource_limits(limits)
                 .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10));
             if let Some(picker) = picker {
                 builder = builder.picker(picker);
@@ -1446,6 +1456,41 @@ mod tests {
         assert_eq!(held_svids(&stepped.source), [SERVICE]);
         assert_eq!(authorities(&stepped.source, FOREIGN), Some(0));
         assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_key_drops_its_identity_before_the_max_svids_limit_applies() {
+        let initial = two_identities();
+        // More entries than `max_svids`, the first with an empty key for a held identity.
+        let mut rejected = initial.clone();
+        rejected.svids.first_mut().unwrap().x509_svid_key = Vec::new().into();
+        rejected.svids.push(initial.svids.last().unwrap().clone());
+        let limits = ResourceLimits {
+            max_svids: Some(initial.svids.len()),
+            ..ResourceLimits::default()
+        };
+        let mut stepped = Stepped::start_with_limits(vec![initial, rejected], None, limits).await;
+        let mut updates = stepped.source.updated();
+
+        assert_eq!(
+            stepped.next().await,
+            [
+                MetricsErrorKind::UpdateRejected,
+                MetricsErrorKind::StreamEnded
+            ],
+            "the withdrawal is handled, not a limit rejection"
+        );
+        assert_eq!(updates.changed().await.unwrap(), 1);
+        let state = stepped.source.state();
+        assert_eq!(state.revision(), 1);
+        assert_eq!(
+            state.last_rejection(),
+            Some(X509UpdateRejection::MissingRequiredField {
+                field: "X509SVID.x509_svid_key"
+            })
+        );
+        assert_eq!(held_svids(&stepped.source), [PEER]);
         stepped.source.shutdown().await.unwrap();
     }
 

@@ -2907,7 +2907,10 @@ mod tests {
 
         assert!(reject_empty_bundle(
             &source,
-            &EmptySvidBundleTargets::new(vec![TrustDomain::new("other.org").unwrap()], false,)
+            &EmptySvidBundleTargets::new(
+                std::collections::BTreeSet::from([TrustDomain::new("other.org").unwrap()]),
+                false,
+            )
         ));
         let error = verify_chain(&other_peer, &source, &options).unwrap_err();
         assert!(matches!(error, X509SvidError::InvalidChain(_)), "{error:?}");

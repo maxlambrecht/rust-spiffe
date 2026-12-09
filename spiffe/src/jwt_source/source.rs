@@ -16,6 +16,7 @@ use crate::workload_api::supervisor_common::{
 use crate::workload_api::WorkloadApiClient;
 use crate::{JwtBundle, JwtBundleSet, JwtSvid, SpiffeId, TrustDomain, WorkloadApiError};
 use arc_swap::ArcSwap;
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1289,7 +1290,10 @@ impl Inner {
     /// reauthorize, and the bundles it hid are dropped silently.
     ///
     /// Returns whether held bundles were dropped (`false` when none was held for them).
-    pub(super) fn reject_empty_bundles(&self, trust_domains: Option<&[TrustDomain]>) -> bool {
+    pub(super) fn reject_empty_bundles(
+        &self,
+        trust_domains: Option<&BTreeSet<TrustDomain>>,
+    ) -> bool {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(JwtUpdateRejection::MissingRequiredField {
@@ -2743,7 +2747,7 @@ mod tests {
 
         assert!(source
             .inner
-            .reject_empty_bundles(Some(std::slice::from_ref(&example))));
+            .reject_empty_bundles(Some(&BTreeSet::from([example.clone()]))));
         let state = source.state();
         assert_eq!(state.bundles.get(&example), None);
         assert_eq!(state.bundles.get(&other), held_other);
@@ -2753,8 +2757,8 @@ mod tests {
         // A repeat, or a trust domain without a held bundle, drops nothing.
         assert!(!source
             .inner
-            .reject_empty_bundles(Some(std::slice::from_ref(&example))));
-        assert!(!source.inner.reject_empty_bundles(Some(&[])));
+            .reject_empty_bundles(Some(&BTreeSet::from([example.clone()]))));
+        assert!(!source.inner.reject_empty_bundles(Some(&BTreeSet::new())));
         assert_eq!(source.state().revision(), 1);
         assert_eq!(source.state().consecutive_rejections(), 3);
 
@@ -2767,7 +2771,7 @@ mod tests {
         let revision = source.state().revision();
         assert!(source
             .inner
-            .reject_empty_bundles(Some(std::slice::from_ref(&other))));
+            .reject_empty_bundles(Some(&BTreeSet::from([other.clone()]))));
         let state = source.state();
         assert_eq!(state.revision(), revision);
         assert_eq!(state.bundles.get(&other), None);

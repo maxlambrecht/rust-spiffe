@@ -542,7 +542,7 @@ impl Inner {
                 Some(Err(JwtBundlesUpdateError::EmptyBundles(trust_domains))) => {
                     // An empty bundle map or value is rejected but drops the held bundles it
                     // replaces; the stream stays open, as for other rejected updates.
-                    let dropped = self.reject_empty_bundles(trust_domains.as_deref());
+                    let dropped = self.reject_empty_bundles(trust_domains.as_ref());
                     log.empty_value_rejected(
                         MATERIAL,
                         "JWTBundlesResponse.bundles",
