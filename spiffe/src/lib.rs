@@ -91,7 +91,7 @@
 //! | `logging` | Diagnostics through `log` |
 //! | `tracing` | Diagnostics through `tracing`. Includes `logging`; with both, events go through `tracing` only |
 //! | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
-//! | `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing |
+//! | `workload-api-core` | The shared base of `workload-api-x509` and `workload-api-jwt`: `transport-grpc` plus the runtime and protobuf dependencies. Adds no public items of its own |
 //! | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API] bindings ([`broker_api`]) |
 //!
 //! The `jwt-verify-*` backends can be enabled together; unless a
@@ -105,7 +105,48 @@
 //! [`spiffe-rustls`]: https://docs.rs/spiffe-rustls
 //! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/workload-api-startup.md
 //! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/observability.md
-
+#![cfg_attr(not(feature = "x509"), doc = crate::doc_links::docs_rs_link!("`X509Svid`", "struct.X509Svid.html"))]
+#![cfg_attr(not(feature = "x509"), doc = crate::doc_links::docs_rs_link!("`X509Bundle`", "struct.X509Bundle.html"))]
+#![cfg_attr(not(feature = "jwt"), doc = crate::doc_links::docs_rs_link!("`JwtSvid`", "struct.JwtSvid.html"))]
+#![cfg_attr(not(feature = "jwt"), doc = crate::doc_links::docs_rs_link!("`JwtBundle`", "struct.JwtBundle.html"))]
+#![cfg_attr(not(feature = "x509-source"), doc = crate::doc_links::docs_rs_link!("`X509Source`", "struct.X509Source.html"))]
+#![cfg_attr(not(feature = "x509-source"), doc = crate::doc_links::docs_rs_link!("`x509_source`", "x509_source/index.html"))]
+#![cfg_attr(not(feature = "jwt-source"), doc = crate::doc_links::docs_rs_link!("`JwtSource`", "struct.JwtSource.html"))]
+#![cfg_attr(not(feature = "jwt-source"), doc = crate::doc_links::docs_rs_link!("`jwt_source`", "jwt_source/index.html"))]
+#![cfg_attr(
+    not(any(feature = "workload-api-x509", feature = "workload-api-jwt")),
+    doc = crate::doc_links::docs_rs_link!("`WorkloadApiClient`", "struct.WorkloadApiClient.html")
+)]
+#![cfg_attr(
+    not(all(feature = "jwt", any(feature = "workload-api-x509", feature = "workload-api-jwt"))),
+    doc = crate::doc_links::docs_rs_link!(
+        "`WorkloadApiClient::validate_jwt_token`",
+        "struct.WorkloadApiClient.html#method.validate_jwt_token"
+    )
+)]
+#![cfg_attr(
+    not(feature = "jwt-verify"),
+    doc = crate::doc_links::docs_rs_link!(
+        "`JwtSvid::parse_and_validate`",
+        "struct.JwtSvid.html#method.parse_and_validate"
+    )
+)]
+#![cfg_attr(
+    not(feature = "jwt-verify"),
+    doc = crate::doc_links::docs_rs_link!(
+        "`JwtSvid::parse_and_validate_with_verifier`",
+        "struct.JwtSvid.html#method.parse_and_validate_with_verifier"
+    )
+)]
+#![cfg_attr(
+    not(feature = "jwt-verify"),
+    doc = crate::doc_links::docs_rs_link!("`JwtSignatureVerifier`", "svid/jwt/trait.JwtSignatureVerifier.html")
+)]
+#![cfg_attr(
+    not(feature = "x509-verify"),
+    doc = crate::doc_links::docs_rs_link!("`svid::x509::verify_chain`", "svid/x509/fn.verify_chain.html")
+)]
+#![cfg_attr(not(feature = "broker-api"), doc = crate::doc_links::docs_rs_link!("`broker_api`", "broker_api/index.html"))]
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // "logging" and "tracing" can both be enabled, causing logging to be unused.
@@ -123,6 +164,36 @@
     clippy::multiple_crate_versions,
     reason = "transitive dependencies may temporarily pull multiple proc-macro support crate versions"
 )]
+
+mod doc_links {
+    //! Docs link items behind other features. When such a feature is off,
+    //! `#[cfg_attr(not(feature = "..."), doc = crate::doc_links::docs_rs_link!(...))]`
+    //! defines the link, so `cargo doc` with fewer features has no unresolved
+    //! intra-doc links. With the feature on, nothing is added and the intra-doc
+    //! link resolves. A definition can't interrupt a paragraph, so the attribute
+    //! goes before the doc comment, or after an existing block of definitions.
+    #![allow(
+        unused_macros,
+        unused_imports,
+        reason = "unused when every linked feature is enabled"
+    )]
+
+    /// Expands to a Markdown link reference definition pointing `$label` at
+    /// `$path` in this version's documentation on docs.rs.
+    macro_rules! docs_rs_link {
+        ($label:literal, $path:literal) => {
+            concat!(
+                "[",
+                $label,
+                "]: https://docs.rs/spiffe/",
+                env!("CARGO_PKG_VERSION"),
+                "/spiffe/",
+                $path
+            )
+        };
+    }
+    pub(crate) use docs_rs_link;
+}
 
 pub mod bundle;
 #[cfg(feature = "x509")]

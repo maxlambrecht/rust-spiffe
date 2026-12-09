@@ -381,6 +381,10 @@ doc-test:
 
 doc-check:
 	$(info ==> Published-crate documentation (-D warnings))
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) --no-deps --no-default-features
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) --no-deps --no-default-features --features x509-source
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) --no-deps --no-default-features --features jwt-verify
+	# Last, so target/doc/spiffe holds the full-feature docs rather than a narrow build.
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) --no-deps --no-default-features --features $(RELEASE_FEATURES_spiffe)
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIRE_API_MANIFEST) --no-deps
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --no-deps

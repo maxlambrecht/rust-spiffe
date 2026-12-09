@@ -247,7 +247,7 @@ No feature is on by default. Each row includes the features it names.
 | `logging` | Diagnostics through [`log`](https://crates.io/crates/log) |
 | `tracing` | Diagnostics through [`tracing`](https://crates.io/crates/tracing). Includes `logging`; with both, events go through `tracing` only |
 | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
-| `workload-api-core` | The transport and protobuf types without X.509 or JWT parsing, for a custom client |
+| `workload-api-core` | The shared base of `workload-api-x509` and `workload-api-jwt`: `transport-grpc` plus the runtime and protobuf dependencies. Adds no public items of its own |
 | `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md) client and server bindings |
 
 Enable at most one `jwt-verify-*` backend for `parse_and_validate`: with both compiled in,

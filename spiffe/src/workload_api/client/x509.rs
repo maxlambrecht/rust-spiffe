@@ -100,6 +100,10 @@ impl WorkloadApiClient {
         Self::parse_x509_context_from_grpc_response(response)
     }
 
+    #[cfg_attr(
+        not(feature = "x509-source"),
+        doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+    )]
     /// Streams X.509 context updates from the Workload API.
     ///
     /// Certificate revocation lists (CRLs) in the response are ignored.
@@ -135,6 +139,10 @@ impl WorkloadApiClient {
         Ok(Box::pin(stream))
     }
 
+    #[cfg_attr(
+        not(feature = "x509-source"),
+        doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+    )]
     /// Streams default X.509 SVID updates from the Workload API.
     ///
     /// Certificate revocation lists (CRLs) in the response are ignored.
@@ -168,6 +176,10 @@ impl WorkloadApiClient {
         Ok(Box::pin(stream))
     }
 
+    #[cfg_attr(
+        not(feature = "x509-source"),
+        doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+    )]
     /// Streams X.509 bundle set updates from the Workload API.
     ///
     /// Certificate revocation lists (CRLs) in the response are ignored.

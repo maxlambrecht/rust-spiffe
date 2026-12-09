@@ -328,11 +328,15 @@ impl WorkloadApiClient {
         Ok(jwt_svid)
     }
 
+    #[cfg_attr(
+        not(feature = "jwt-source"),
+        doc = crate::doc_links::docs_rs_link!("`crate::JwtSource`", "struct.JwtSource.html")
+    )]
     /// Streams JWT bundle set updates from the Workload API.
     ///
     /// The stream ends when the server closes the connection. This stream does not
     /// automatically reconnect; if you need resilience and automatic reconnection,
-    /// use [`crate::X509Source`] for X.509 material or handle reconnection manually.
+    /// use [`crate::JwtSource`] or handle reconnection manually.
     ///
     /// # Errors
     ///

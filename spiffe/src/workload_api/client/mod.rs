@@ -1,3 +1,7 @@
+#![cfg_attr(
+    not(feature = "x509-source"),
+    doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
+)]
 //! Workload API client for fetching SPIFFE X.509 and JWT material.
 //!
 //! `WorkloadApiClient` provides one-shot RPCs (fetch SVIDs/bundles) and streaming RPCs for
@@ -64,11 +68,19 @@ pub(crate) type JwtFetchTestHook = Arc<
         + 'static,
 >;
 
+#[cfg_attr(
+    not(feature = "x509-source"),
+    doc = crate::doc_links::docs_rs_link!("crate::X509Source", "struct.X509Source.html")
+)]
+#[cfg_attr(
+    not(feature = "jwt-source"),
+    doc = crate::doc_links::docs_rs_link!("crate::JwtSource", "struct.JwtSource.html")
+)]
 /// Client for the SPIFFE Workload API.
 ///
 /// Makes single requests and opens streams for X.509 and JWT SVIDs and bundles, without
 /// caching or reconnecting. For material that is kept current, use
-/// [`X509Source`](crate::X509Source) or [`JwtSource`](crate::JwtSource).
+/// [`X509Source`][crate::X509Source] or [`JwtSource`][crate::JwtSource].
 ///
 /// ```no_run
 /// # #[cfg(feature = "workload-api-x509")]

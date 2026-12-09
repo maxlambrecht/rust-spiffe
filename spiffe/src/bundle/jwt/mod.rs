@@ -52,6 +52,10 @@ impl JwtAuthority {
         &self.jwk_json
     }
 
+    #[cfg_attr(
+        not(feature = "jwt-verify"),
+        doc = crate::doc_links::docs_rs_link!("`crate::JwtSvid::parse_and_validate`", "struct.JwtSvid.html#method.parse_and_validate")
+    )]
     /// Constructs a new [`JwtAuthority`] from a JSON Web Key (JWK) in JSON format.
     ///
     /// The provided JSON must represent a **single JWK object** (not a JWKS). The
@@ -91,10 +95,14 @@ impl JwtAuthority {
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "workload-api-x509", feature = "workload-api-jwt")),
+    doc = crate::doc_links::docs_rs_link!("crate::WorkloadApiClient", "struct.WorkloadApiClient.html")
+)]
 /// Contains a collection of trusted JWT authorities (Public keys) for a `TrustDomain`.
 ///
 /// JWT bundles are used to verify the signatures of [`crate::JwtSvid`] tokens.
-/// Obtain bundles from the [Workload API](crate::WorkloadApiClient).
+/// Obtain bundles from the [Workload API][crate::WorkloadApiClient].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct JwtBundle {
     trust_domain: TrustDomain,
