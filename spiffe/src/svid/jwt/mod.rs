@@ -93,7 +93,7 @@ mod temporal;
 mod verifier;
 
 #[cfg(feature = "jwt-verify")]
-pub use verifier::{JwtSignatureError, JwtSignatureVerifier};
+pub use verifier::{JwtSignatureError, JwtSignatureErrorKind, JwtSignatureVerifier};
 
 /// The kind of failure encountered during offline JWT verification.
 ///
@@ -1218,10 +1218,17 @@ impl JwtSvid {
                         &signature,
                     )
                     .map_err(|source| {
-                        JwtSvidError::InvalidToken(JwtVerificationError::with_source(
-                            JwtVerificationErrorKind::InvalidSignature,
-                            source,
-                        ))
+                        // Only a failed signature check is an invalid
+                        // signature: a verifier that rejects the algorithm or
+                        // the key has not seen a forged signature.
+                        let kind = match source.kind() {
+                            JwtSignatureErrorKind::InvalidSignature => {
+                                JwtVerificationErrorKind::InvalidSignature
+                            }
+                            JwtSignatureErrorKind::UnsupportedAlgorithm
+                            | JwtSignatureErrorKind::InvalidKey => JwtVerificationErrorKind::Other,
+                        };
+                        JwtSvidError::InvalidToken(JwtVerificationError::with_source(kind, source))
                     })?;
             }
             None => {

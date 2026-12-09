@@ -8,7 +8,7 @@
 #[cfg(test)]
 #[cfg(feature = "jwt")]
 #[cfg_attr(
-    any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"),
+    feature = "jwt-verify",
     expect(
         clippy::indexing_slicing,
         reason = "reviewed fixture fields and bounded byte arrays; failures should panic"
@@ -25,9 +25,9 @@ mod tests {
         name: String,
         #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
         alg: String,
-        #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+        #[cfg(feature = "jwt-verify")]
         bits: usize,
-        #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
+        #[cfg(feature = "jwt-verify")]
         jwk: Value,
         token: String,
     }
@@ -559,6 +559,193 @@ mod tests {
         #[ignore = "regenerates public signed fixtures; requires manual review of fixture diff"]
         fn regenerate_authority_policy_fixtures() {
             fixture_generator::generate();
+        }
+    }
+
+    /// The corpus through `parse_and_validate_with_verifier`, with no
+    /// signature backend compiled in: a counting stub stands in for the
+    /// embedder's verifier, so these tests observe which rows reach the
+    /// signature check and what the shared policy has already rejected.
+    #[cfg(feature = "jwt-verify")]
+    mod verifier_path {
+        use super::*;
+        use base64ct::{Base64UrlUnpadded, Encoding as _};
+        use spiffe::svid::jwt::JwtAlg;
+        use spiffe::{
+            JwtSignatureError, JwtSignatureVerifier, JwtSvidError, JwtVerificationErrorKind,
+        };
+        use std::cell::Cell;
+
+        /// Counts calls and answers a fixed verdict.
+        struct CountingStub {
+            calls: Cell<usize>,
+            accept: bool,
+        }
+
+        impl JwtSignatureVerifier for CountingStub {
+            fn verify_signature(
+                &self,
+                _algorithm: JwtAlg,
+                _authority: &JwtAuthority,
+                _signed_bytes: &[u8],
+                _signature: &[u8],
+            ) -> Result<(), JwtSignatureError> {
+                self.calls.set(self.calls.get() + 1);
+                if self.accept {
+                    Ok(())
+                } else {
+                    Err(JwtSignatureError::invalid_signature("stub rejection"))
+                }
+            }
+        }
+
+        fn verify(
+            row: &Fixture,
+            jwk: &Value,
+            stub: &CountingStub,
+        ) -> Result<JwtSvid, JwtSvidError> {
+            JwtSvid::parse_and_validate_with_verifier(
+                &row.token,
+                &bundles(jwk),
+                &["receiver"],
+                stub,
+            )
+        }
+
+        /// Rows the shared policy rejects without consulting any verifier:
+        /// claims shape, authority selection, and key policy all run first.
+        fn rejected_before_verifier(row: &Fixture) -> bool {
+            matches!(
+                row.name.as_str(),
+                "control_missing_sub"
+                    | "control_missing_aud"
+                    | "control_missing_exp"
+                    | "control_empty_audience"
+                    | "control_domain"
+                    | "control_wrong_kid"
+            ) || row.name.starts_with("rsa_") && row.bits < 2048
+        }
+
+        #[test]
+        fn corpus_reaches_verifier_only_after_shared_policy() {
+            for row in fixtures() {
+                let stub = CountingStub {
+                    calls: Cell::new(0),
+                    accept: false,
+                };
+                let result = verify(&row, &row.jwk, &stub);
+                if rejected_before_verifier(&row) {
+                    assert!(result.is_err(), "{} accepted", row.name);
+                    assert_eq!(stub.calls.get(), 0, "{} reached the verifier", row.name);
+                } else {
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(JwtSvidError::InvalidToken(error))
+                                if error.kind() == JwtVerificationErrorKind::InvalidSignature
+                        ),
+                        "{}: {result:?}",
+                        row.name
+                    );
+                    assert_eq!(stub.calls.get(), 1, "{}", row.name);
+                }
+            }
+        }
+
+        #[test]
+        fn accepting_stub_owns_the_signature_decision() {
+            for row in fixtures() {
+                if rejected_before_verifier(&row) {
+                    continue;
+                }
+                let stub = CountingStub {
+                    calls: Cell::new(0),
+                    accept: true,
+                };
+                let result = verify(&row, &row.jwk, &stub);
+                assert_eq!(stub.calls.get(), 1, "{}", row.name);
+                match row.name.as_str() {
+                    // The stub accepted, so the token stands as far as
+                    // parse_and_validate_with_verifier is concerned: the
+                    // signature decision belongs to the verifier.
+                    "control_wrong_signature" => {
+                        assert!(result.is_ok(), "{}: {result:?}", row.name);
+                    }
+                    // The policy after the signature check still runs.
+                    "control_expired" => assert!(matches!(
+                        &result,
+                        Err(JwtSvidError::InvalidToken(
+                            error
+                        )) if error.kind() == JwtVerificationErrorKind::Expired
+                    )),
+                    "control_audience" => {
+                        assert!(matches!(&result, Err(JwtSvidError::InvalidAudience { .. })));
+                    }
+                    _ => assert!(result.is_ok(), "{}: {result:?}", row.name),
+                }
+            }
+        }
+
+        #[test]
+        fn key_policy_mutations_reject_before_the_verifier() {
+            let rows = fixtures();
+            let row = rows.iter().find(|r| r.name == "rsa_2048_RS256").unwrap();
+            // Exponent values outside the shared policy are invalid key
+            // components before any verifier runs.
+            for exponent in [
+                vec![2],                // even
+                vec![1],                // trivially forgeable
+                vec![2, 0, 0, 0, 0],    // 2^33, even
+                vec![2, 0, 0, 0, 1],    // 2^33 + 1, odd but above the bound
+                vec![1, 0, 0, 0, 0, 0], // 6 bytes, above the bound in any encoding
+            ] {
+                let mut jwk = row.jwk.clone();
+                jwk["e"] = json!(Base64UrlUnpadded::encode_string(&exponent));
+                let stub = CountingStub {
+                    calls: Cell::new(0),
+                    accept: false,
+                };
+                let result = verify(row, &jwk, &stub);
+                assert!(
+                    matches!(result, Err(JwtSvidError::InvalidAuthorityKeyComponent("e"))),
+                    "accepted exponent {exponent:?}"
+                );
+                assert_eq!(
+                    stub.calls.get(),
+                    0,
+                    "exponent {exponent:?} reached the verifier"
+                );
+            }
+            // The odd upper bound 2^33 - 1 passes the exponent policy, so the
+            // verifier sees the replaced key and rejects the signature.
+            let mut jwk = row.jwk.clone();
+            jwk["e"] = json!(Base64UrlUnpadded::encode_string(&[
+                0x01, 0xFF, 0xFF, 0xFF, 0xFF
+            ]));
+            let stub = CountingStub {
+                calls: Cell::new(0),
+                accept: false,
+            };
+            assert!(matches!(
+                verify(row, &jwk, &stub),
+                Err(JwtSvidError::InvalidToken(
+                    error
+                )) if error.kind() == JwtVerificationErrorKind::InvalidSignature
+            ));
+            assert_eq!(stub.calls.get(), 1);
+            // An authority restricted to another algorithm is rejected by key
+            // policy, not by the verifier.
+            let mut jwk = row.jwk.clone();
+            jwk["alg"] = json!("RS384");
+            let stub = CountingStub {
+                calls: Cell::new(0),
+                accept: false,
+            };
+            assert!(matches!(
+                verify(row, &jwk, &stub),
+                Err(JwtSvidError::AuthorityAlgorithmMismatch { .. })
+            ));
+            assert_eq!(stub.calls.get(), 0);
         }
     }
 }

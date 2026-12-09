@@ -171,7 +171,8 @@ pub use crate::error::JsonError;
 // SVIDs
 #[cfg(feature = "jwt-verify")]
 pub use crate::svid::jwt::{
-    JwtSignatureError, JwtSignatureVerifier, JwtVerificationError, JwtVerificationErrorKind,
+    JwtSignatureError, JwtSignatureErrorKind, JwtSignatureVerifier, JwtVerificationError,
+    JwtVerificationErrorKind,
 };
 #[cfg(feature = "jwt")]
 #[doc(inline)]

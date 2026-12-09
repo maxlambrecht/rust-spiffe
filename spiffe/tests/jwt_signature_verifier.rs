@@ -30,7 +30,9 @@ mod tests {
     use openssl::rsa::{Padding, Rsa};
     use openssl::sign::{RsaPssSaltlen, Signer, Verifier};
     use spiffe::bundle::jwt::JwtAuthority;
-    use spiffe::svid::jwt::{JwtAlg, JwtSignatureError, JwtSignatureVerifier};
+    use spiffe::svid::jwt::{
+        JwtAlg, JwtSignatureError, JwtSignatureErrorKind, JwtSignatureVerifier,
+    };
     use spiffe::{
         JwtBundle, JwtBundleSet, JwtSvid, JwtSvidError, JwtVerificationErrorKind, TrustDomain,
     };
@@ -207,7 +209,7 @@ mod tests {
             _signed_bytes: &[u8],
             _signature: &[u8],
         ) -> Result<(), JwtSignatureError> {
-            Err(JwtSignatureError::new("stub rejection"))
+            Err(JwtSignatureError::invalid_signature("stub rejection"))
         }
     }
 
@@ -232,8 +234,10 @@ mod tests {
             let encoded = jwk
                 .get(field)
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| JwtSignatureError::new(format!("JWK field {field} is missing")))?;
-            Base64UrlUnpadded::decode_vec(encoded).map_err(JwtSignatureError::new)
+                .ok_or_else(|| {
+                    JwtSignatureError::invalid_key(format!("JWK field {field} is missing"))
+                })?;
+            Base64UrlUnpadded::decode_vec(encoded).map_err(JwtSignatureError::invalid_key)
         }
 
         fn verify_ec(
@@ -245,33 +249,41 @@ mod tests {
             let (nid, width) = match algorithm {
                 JwtAlg::ES256 => (Nid::X9_62_PRIME256V1, 32),
                 JwtAlg::ES384 => (Nid::SECP384R1, 48),
-                _ => return Err(JwtSignatureError::new("unsupported algorithm")),
+                _ => {
+                    return Err(JwtSignatureError::unsupported_algorithm(
+                        "unsupported algorithm",
+                    ))
+                }
             };
             if signature.len() != 2 * width {
-                return Err(JwtSignatureError::new("unexpected ECDSA signature length"));
+                return Err(JwtSignatureError::invalid_signature(
+                    "unexpected ECDSA signature length",
+                ));
             }
-            let x =
-                BigNum::from_slice(&Self::component(jwk, "x")?).map_err(JwtSignatureError::new)?;
-            let y =
-                BigNum::from_slice(&Self::component(jwk, "y")?).map_err(JwtSignatureError::new)?;
-            let group = EcGroup::from_curve_name(nid).map_err(JwtSignatureError::new)?;
+            let x = BigNum::from_slice(&Self::component(jwk, "x")?)
+                .map_err(JwtSignatureError::invalid_key)?;
+            let y = BigNum::from_slice(&Self::component(jwk, "y")?)
+                .map_err(JwtSignatureError::invalid_key)?;
+            let group = EcGroup::from_curve_name(nid).map_err(JwtSignatureError::invalid_key)?;
             let key = EcKey::from_public_key_affine_coordinates(&group, &x, &y)
-                .map_err(JwtSignatureError::new)?;
+                .map_err(JwtSignatureError::invalid_key)?;
             let (r, s) = signature.split_at(width);
             let signature = EcdsaSig::from_private_components(
-                BigNum::from_slice(r).map_err(JwtSignatureError::new)?,
-                BigNum::from_slice(s).map_err(JwtSignatureError::new)?,
+                BigNum::from_slice(r).map_err(JwtSignatureError::invalid_signature)?,
+                BigNum::from_slice(s).map_err(JwtSignatureError::invalid_signature)?,
             )
-            .map_err(JwtSignatureError::new)?;
-            let digest =
-                hash(Self::digest(algorithm), signed_bytes).map_err(JwtSignatureError::new)?;
+            .map_err(JwtSignatureError::invalid_signature)?;
+            let digest = hash(Self::digest(algorithm), signed_bytes)
+                .map_err(JwtSignatureError::invalid_signature)?;
             if signature
                 .verify(&digest, &key)
-                .map_err(JwtSignatureError::new)?
+                .map_err(JwtSignatureError::invalid_signature)?
             {
                 Ok(())
             } else {
-                Err(JwtSignatureError::new("signature does not verify"))
+                Err(JwtSignatureError::invalid_signature(
+                    "signature does not verify",
+                ))
             }
         }
 
@@ -282,33 +294,39 @@ mod tests {
             signature: &[u8],
         ) -> Result<(), JwtSignatureError> {
             let digest = Self::digest(algorithm);
-            let n =
-                BigNum::from_slice(&Self::component(jwk, "n")?).map_err(JwtSignatureError::new)?;
-            let e =
-                BigNum::from_slice(&Self::component(jwk, "e")?).map_err(JwtSignatureError::new)?;
+            let n = BigNum::from_slice(&Self::component(jwk, "n")?)
+                .map_err(JwtSignatureError::invalid_key)?;
+            let e = BigNum::from_slice(&Self::component(jwk, "e")?)
+                .map_err(JwtSignatureError::invalid_key)?;
             let key = PKey::<Public>::from_rsa(
-                Rsa::from_public_components(n, e).map_err(JwtSignatureError::new)?,
+                Rsa::from_public_components(n, e).map_err(JwtSignatureError::invalid_key)?,
             )
-            .map_err(JwtSignatureError::new)?;
-            let mut verifier = Verifier::new(digest, &key).map_err(JwtSignatureError::new)?;
+            .map_err(JwtSignatureError::invalid_key)?;
+            let mut verifier =
+                Verifier::new(digest, &key).map_err(JwtSignatureError::invalid_key)?;
             if matches!(algorithm, JwtAlg::PS256 | JwtAlg::PS384 | JwtAlg::PS512) {
                 verifier
                     .set_rsa_padding(Padding::PKCS1_PSS)
-                    .map_err(JwtSignatureError::new)?;
+                    .map_err(JwtSignatureError::invalid_key)?;
                 verifier
                     .set_rsa_mgf1_md(digest)
-                    .map_err(JwtSignatureError::new)?;
+                    .map_err(JwtSignatureError::invalid_key)?;
                 verifier
                     .set_rsa_pss_saltlen(RsaPssSaltlen::DIGEST_LENGTH)
-                    .map_err(JwtSignatureError::new)?;
+                    .map_err(JwtSignatureError::invalid_key)?;
             }
             verifier
                 .update(signed_bytes)
-                .map_err(JwtSignatureError::new)?;
-            if verifier.verify(signature).map_err(JwtSignatureError::new)? {
+                .map_err(JwtSignatureError::invalid_signature)?;
+            if verifier
+                .verify(signature)
+                .map_err(JwtSignatureError::invalid_signature)?
+            {
                 Ok(())
             } else {
-                Err(JwtSignatureError::new("signature does not verify"))
+                Err(JwtSignatureError::invalid_signature(
+                    "signature does not verify",
+                ))
             }
         }
     }
@@ -321,8 +339,8 @@ mod tests {
             signed_bytes: &[u8],
             signature: &[u8],
         ) -> Result<(), JwtSignatureError> {
-            let jwk: serde_json::Value =
-                serde_json::from_slice(authority.jwk_json()).map_err(JwtSignatureError::new)?;
+            let jwk: serde_json::Value = serde_json::from_slice(authority.jwk_json())
+                .map_err(JwtSignatureError::invalid_key)?;
             match algorithm {
                 JwtAlg::ES256 | JwtAlg::ES384 => {
                     Self::verify_ec(algorithm, &jwk, signed_bytes, signature)
@@ -335,7 +353,9 @@ mod tests {
                 | JwtAlg::PS512 => Self::verify_rsa(algorithm, &jwk, signed_bytes, signature),
                 // ES512 is rejected by the shared policy before the verifier
                 // runs; the arm keeps this implementation safe to call directly.
-                _ => Err(JwtSignatureError::new("ES512 is not supported")),
+                _ => Err(JwtSignatureError::unsupported_algorithm(
+                    "ES512 is not supported",
+                )),
             }
         }
     }
@@ -401,6 +421,71 @@ mod tests {
             .expect("source is a JwtSignatureError");
         let backend = signature_error.source().expect("backend error source");
         assert_eq!(backend.to_string(), "stub rejection");
+    }
+
+    #[test]
+    fn only_a_failed_signature_check_reports_invalid_signature() {
+        // A verifier that rejects the algorithm or the key has not seen a
+        // forged signature: those report Other, not InvalidSignature.
+        struct KindedStub(JwtSignatureErrorKind);
+        impl JwtSignatureVerifier for KindedStub {
+            fn verify_signature(
+                &self,
+                _algorithm: JwtAlg,
+                _authority: &JwtAuthority,
+                _signed_bytes: &[u8],
+                _signature: &[u8],
+            ) -> Result<(), JwtSignatureError> {
+                let source = std::io::Error::other("kinded stub rejection");
+                Err(match self.0 {
+                    JwtSignatureErrorKind::InvalidSignature => {
+                        JwtSignatureError::invalid_signature(source)
+                    }
+                    JwtSignatureErrorKind::UnsupportedAlgorithm => {
+                        JwtSignatureError::unsupported_algorithm(source)
+                    }
+                    JwtSignatureErrorKind::InvalidKey => JwtSignatureError::invalid_key(source),
+                    _ => JwtSignatureError::invalid_signature(source),
+                })
+            }
+        }
+
+        let fixture = Fixture::es256();
+        let token = fixture.token(JwtAlg::ES256, HEADER_ES256);
+        for (kind, expected) in [
+            (
+                JwtSignatureErrorKind::InvalidSignature,
+                JwtVerificationErrorKind::InvalidSignature,
+            ),
+            (
+                JwtSignatureErrorKind::UnsupportedAlgorithm,
+                JwtVerificationErrorKind::Other,
+            ),
+            (
+                JwtSignatureErrorKind::InvalidKey,
+                JwtVerificationErrorKind::Other,
+            ),
+        ] {
+            let error = JwtSvid::parse_and_validate_with_verifier(
+                &token,
+                &fixture.bundles,
+                &["audience"],
+                &KindedStub(kind),
+            )
+            .unwrap_err();
+            let JwtSvidError::InvalidToken(verification) = error else {
+                panic!("expected InvalidToken, got {error:?}");
+            };
+            assert_eq!(verification.kind(), expected, "{kind:?}");
+            assert_eq!(
+                verification
+                    .source()
+                    .and_then(|source| source.downcast_ref::<JwtSignatureError>())
+                    .expect("source is a JwtSignatureError")
+                    .kind(),
+                kind
+            );
+        }
     }
 
     #[test]
