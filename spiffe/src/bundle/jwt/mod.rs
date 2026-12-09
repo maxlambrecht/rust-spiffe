@@ -6,14 +6,39 @@ use crate::JsonError;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
+use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 
 /// A single JWT authority (public key material) stored as a JWK JSON object.
-#[derive(Debug, Clone, Eq, PartialEq)]
+///
+/// `Debug` shows the key ID and the length of the JWK JSON, not the JWK itself. Parsing
+/// keeps every JWK member, so a misconfigured bundle can hold private (`d`, `p`, `q`,
+/// `dp`, `dq`, `qi`, `oth`) or symmetric (`k`) key material.
+#[derive(Clone, Eq, PartialEq)]
 pub struct JwtAuthority {
     kid: Arc<str>,
     jwk_json: Arc<[u8]>,
+}
+
+impl fmt::Debug for JwtAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Require an explicit diagnostic policy if a field is added.
+        let Self { kid, jwk_json } = self;
+        f.debug_struct("JwtAuthority")
+            .field("kid", kid)
+            .field("jwk_json", &RedactedJwk(jwk_json.len()))
+            .finish()
+    }
+}
+
+// Matches the length-only placeholders of `PrivateKey` and the JWT `Token`.
+struct RedactedJwk(usize);
+
+impl fmt::Debug for RedactedJwk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Jwk").field("len", &self.0).finish()
+    }
 }
 
 impl JwtAuthority {
@@ -543,6 +568,68 @@ mod jwt_bundle_test {
 
         assert!(bundle.find_jwt_authority("kid-1").is_some());
         assert!(bundle.find_jwt_authority("missing").is_none());
+    }
+
+    #[test]
+    fn test_debug_hides_private_and_symmetric_jwk_parameters() {
+        // A bundle should hold public keys only, but parsing keeps whatever the JWK holds.
+        let ec_private = r#"{
+            "kty": "EC",
+            "kid": "ec-kid",
+            "crv": "P-256",
+            "x": "ngLYQnlfF6GsojUwqtcEE3WgTNG2RUlsGhK73RNEl5k",
+            "y": "tKbiDSUSsQ3F1P7wteeHNXIcU-cx6CgSbroeQrQHTLM",
+            "d": "ec-private-d-canary"
+        }"#;
+        let rsa_private = r#"{
+            "kty": "RSA",
+            "kid": "rsa-kid",
+            "n": "rsa-public-n",
+            "e": "AQAB",
+            "d": "rsa-private-d-canary",
+            "p": "rsa-private-p-canary",
+            "q": "rsa-private-q-canary",
+            "dp": "rsa-private-dp-canary",
+            "dq": "rsa-private-dq-canary",
+            "qi": "rsa-private-qi-canary",
+            "oth": [{"r": "rsa-oth-r-canary", "d": "rsa-oth-d-canary", "t": "rsa-oth-t-canary"}]
+        }"#;
+        let symmetric = r#"{"kty": "oct", "kid": "oct-kid", "k": "oct-secret-k-canary"}"#;
+        let jwks = format!(r#"{{"keys": [{ec_private}, {rsa_private}, {symmetric}]}}"#);
+
+        let bundle = JwtBundle::from_jwt_authorities(td("example.org"), jwks.as_bytes()).unwrap();
+        let set: JwtBundleSet = std::iter::once(bundle.clone()).collect();
+
+        for (kid, jwk) in [
+            ("ec-kid", ec_private),
+            ("rsa-kid", rsa_private),
+            ("oct-kid", symmetric),
+        ] {
+            let authority = JwtAuthority::from_jwk_json(jwk.as_bytes()).unwrap();
+            let len = authority.jwk_json().len();
+            assert_eq!(
+                format!("{authority:?}"),
+                format!(r#"JwtAuthority {{ kid: "{kid}", jwk_json: Jwk {{ len: {len} }} }}"#)
+            );
+            assert_eq!(bundle.find_jwt_authority(kid), Some(&Arc::new(authority)));
+        }
+
+        let formatted = [
+            format!("{bundle:?}"),
+            format!("{bundle:#?}"),
+            format!("{set:?}"),
+            format!("{set:#?}"),
+        ];
+        for output in &formatted {
+            // The derived `Debug` printed the JWK as a list of byte values, which a text
+            // search for the canaries would miss. Require one placeholder per authority.
+            assert_eq!(output.matches("Jwk {").count(), 3, "{output}");
+            assert!(!output.contains("canary"), "{output}");
+            assert!(!output.contains("rsa-public-n"), "{output}");
+            for kid in ["ec-kid", "rsa-kid", "oct-kid"] {
+                assert!(output.contains(kid), "{output}");
+            }
+        }
     }
 
     #[test]
