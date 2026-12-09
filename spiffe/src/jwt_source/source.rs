@@ -83,7 +83,7 @@ impl JwtSourceUpdates {
                 .changed()
                 .await
                 .map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
-            return Ok(*self.rx.borrow());
+            return Ok(*self.rx.borrow_and_update());
         }
 
         if self.shutdown.is_cancelled() {
@@ -94,7 +94,7 @@ impl JwtSourceUpdates {
             biased;
             result = self.rx.changed() => {
                 result.map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
-                Ok(*self.rx.borrow())
+                Ok(*self.rx.borrow_and_update())
             }
             () = self.shutdown.cancelled() => Err(JwtSourceError::Closed),
         }
@@ -1889,6 +1889,68 @@ mod tests {
 
         source.inner.notify_update();
         assert_eq!(updates.changed().await.unwrap(), 2);
+    }
+
+    /// Publishes `seq` from another thread and returns once that thread holds the value
+    /// lock. Until it releases the lock, about 100 ms later, the receivers' version still
+    /// names the previous sequence while reading the value blocks. A receiver that sees
+    /// that version in `changed()` therefore reads `seq` before the version moves to it.
+    fn publish_during_next_read(tx: &watch::Sender<u64>, seq: u64) -> std::thread::JoinHandle<()> {
+        let tx = tx.clone();
+        let (locked, wait_locked) = std::sync::mpsc::channel();
+        let publisher = std::thread::spawn(move || {
+            tx.send_modify(|value| {
+                *value = seq;
+                locked.send(()).unwrap();
+                // Only the test's sensitivity depends on this delay: if the receiver
+                // reaches `changed()` after the release, it sees `seq` there and passes.
+                std::thread::sleep(Duration::from_millis(100));
+            });
+        });
+        wait_locked.recv().unwrap();
+        publisher
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_does_not_return_a_sequence_published_during_its_read_twice() {
+        let (tx, rx) = watch::channel(0u64);
+        let mut updates = updates_for_test(rx);
+
+        // Unseen sequence: `changed()` takes its immediate path.
+        tx.send(1).unwrap();
+        let publisher = publish_during_next_read(&tx, 2);
+        assert_eq!(updates.changed().await.unwrap(), 2);
+        publisher.join().unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), updates.changed())
+                .await
+                .is_err(),
+            "sequence 2 was already returned"
+        );
+
+        // No unseen sequence: `changed()` waits in its `select!`.
+        {
+            let mut changed = std::pin::pin!(updates.changed());
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), changed.as_mut())
+                    .await
+                    .is_err(),
+                "no update was published"
+            );
+            tx.send(3).unwrap();
+            let publisher = publish_during_next_read(&tx, 4);
+            assert_eq!(changed.await.unwrap(), 4);
+            publisher.join().unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), updates.changed())
+                .await
+                .is_err(),
+            "sequence 4 was already returned"
+        );
+
+        tx.send(5).unwrap();
+        assert_eq!(updates.changed().await.unwrap(), 5);
     }
 
     /// With no `updated()` / `watch` subscribers yet, `notify_update` must still advance the
