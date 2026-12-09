@@ -69,7 +69,7 @@ use crate::bundle::jwt::{JwtAuthority, JwtBundle};
 use crate::bundle::BundleSource;
 
 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
-use jsonwebtoken::{DecodingKey, Validation};
+use jsonwebtoken::DecodingKey;
 
 #[cfg(feature = "jwt-verify")]
 mod authority;
@@ -108,6 +108,16 @@ pub enum JwtVerificationErrorKind {
     /// The token's not-before time has not been reached.
     NotYetValid,
     /// The token audience does not match the expected audience.
+    ///
+    /// Deprecated: offline verification no longer returns this kind. Both
+    /// entry points report a wrong audience as
+    /// [`JwtSvidError::InvalidAudience`](super::JwtSvidError::InvalidAudience),
+    /// like `WorkloadApiClient::validate_jwt_token`. The variant stays for
+    /// this release so existing matches keep compiling.
+    #[deprecated(
+        since = "0.20.0",
+        note = "offline verification returns JwtSvidError::InvalidAudience instead"
+    )]
     AudienceMismatch,
     /// The signature does not verify with the selected authority.
     InvalidSignature,
@@ -150,10 +160,9 @@ impl JwtVerificationError {
     fn from_jsonwebtoken(source: jsonwebtoken::errors::Error) -> Self {
         use jsonwebtoken::errors::ErrorKind;
 
+        // Claims validation is this crate's own, so the backend only reports
+        // key and signature failures here.
         let kind = match source.kind() {
-            ErrorKind::ExpiredSignature => JwtVerificationErrorKind::Expired,
-            ErrorKind::ImmatureSignature => JwtVerificationErrorKind::NotYetValid,
-            ErrorKind::InvalidAudience => JwtVerificationErrorKind::AudienceMismatch,
             ErrorKind::InvalidSignature => JwtVerificationErrorKind::InvalidSignature,
             _ => JwtVerificationErrorKind::Other,
         };
@@ -169,6 +178,9 @@ impl JwtVerificationError {
 #[cfg(feature = "jwt-verify")]
 impl fmt::Display for JwtVerificationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `AudienceMismatch` is deprecated but still reachable on this
+        // release's `Display`; it will drop out with the variant.
+        #[expect(deprecated, reason = "the variant stays printable this release")]
         let what = match self.kind {
             JwtVerificationErrorKind::Expired => "token expired",
             JwtVerificationErrorKind::NotYetValid => "token not yet valid",
@@ -708,8 +720,11 @@ impl AsRef<str> for Token {
 /// attacker-controlled.
 ///
 /// Offline verification checks only `sub`, `aud`, `exp` and a present `nbf`. It
-/// does not check `iat`, `iss`, `jti` or any other claim. Applications that rely
-/// on them must apply their own policy.
+/// does not check `iat`, `iss`, `jti` or any other claim: the `iss` value is
+/// never validated (any single JSON value is accepted, including a non-string),
+/// but a duplicate `iss` key rejects the token during claims parsing, like a
+/// duplicate `sub` or `exp`. Applications that rely on these claims must apply
+/// their own policy.
 ///
 /// ## Reading claims
 ///
@@ -771,6 +786,12 @@ struct RequiredClaims {
     #[serde(deserialize_with = "string_or_seq_string")]
     aud: Vec<String>,
     exp: i64,
+    // Present only so a duplicate `iss` rejects during shared claims parsing,
+    // like a duplicate `sub` or `exp`, before any signature verification. The
+    // value itself is not validated and never read: `IgnoredAny` accepts any
+    // JSON value, and `default` keeps an absent `iss` accepted.
+    #[serde(default, rename = "iss")]
+    _iss: Option<de::IgnoredAny>,
 }
 
 impl Claims {
@@ -1137,7 +1158,6 @@ impl JwtSvid {
         B::Error: std::error::Error + Send + Sync + 'static,
         T: AsRef<str> + fmt::Debug,
     {
-        let now = temporal::clock_timestamp(clock())?;
         // Parse untrusted token to extract trust domain, kid, and alg.
         // Note: The `aud` claim size limit is enforced during Claims deserialization,
         // rejecting oversized arrays before signature verification and other expensive processing.
@@ -1165,9 +1185,22 @@ impl JwtSvid {
             .map_err(|source| JwtSvidError::InvalidAuthorityJwk(JsonError::new(source)))?;
         authority::validate(&jwk_json, untrusted.alg)?;
 
+        // Decode the signature and check its length in shared code, before
+        // either verification path runs, so both entry points classify the
+        // same token the same way: an undecodable signature segment is
+        // `InvalidBase64`, a decodable one of the wrong length for the
+        // algorithm and key (64 bytes for ES256, 96 for ES384, the modulus
+        // size for RSA) is `InvalidToken(Other)`.
+        let (signed_bytes, signature_b64, signature) = Self::split_signature(token)?;
+        let expected_length = authority::signature_length(&jwk_json, untrusted.alg)?;
+        if signature.len() != expected_length {
+            return Err(JwtSvidError::InvalidToken(JwtVerificationError::from_kind(
+                JwtVerificationErrorKind::Other,
+            )));
+        }
+
         match verifier {
             Some(verifier) => {
-                let (signed_bytes, signature) = Self::split_signature(token)?;
                 verifier
                     .verify_signature(
                         untrusted.alg,
@@ -1187,46 +1220,67 @@ impl JwtSvid {
                 // the built-in provider first; without a backend it fails
                 // before any parsing.
                 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
-                Self::verify_with_builtin(token, jwk_json, untrusted.alg, &expected)?;
+                Self::verify_with_builtin(
+                    signature_b64,
+                    signed_bytes.as_bytes(),
+                    jwk_json,
+                    untrusted.alg,
+                )?;
 
                 #[cfg(not(any(
                     feature = "jwt-verify-rust-crypto",
                     feature = "jwt-verify-aws-lc-rs"
                 )))]
-                return Err(JwtSvidError::NoCryptoProvider);
+                {
+                    // No backend is compiled in: nothing consumes the encoded
+                    // segment.
+                    let _signature_b64 = signature_b64;
+                    return Err(JwtSvidError::NoCryptoProvider);
+                }
             }
         }
 
-        // Enforce the audience independently of the dependency's claim parsing.
+        // Read the clock only now, after signature verification: a
+        // caller-supplied verifier may take much longer than the built-in
+        // backends (for example a busy HSM), and a token must not be accepted
+        // after its `exp` because the clock was read before that call. This is
+        // the single clock observation.
+        let now = temporal::clock_timestamp(clock())?;
+
+        // Enforce the audience independently of the backend's claim parsing.
         verification::validate_audience(&expected, untrusted.audience())?;
         verification::validate_times(untrusted.expiry, not_before, now)?;
         Ok(untrusted)
     }
 
     /// Splits a compact token whose format `parse_with_header` already accepted
-    /// into the bytes covered by the signature and the decoded signature.
+    /// into the bytes covered by the signature, the encoded signature segment,
+    /// and the decoded signature.
     #[cfg(feature = "jwt-verify")]
-    fn split_signature(token: &str) -> Result<(&str, Vec<u8>), JwtSvidError> {
+    fn split_signature(token: &str) -> Result<(&str, &str, Vec<u8>), JwtSvidError> {
         // The last separator precedes the signature segment; earlier
         // separators belong to the signed bytes.
         let (signed_bytes, signature_b64) = token
             .rsplit_once('.')
             .ok_or(JwtSvidError::InvalidJwtFormat)?;
         let signature = decode_b64url_to_vec(signature_b64)?;
-        Ok((signed_bytes, signature))
+        Ok((signed_bytes, signature_b64, signature))
     }
 
     /// Runs the signature check through the compiled-in jsonwebtoken backend.
     ///
-    /// `jwk_json` is the authority key after the shared JWK policy check. The
-    /// audience claim check inside `decode` is redundant with this crate's own
-    /// audience policy, which runs after the signature check either way.
+    /// `jwk_json` is the authority key after the shared JWK policy check. Only
+    /// the signature is checked here: `jsonwebtoken::crypto::verify` performs
+    /// no claims validation, so every claim decision stays in this crate and
+    /// the built-in path reports the same errors as a caller-supplied
+    /// verifier for the same token. The signature segment's base64url was
+    /// already decoded and length-checked in shared code.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     fn verify_with_builtin(
-        token: &str,
+        signature_b64: &str,
+        signed_bytes: &[u8],
         jwk_json: serde_json::Value,
         algorithm: JwtAlg,
-        expected_audience: &[&str],
     ) -> Result<(), JwtSvidError> {
         use jsonwebtoken::jwk::Jwk;
 
@@ -1240,18 +1294,16 @@ impl JwtSvid {
             JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
         })?;
 
-        let mut validation = Validation::new(jw_alg);
-        validation.set_required_spec_claims(&["exp", "aud"]);
-        // Compare times locally against the single captured clock.
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        validation.leeway = 0;
-        validation.set_audience(expected_audience);
-
-        // Authenticate the original bytes and validate required exp and aud.
-        jsonwebtoken::decode::<RequiredClaims>(token, &dec_key, &validation).map_err(|source| {
-            JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
-        })?;
+        // Authenticate the original bytes; a mismatch is a plain boolean.
+        let verified = jsonwebtoken::crypto::verify(signature_b64, signed_bytes, &dec_key, jw_alg)
+            .map_err(|source| {
+                JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
+            })?;
+        if !verified {
+            return Err(JwtSvidError::InvalidToken(JwtVerificationError::from_kind(
+                JwtVerificationErrorKind::InvalidSignature,
+            )));
+        }
         Ok(())
     }
 
@@ -2392,12 +2444,10 @@ mod test {
             Algorithm::ES256,
             &encoding_key,
         );
+        // Both entry points report a wrong audience as `InvalidAudience`, like
+        // `validate_jwt_token`, not as a verification kind.
         let err = JwtSvid::parse_and_validate(&token, &bundle_source, &["other"]).unwrap_err();
-        let JwtSvidError::InvalidToken(error) = err else {
-            panic!("audience mismatch should return a verification error");
-        };
-        assert_eq!(error.kind(), JwtVerificationErrorKind::AudienceMismatch);
-        assert_ne!(error.to_string(), "");
+        assert!(matches!(err, JwtSvidError::InvalidAudience { .. }));
 
         // Replace the signature with a correctly encoded, invalid ES256 signature.
         let (unsigned, _) = token.rsplit_once('.').unwrap();
