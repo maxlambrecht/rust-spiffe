@@ -1,5 +1,8 @@
 # Migration Guide — crate `spiffe` 0.10
 
+> This guide is historical. Later changes are in the crate CHANGELOGs and the newer
+> migration guides under [`docs/`](.).
+
 This guide covers migration from **spiffe 0.9.x → 0.10.0**.
 
 ---
@@ -33,7 +36,7 @@ spiffe = { version = "0.10", features = ["workload-api-x509"] }
 **Workload API client (JWT):**
 
 ```toml
-spiffe = { version = "0.10", features = ["workload-api-JWT"] }
+spiffe = { version = "0.10", features = ["workload-api-jwt"] }
 ```
 
 ---

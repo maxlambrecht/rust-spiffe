@@ -82,7 +82,7 @@ help:
 	@echo "  make examples       Build examples (and run the gRPC example test)"
 	@echo ""
 	@echo "CI targets:"
-	@echo "  make ci             Full validation suite (all lanes + integration + msrv + audit)"
+	@echo "  make ci             Everything CI runs except loom, fuzz-check and examples (all lanes)"
 	@echo ""
 	@echo "Per-crate (full lane sweeps):"
 	@echo "  make spiffe"
@@ -388,7 +388,7 @@ doc-check:
 # -----------------------------------------------------------------------------
 # Local validation targets
 # -----------------------------------------------------------------------------
-ci: fmt-check lint secret-inventory codegen-check spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
+ci: fmt-check lint doc-check secret-inventory codegen-check spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
 
 # -----------------------------------------------------------------------------
 # Per-crate targets (full lane sweeps)
