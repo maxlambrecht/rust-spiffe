@@ -212,28 +212,42 @@ anchor is outside the protection this library can provide.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
   responses do not partially replace SVIDs or bundles. An empty required value
-  is rejected, as Workload API §4.5 directs, and also drops the held material it
-  replaces, as
+  is rejected, as Workload API §4.5 directs. These empty values also drop the
+  held material they replace, as
   [Workload API §4.4](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
-  requires for empty values: a `JwtSource` response with an empty `bundles` map
-  drops the held JWT bundles, a zero-length value in that map drops the held
-  JWT bundle of its trust domain (every held JWT bundle if its key can't be
-  read as an accepted response's key is), and an `X509Source` response whose SVID has
-  an empty `bundle` replaces with an empty one, local or federated, the held
-  bundle of the trust domain of that SVID's leaf certificate (the key an
-  accepted bundle gets) and that of the trust domain its `spiffe_id` names,
-  which nothing compares with the certificate (and all held SVIDs' trust
-  domains if the leaf is not one X.509-SVID parsing accepts, the private key
-  aside). The rest of the rejected response is not applied: the held SVIDs
-  stay, every other JWT bundle stays, and an omitted or empty
-  `federated_bundles` map in it leaves every other bundle at its last accepted
-  value. Validation,
+  requires for empty values:
+  - a `JwtSource` response with an empty `bundles` map drops the held JWT
+    bundles, and a zero-length value in that map drops the held JWT bundle of
+    its trust domain (every held JWT bundle if its key can't be read as an
+    accepted response's key is);
+  - an `X509Source` response whose SVID has an empty `bundle` replaces with an
+    empty one, local or federated, the held bundle of the trust domain of that
+    SVID's leaf certificate (the key an accepted bundle gets) and that of the
+    trust domain its `spiffe_id` names, which nothing compares with the
+    certificate (and all held SVIDs' trust domains if the leaf is not one
+    X.509-SVID parsing accepts, the private key aside);
+  - an `X509Source` response whose SVID has an empty `x509_svid` or
+    `x509_svid_key` removes the held SVIDs with the SPIFFE ID of that SVID's
+    leaf certificate (read as for an empty `bundle`) and with the one its
+    `spiffe_id` names, or every held SVID if neither can be read. A configured
+    picker then selects among the SVIDs left; without one, `svid()` fails if
+    the selected SVID was removed, rather than promote an identity the agent
+    did not make the default.
+
+  An SVID with several empty values drops each one's material in one revision.
+  The rest of the rejected response is not applied: other held SVIDs and every
+  other JWT or X.509 bundle stay, and an omitted or empty `federated_bundles`
+  map in it leaves every other bundle at its last accepted value. Validation,
   and for X.509 TLS peer verification, fails closed for the emptied trust
-  domains until a valid complete response. This crate records
-  `MissingRequiredField`; go-spiffe instead installs the response as a
-  successful update, for JWT an empty set and for X.509 the response's whole
-  bundle set. An empty X.509 `svids` list is
-  rejected and keeps all material, as in go-spiffe. spire-api's delegated
+  domains, and `spiffe-rustls` stops presenting a removed SVID, until a valid
+  complete response. This crate records `MissingRequiredField`; go-spiffe
+  instead installs an empty-bundle response as a successful update, for JWT an
+  empty set and for X.509 the response's whole bundle set. Other empty required
+  values, an X.509 `svids` list or an SVID's `spiffe_id`, are rejected and keep
+  all material when no other required value is empty; for `svids` that is as in
+  go-spiffe. An empty `spiffe_id` with a later SVID's empty key or certificate
+  still drops that identity's SVIDs, and `last_rejection` reports
+  `X509SVID.spiffe_id`, the field direct callers see. spire-api's delegated
   X.509 stream is a deliberate exception: SPIRE delivers withdrawal of a
   delegated workload's identities as a response with no SVID on an open
   stream, so `stream_x509_svids` yields it as an empty `DelegatedX509Svids`

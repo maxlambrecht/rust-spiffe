@@ -22,7 +22,9 @@
 #[cfg(feature = "x509")]
 mod x509;
 #[cfg(feature = "x509-source")]
-pub(crate) use x509::{EmptySvidBundleTargets, X509ContextUpdateError, X509_SVID_BUNDLE_FIELD};
+pub(crate) use x509::{EmptySvidBundleTargets, EmptyValueTargets, X509ContextUpdateError};
+#[cfg(all(test, feature = "x509-source"))]
+pub(crate) use x509::{EmptySvidTargets, X509_SVID_BUNDLE_FIELD};
 
 mod header;
 #[cfg(feature = "jwt")]

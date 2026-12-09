@@ -151,16 +151,26 @@ impl fmt::Display for LimitKind {
 
 /// Reason an X.509 response was rejected after initial synchronization.
 ///
-/// A rejected response keeps the held material, with one exception: `MissingRequiredField` for
-/// `X509SVID.bundle` (an SVID with an empty bundle) also replaces with an empty one the held
-/// bundle of the trust domain of that SVID's leaf certificate and that of the trust domain its
-/// `spiffe_id` names, whether a held SVID is in it or it is only federated. If the leaf is
-/// not valid, the bundles of all held SVIDs' trust domains are emptied too. The Workload API says to report and discard a response whose
-/// mandatory field is empty (§4.5), and forbids keeping previously received values after an
-/// empty one (§4.4). The held SVIDs and the other bundles stay; the rejected response's
-/// `federated_bundles` is not applied.
-/// [`X509Source::is_healthy`](crate::X509Source::is_healthy) returns `false` while the
-/// selected SVID's trust domain has no authority.
+/// A rejected response keeps the held material, except after an empty SVID value. The
+/// Workload API says to report and discard a response whose mandatory field is empty (§4.5),
+/// and forbids keeping previously received values after an empty one (§4.4):
+///
+/// - An SVID with an empty `bundle` replaces with an empty one the held bundle of the trust
+///   domain of that SVID's leaf certificate and that of the trust domain its `spiffe_id`
+///   names, whether a held SVID is in it or it is only federated. If the leaf is not valid,
+///   the bundles of all held SVIDs' trust domains are emptied too.
+/// - An SVID with an empty `x509_svid` or `x509_svid_key` removes the held SVIDs with the
+///   SPIFFE ID of that SVID's leaf certificate or the one its `spiffe_id` names, or every
+///   held SVID if neither can be read. A configured picker then selects among the SVIDs
+///   left; without one, [`X509Source::svid`](crate::X509Source::svid) returns
+///   `NoSuitableSvid` if the selected SVID was removed.
+///
+/// Either is reported as `MissingRequiredField` with the field direct
+/// [`WorkloadApiClient`](crate::WorkloadApiClient) callers see: the first empty one, with
+/// every SVID's `bundle` checked before the other fields. Material no empty value replaces
+/// stays; the rejected response's `federated_bundles` is not applied.
+/// [`X509Source::is_healthy`](crate::X509Source::is_healthy) returns `false` while no SVID
+/// is selected or the selected SVID's trust domain has no authority.
 ///
 /// This diagnostic contains only a reason category, protocol field name, or limit kind.
 ///

@@ -61,7 +61,7 @@ Log lines don't contain private keys, tokens, or status messages sent by the age
 | `info` | `... reauthorized by a valid response` | The withdrawal ended |
 | `warn` | `Workload API stream error`, `Workload API stream ended`, `... on Workload API stream`, `Workload API denied permission on stream` | An open stream failed, closed, or was refused; the source reconnects |
 | `warn` | `Rejected response on Workload API stream` | The agent sent a response the client could not parse; the source keeps its material and reconnects |
-| `warn` | `Rejected ... update` | A response broke a resource limit, or had an empty bundle or bundle value. When that drops held trust, the line says so |
+| `warn` | `Rejected ... update` | A response broke a resource limit, or had an empty bundle or bundle value, or an empty X.509-SVID certificate or key. When that drops held trust or SVIDs, the line says so |
 | `info` | `Workload API stream recovered after ...`, `Update validation recovered after ...` | A run of failures or rejections ended |
 | `warn` | `... identity ... is unavailable per local clock`, `updated context selects no SVID` | `X509Source` applied an update whose selected SVID is expired or missing; `svid()` fails until a better update. Check for clock skew |
 | `warn` | `Initial ... rejected; will retry`, `Initial sync: ...; will retry` | A startup attempt failed; `build()` keeps trying |
@@ -141,7 +141,7 @@ Both sources record the labels below, except where a row names one source.
 | `stream_ended` | An open stream closed |
 | `permission_denied` | The agent answered `PERMISSION_DENIED`. After startup, the source withdraws its material |
 | `no_identity_issued` | SPIRE has no registration entry for this workload. After startup, the source withdraws its material |
-| `update_rejected` | A response was rejected: the client could not parse it, it broke a resource limit, or it had an empty `svids` list, an empty `X509SVID.bundle`, or an empty JWT bundle map or value. The empty-bundle rejections are the ones that drop held trust |
+| `update_rejected` | A response was rejected: the client could not parse it, it broke a resource limit, or it had an empty `svids` list, an empty `X509SVID.bundle`, `X509SVID.x509_svid` or `X509SVID.x509_svid_key`, or an empty JWT bundle map or value. The empty-value rejections are the ones that drop held trust or SVIDs |
 | `limit_max_svids`, `limit_max_bundles`, `limit_max_bundle_der_bytes` | `X509Source`: a response broke that resource limit. `update_rejected` is recorded as well |
 | `limit_max_bundles`, `limit_max_bundle_jwks_bytes` | `JwtSource`: a response broke that resource limit. `update_rejected` is recorded as well |
 | `no_suitable_svid` | `X509Source` only: the selected SVID is missing or expired, at startup or in an applied update. Not recorded when a held SVID simply expires and no update arrives |
@@ -159,7 +159,7 @@ Read these from a health check or a periodic task.
 | --- | --- |
 | `source.is_healthy()` | The source is running and has usable material: for `X509Source`, an unexpired selected SVID and a non-empty bundle for its trust domain; for `JwtSource`, at least one JWT authority |
 | `source.state().withdrawal()` | `Some` while a permission error has withdrawn the material |
-| `source.state().last_rejection()`, `consecutive_rejections()` | The latest rejected response and how many in a row, since the last accepted one. Rejections keep the material, so `is_healthy()` doesn't show them |
+| `source.state().last_rejection()`, `consecutive_rejections()` | The latest rejected response and how many in a row, since the last accepted one. Most rejections keep the material, so `is_healthy()` doesn't show them. An empty X.509-SVID bundle, certificate or key, or an empty JWT bundle map or value, also drops the material it replaces, and `is_healthy()` can then turn `false`; this path records `update_rejected`, not `no_suitable_svid` |
 | `source.state().is_closed()` | The source has shut down or its task has ended |
 | `TlsStatus::current().is_available()` | A `spiffe-rustls` configuration can complete handshakes now |
 | `TlsStatus::current().error()` | Why it can't: `SourceClosed`, `PendingRevision`, `MaterialUnavailable` and so on |
@@ -171,8 +171,8 @@ Read these from a health check or a periodic task.
 | Condition | Watch | Usual cause |
 | --- | --- | --- |
 | The workload lost its identity | `state().withdrawal().is_some()`, or a rate of `permission_denied` or `no_identity_issued` | The registration entry was deleted or no longer matches; the agent's policy changed |
-| The source has no usable material | `!is_healthy()` | Withdrawal, an expired SVID, an empty bundle, or a stopped source |
-| The agent sends responses the source rejects | `consecutive_rejections() > 0`, or a rate of `update_rejected` | An agent bug or a resource limit set too low. The source keeps serving the last good material, which will expire |
+| The source has no usable material | `!is_healthy()` | Withdrawal, an expired SVID, an empty bundle, an empty certificate or key for the selected SVID, or a stopped source |
+| The agent sends responses the source rejects | `consecutive_rejections() > 0`, or a rate of `update_rejected` | An agent bug or a resource limit set too low. For most rejections the source keeps serving the last good material, which will expire. An empty bundle, certificate or key drops what it replaces right away: peers of that trust domain are rejected, or the SVID is no longer presented, and `is_healthy()` turns `false` if that was the selected SVID or its trust domain |
 | The agent has been unreachable for a while | A sustained rate of `reconnect`, `client_creation`, `stream_connect` or `stream_error`, or `outage_secs` in the logs | The agent is down or restarting, or its socket moved |
 | The selected SVID is expired | `!is_healthy()`; `no_suitable_svid` when an update brings it | Clock skew, or the agent stopped rotating |
 | TLS handshakes can't complete | `TlsStatus::current().is_available() == false`, or an `error` from `spiffe-rustls` | Any of the above, or a `TrustDomainPolicy` that excludes every bundle |

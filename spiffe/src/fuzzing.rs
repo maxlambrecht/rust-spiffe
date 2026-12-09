@@ -29,6 +29,9 @@ pub struct X509SvidResponseResults {
     /// For an `X509Source` update rejected for an empty `X509SVID.bundle`: the
     /// bundles it drops.
     pub empty_bundle_targets: Option<EmptyBundleTargets>,
+    /// For an `X509Source` update rejected for an empty `X509SVID.x509_svid` or
+    /// `X509SVID.x509_svid_key`: the SVIDs it drops.
+    pub empty_svid_targets: Option<EmptySvidTargets>,
 }
 
 /// The bundles an `X509Source` drops for a rejected empty `X509SVID.bundle`.
@@ -40,25 +43,40 @@ pub struct EmptyBundleTargets {
     pub held_svids: bool,
 }
 
+/// The SVIDs an `X509Source` drops for a rejected empty `X509SVID.x509_svid` or
+/// `X509SVID.x509_svid_key`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EmptySvidTargets {
+    /// SPIFFE IDs of the entries' leaf certificates and `spiffe_id` fields.
+    pub spiffe_ids: Vec<SpiffeId>,
+    /// Whether every held SVID is dropped.
+    pub held_svids: bool,
+}
+
 /// Runs every `X509SVIDResponse` parser on `bytes`.
 pub fn x509_svid_response(bytes: &[u8]) -> Option<X509SvidResponseResults> {
     use crate::workload_api::client::X509ContextUpdateError;
 
     let response = X509svidResponse::decode(bytes).ok()?;
-    let (context_update, empty_bundle_targets) =
+    let (context_update, empty_bundle_targets, empty_svid_targets) =
         match WorkloadApiClient::parse_x509_context_update(response.clone()) {
-            Ok(context) => (Ok(context), None),
-            Err(X509ContextUpdateError::EmptySvidBundle(targets)) => {
-                let summary = EmptyBundleTargets {
-                    trust_domains: targets.trust_domains().to_vec(),
-                    held_svids: targets.includes_held_svids(),
-                };
+            Ok(context) => (Ok(context), None, None),
+            Err(X509ContextUpdateError::EmptyValue(targets)) => {
+                let bundles = targets.bundles().map(|bundles| EmptyBundleTargets {
+                    trust_domains: bundles.trust_domains().to_vec(),
+                    held_svids: bundles.includes_held_svids(),
+                });
+                let svids = targets.svids().map(|svids| EmptySvidTargets {
+                    spiffe_ids: svids.spiffe_ids().to_vec(),
+                    held_svids: svids.includes_held_svids(),
+                });
                 (
-                    Err(X509ContextUpdateError::EmptySvidBundle(targets).into()),
-                    Some(summary),
+                    Err(X509ContextUpdateError::EmptyValue(targets).into()),
+                    bundles,
+                    svids,
                 )
             }
-            Err(error) => (Err(error.into()), None),
+            Err(error) => (Err(error.into()), None, None),
         };
     Some(X509SvidResponseResults {
         default_svid: WorkloadApiClient::parse_x509_svid_from_grpc_response(&response),
@@ -66,6 +84,7 @@ pub fn x509_svid_response(bytes: &[u8]) -> Option<X509SvidResponseResults> {
         context: WorkloadApiClient::parse_x509_context_from_grpc_response(response),
         context_update,
         empty_bundle_targets,
+        empty_svid_targets,
     })
 }
 

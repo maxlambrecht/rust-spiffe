@@ -203,19 +203,85 @@ impl WorkloadApiClient {
 
 /// Required bundle of each `X509SVID` in an `X509SVIDResponse`.
 pub(crate) const X509_SVID_BUNDLE_FIELD: &str = "X509SVID.bundle";
+/// Required certificate chain of each `X509SVID` in an `X509SVIDResponse`.
+pub(crate) const X509_SVID_CERTIFICATE_FIELD: &str = "X509SVID.x509_svid";
+/// Required private key of each `X509SVID` in an `X509SVIDResponse`.
+pub(crate) const X509_SVID_KEY_FIELD: &str = "X509SVID.x509_svid_key";
 
 /// Why an `X509SVIDResponse` was not turned into an [`X509Context`], for `X509Source`.
 ///
 /// Direct callers see the [`WorkloadApiError`] this converts into. The source also needs
-/// to know which trust domains an empty `X509SVID.bundle` was for, because the Workload API
-/// forbids keeping their previous bundles (§4.4).
+/// to know which held SVIDs and bundles an empty `X509SVID.bundle`, `X509SVID.x509_svid` or
+/// `X509SVID.x509_svid_key` replaces, because the Workload API forbids keeping them (§4.4).
 #[cfg(feature = "x509-source")]
 #[derive(Debug)]
 pub(crate) enum X509ContextUpdateError {
-    /// At least one SVID had an empty `bundle`. Holds the trust domains it may have been for.
-    EmptySvidBundle(EmptySvidBundleTargets),
+    /// At least one SVID had an empty `bundle`, `x509_svid` or `x509_svid_key`.
+    EmptyValue(EmptyValueTargets),
     /// Any other failure, as direct callers see it.
     Other(WorkloadApiError),
+}
+
+/// What the empty required values of an `X509SVIDResponse` replace.
+#[cfg(feature = "x509-source")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmptyValueTargets {
+    /// The missing field direct callers see.
+    field: &'static str,
+    /// The held bundles replaced by entries with an empty `bundle`, if there are any.
+    bundles: Option<EmptySvidBundleTargets>,
+    /// The held SVIDs replaced by entries with an empty `x509_svid` or `x509_svid_key`, if
+    /// there are any.
+    svids: Option<EmptySvidTargets>,
+}
+
+#[cfg(feature = "x509-source")]
+impl EmptyValueTargets {
+    pub(crate) const fn new(
+        field: &'static str,
+        bundles: Option<EmptySvidBundleTargets>,
+        svids: Option<EmptySvidTargets>,
+    ) -> Self {
+        Self {
+            field,
+            bundles,
+            svids,
+        }
+    }
+
+    /// Targets for an empty value whose response is unknown, as a client error reports it:
+    /// every held SVID, or every held SVID's bundle.
+    fn from_missing_field(field: &'static str) -> Option<Self> {
+        match field {
+            X509_SVID_BUNDLE_FIELD => Some(Self::new(
+                field,
+                Some(EmptySvidBundleTargets::held_svids_only()),
+                None,
+            )),
+            X509_SVID_CERTIFICATE_FIELD | X509_SVID_KEY_FIELD => Some(Self::new(
+                field,
+                None,
+                Some(EmptySvidTargets::held_svids_only()),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The missing field direct callers see: the first one the client checks.
+    pub(crate) const fn field(&self) -> &'static str {
+        self.field
+    }
+
+    /// The held bundles the empty `bundle` values replace, if any arrived.
+    pub(crate) const fn bundles(&self) -> Option<&EmptySvidBundleTargets> {
+        self.bundles.as_ref()
+    }
+
+    /// The held SVIDs the empty `x509_svid` and `x509_svid_key` values replace, if any
+    /// arrived.
+    pub(crate) const fn svids(&self) -> Option<&EmptySvidTargets> {
+        self.svids.as_ref()
+    }
 }
 
 /// The trust domains whose held bundles the empty `bundle` of one or more `X509SVID` entries
@@ -272,9 +338,79 @@ impl EmptySvidBundleTargets {
         }
         // The leaf is read as the accepted path reads it. A leaf that path rejects can't say
         // which trust domain the bundle was for.
-        match crate::svid::x509::leaf_trust_domain(entry.x509_svid.as_ref()) {
-            Ok(trust_domain) => self.add(&trust_domain),
+        match crate::svid::x509::leaf_spiffe_id(entry.x509_svid.as_ref()) {
+            Ok(spiffe_id) => self.add(spiffe_id.trust_domain()),
             Err(_) => self.held_svids = true,
+        }
+    }
+}
+
+/// The SPIFFE IDs whose held SVIDs the empty `x509_svid` or `x509_svid_key` of one or more
+/// `X509SVID` entries replaces.
+///
+/// An accepted entry's SVID has its leaf certificate's SPIFFE ID, and a conforming agent
+/// names the same one in `spiffe_id`. Nothing compares the two on an entry that is
+/// rejected, so both are targets.
+#[cfg(feature = "x509-source")]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct EmptySvidTargets {
+    /// SPIFFE IDs of the entries' leaf certificates and `spiffe_id` fields, where those can
+    /// be read.
+    spiffe_ids: Vec<crate::SpiffeId>,
+    /// Whether every held SVID is a target, because an entry names no SPIFFE ID that can be
+    /// read.
+    held_svids: bool,
+}
+
+#[cfg(feature = "x509-source")]
+impl EmptySvidTargets {
+    pub(crate) const fn new(spiffe_ids: Vec<crate::SpiffeId>, held_svids: bool) -> Self {
+        Self {
+            spiffe_ids,
+            held_svids,
+        }
+    }
+
+    /// Targets for an empty value whose entry is unknown: every held SVID.
+    pub(crate) const fn held_svids_only() -> Self {
+        Self::new(Vec::new(), true)
+    }
+
+    /// SPIFFE IDs of the entries' leaf certificates and of their `spiffe_id` fields.
+    // Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
+    #[cfg(all(fuzzing, feature = "workload-api-jwt"))]
+    pub(crate) fn spiffe_ids(&self) -> &[crate::SpiffeId] {
+        &self.spiffe_ids
+    }
+
+    /// Whether every held SVID is a target.
+    // Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
+    #[cfg(all(fuzzing, feature = "workload-api-jwt"))]
+    pub(crate) const fn includes_held_svids(&self) -> bool {
+        self.held_svids
+    }
+
+    /// Whether a held SVID with `spiffe_id` is a target.
+    pub(crate) fn contains(&self, spiffe_id: &crate::SpiffeId) -> bool {
+        self.held_svids || self.spiffe_ids.contains(spiffe_id)
+    }
+
+    fn add(&mut self, spiffe_id: crate::SpiffeId) {
+        if !self.spiffe_ids.contains(&spiffe_id) {
+            self.spiffe_ids.push(spiffe_id);
+        }
+    }
+
+    /// Adds the SPIFFE IDs `entry` may have been for: its `spiffe_id` field, and its leaf
+    /// read as the accepted path reads it. If neither can be read, every held SVID.
+    fn add_entry(&mut self, entry: &X509svid) {
+        let named = crate::SpiffeId::new(entry.spiffe_id.as_str()).ok();
+        let leaf = crate::svid::x509::leaf_spiffe_id(entry.x509_svid.as_ref()).ok();
+        if named.is_none() && leaf.is_none() {
+            self.held_svids = true;
+        }
+        for spiffe_id in [named, leaf].into_iter().flatten() {
+            self.add(spiffe_id);
         }
     }
 }
@@ -283,10 +419,13 @@ impl EmptySvidBundleTargets {
 impl From<WorkloadApiError> for X509ContextUpdateError {
     fn from(error: WorkloadApiError) -> Self {
         match error {
-            // Without the response, the trust domain is unknown.
-            WorkloadApiError::MissingRequiredField {
-                field: X509_SVID_BUNDLE_FIELD,
-            } => Self::EmptySvidBundle(EmptySvidBundleTargets::held_svids_only()),
+            // Without the response, the entry is unknown.
+            WorkloadApiError::MissingRequiredField { field } => {
+                EmptyValueTargets::from_missing_field(field).map_or(
+                    Self::Other(WorkloadApiError::MissingRequiredField { field }),
+                    Self::EmptyValue,
+                )
+            }
             other => Self::Other(other),
         }
     }
@@ -296,8 +435,8 @@ impl From<WorkloadApiError> for X509ContextUpdateError {
 impl From<X509ContextUpdateError> for WorkloadApiError {
     fn from(error: X509ContextUpdateError) -> Self {
         match error {
-            X509ContextUpdateError::EmptySvidBundle(_) => Self::MissingRequiredField {
-                field: X509_SVID_BUNDLE_FIELD,
+            X509ContextUpdateError::EmptyValue(targets) => Self::MissingRequiredField {
+                field: targets.field(),
             },
             X509ContextUpdateError::Other(error) => error,
         }
@@ -306,7 +445,7 @@ impl From<X509ContextUpdateError> for WorkloadApiError {
 
 #[cfg(feature = "x509-source")]
 impl WorkloadApiClient {
-    /// Streams X.509 contexts for `X509Source`, naming the trust domains of empty SVID bundles.
+    /// Streams X.509 contexts for `X509Source`, naming what empty required values replace.
     pub(crate) async fn stream_x509_context_updates(
         &self,
     ) -> Result<
@@ -326,18 +465,32 @@ impl WorkloadApiClient {
         Ok(Box::pin(stream))
     }
 
-    /// Parses a response like [`Self::parse_x509_context_from_grpc_response`], but reports an
-    /// empty `X509SVID.bundle` with the trust domains it may have been for, across all
-    /// entries with an empty bundle.
+    /// Parses a response like [`Self::parse_x509_context_from_grpc_response`], but reports
+    /// empty `X509SVID.bundle`, `X509SVID.x509_svid` and `X509SVID.x509_svid_key` values with
+    /// the held SVIDs and bundles they may replace, across all entries.
     pub(crate) fn parse_x509_context_update(
         response: X509svidResponse,
     ) -> Result<X509Context, X509ContextUpdateError> {
-        if response.svids.iter().any(|svid| svid.bundle.is_empty()) {
-            let mut targets = EmptySvidBundleTargets::default();
-            for entry in response.svids.iter().filter(|svid| svid.bundle.is_empty()) {
-                targets.add_entry(entry);
+        let mut bundles = None::<EmptySvidBundleTargets>;
+        let mut svids = None::<EmptySvidTargets>;
+        for entry in &response.svids {
+            if entry.bundle.is_empty() {
+                bundles.get_or_insert_default().add_entry(entry);
             }
-            return Err(X509ContextUpdateError::EmptySvidBundle(targets));
+            if entry.x509_svid.is_empty() || entry.x509_svid_key.is_empty() {
+                svids.get_or_insert_default().add_entry(entry);
+            }
+        }
+        if bundles.is_some() || svids.is_some() {
+            // Report the field direct callers see, which may be another entry's empty
+            // `spiffe_id`. The check fails: an entry has an empty required field.
+            if let Err(WorkloadApiError::MissingRequiredField { field }) =
+                Self::validate_required_x509_svid_fields(&response)
+            {
+                return Err(X509ContextUpdateError::EmptyValue(EmptyValueTargets::new(
+                    field, bundles, svids,
+                )));
+            }
         }
         Self::parse_x509_context_from_grpc_response(response).map_err(X509ContextUpdateError::Other)
     }
@@ -444,8 +597,8 @@ impl WorkloadApiClient {
         for svid in &response.svids {
             for (empty, field) in [
                 (svid.spiffe_id.is_empty(), "X509SVID.spiffe_id"),
-                (svid.x509_svid.is_empty(), "X509SVID.x509_svid"),
-                (svid.x509_svid_key.is_empty(), "X509SVID.x509_svid_key"),
+                (svid.x509_svid.is_empty(), X509_SVID_CERTIFICATE_FIELD),
+                (svid.x509_svid_key.is_empty(), X509_SVID_KEY_FIELD),
             ] {
                 if empty {
                     return Err(WorkloadApiError::MissingRequiredField { field });
@@ -554,7 +707,11 @@ mod tests {
                 &WorkloadApiClient::parse_x509_context_from_grpc_response(response.clone()),
             );
             match WorkloadApiClient::parse_x509_context_update(response) {
-                Err(X509ContextUpdateError::EmptySvidBundle(targets)) => targets,
+                Err(X509ContextUpdateError::EmptyValue(targets)) => {
+                    assert_eq!(targets.field(), X509_SVID_BUNDLE_FIELD);
+                    assert_eq!(targets.svids(), None);
+                    targets.bundles().cloned().unwrap()
+                }
                 other => panic!("unexpected result: {other:?}"),
             }
         };
@@ -601,6 +758,101 @@ mod tests {
             update(vec![local, federated, unreadable]),
             targets(&[&example, &other], true)
         );
+    }
+
+    #[cfg(feature = "x509-source")]
+    #[test]
+    fn x509_context_update_names_the_identities_of_empty_certificates_and_keys() {
+        let bundle = include_bytes!("../../../tests/testdata/bundle/x509/cert1.der");
+        let other_leaf = include_bytes!("../../../tests/testdata/x509_verify/leaf-other.der");
+        // The SPIFFE ID of `1-svid-chain.der`.
+        let workload = crate::SpiffeId::new("spiffe://example.org/service").unwrap();
+        let other = crate::SpiffeId::new("spiffe://other.org/workload").unwrap();
+        let update = |svids: Vec<X509svid>| {
+            let response = X509svidResponse {
+                svids,
+                ..X509svidResponse::default()
+            };
+            let direct = WorkloadApiClient::parse_x509_context_from_grpc_response(response.clone())
+                .unwrap_err();
+            match WorkloadApiClient::parse_x509_context_update(response) {
+                Err(X509ContextUpdateError::EmptyValue(targets)) => {
+                    // Direct callers keep seeing the same field error.
+                    let WorkloadApiError::MissingRequiredField { field } = direct else {
+                        panic!("unexpected error: {direct:?}");
+                    };
+                    assert_eq!(targets.field(), field);
+                    targets
+                }
+                other => panic!("unexpected result: {other:?}"),
+            }
+        };
+        let svids = |spiffe_ids: &[&crate::SpiffeId], held_svids| {
+            Some(EmptySvidTargets::new(
+                spiffe_ids.iter().map(|&id| id.clone()).collect(),
+                held_svids,
+            ))
+        };
+        let entry = |spiffe_id: &str, leaf: &[u8], key: &[u8]| X509svid {
+            spiffe_id: spiffe_id.into(),
+            x509_svid: leaf.to_vec().into(),
+            x509_svid_key: key.to_vec().into(),
+            ..x509_svid(bundle)
+        };
+        let leaf = include_bytes!("../../../tests/testdata/svid/x509/1-svid-chain.der");
+
+        // An empty key: the leaf and `spiffe_id` agree.
+        let targets = update(vec![entry(&workload.to_string(), leaf, &[])]);
+        assert_eq!(targets.field(), X509_SVID_KEY_FIELD);
+        assert_eq!(targets.svids().cloned(), svids(&[&workload], false));
+        assert_eq!(targets.bundles(), None);
+
+        // An empty certificate: only `spiffe_id` names the identity.
+        let targets = update(vec![
+            x509_svid(bundle),
+            entry(&other.to_string(), &[], b"key"),
+        ]);
+        assert_eq!(targets.field(), X509_SVID_CERTIFICATE_FIELD);
+        assert_eq!(targets.svids().cloned(), svids(&[&other], false));
+
+        // Nothing compares `spiffe_id` with the leaf on a rejected entry: both are named.
+        let targets = update(vec![entry(&workload.to_string(), other_leaf, &[])]);
+        assert_eq!(targets.svids().cloned(), svids(&[&workload, &other], false));
+
+        // A leaf the accepted path rejects names nothing; `spiffe_id` still does.
+        let ca = include_bytes!("../../../tests/testdata/x509_verify/leaf-ca.der");
+        let targets = update(vec![entry(&other.to_string(), ca, &[])]);
+        assert_eq!(targets.svids().cloned(), svids(&[&other], false));
+
+        // Neither can be read: every held SVID.
+        for spiffe_id in ["", "not a spiffe id"] {
+            for leaf in [&[][..], b"not a certificate", ca] {
+                let targets = update(vec![entry(spiffe_id, leaf, &[])]);
+                assert_eq!(targets.svids().cloned(), svids(&[], true), "{spiffe_id:?}");
+            }
+        }
+
+        // An empty bundle and key on one entry name both; the bundle is the field reported.
+        let mut both = entry(&workload.to_string(), leaf, &[]);
+        both.bundle = Vec::new().into();
+        let targets = update(vec![both]);
+        assert_eq!(targets.field(), X509_SVID_BUNDLE_FIELD);
+        assert_eq!(targets.svids().cloned(), svids(&[&workload], false));
+        assert_eq!(
+            targets.bundles().cloned(),
+            Some(EmptySvidBundleTargets::new(
+                vec![workload.trust_domain().clone()],
+                false
+            ))
+        );
+
+        // An earlier entry's empty `spiffe_id` is the field reported, and the later entry's
+        // empty key still names its identity.
+        let mut unnamed = x509_svid(bundle);
+        unnamed.spiffe_id.clear();
+        let targets = update(vec![unnamed, entry(&other.to_string(), other_leaf, &[])]);
+        assert_eq!(targets.field(), "X509SVID.spiffe_id");
+        assert_eq!(targets.svids().cloned(), svids(&[&other], false));
     }
 
     #[test]

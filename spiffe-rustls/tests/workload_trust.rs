@@ -1227,6 +1227,53 @@ mod probes {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn empty_key_stops_presenting_the_svid_until_a_valid_update() {
+        ensure_provider();
+        let initial = response(A, KA, CA, "", false);
+        let (source, tx, _metrics, server) = source(initial.clone(), false).await;
+        let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
+        let mut updates = source.updated();
+        configs.accept(A, KA);
+
+        // Workload API §4.4: an empty key must not leave the old SVID presented.
+        let mut empty = initial.clone();
+        empty.svids.first_mut().unwrap().x509_svid_key = prost::bytes::Bytes::new();
+        let _previous = tx.send_replace(Ok(empty));
+        let revision = tokio::time::timeout(Duration::from_secs(5), updates.changed())
+            .await
+            .expect("dropping the SVID publishes a revision");
+        assert_eq!(revision.unwrap(), 1);
+        configs.applied(1).await;
+        assert!(matches!(
+            source.svid(),
+            Err(spiffe::X509SourceError::NoSuitableSvid)
+        ));
+        // Neither config has an identity to present, so no handshake completes.
+        configs.reject(A, KA);
+        for status in [&configs.client_status, &configs.server_status] {
+            let current = status.current();
+            assert!(!current.is_available());
+            assert!(matches!(
+                current.last_rejection(),
+                Some(
+                    spiffe::x509_source::X509UpdateRejection::MissingRequiredField {
+                        field: "X509SVID.x509_svid_key",
+                        ..
+                    }
+                )
+            ));
+        }
+
+        let _previous = tx.send_replace(Ok(initial));
+        assert_eq!(updates.changed().await.unwrap(), 2);
+        configs.applied(2).await;
+        configs.accept(A, KA);
+        assert!(configs.server_status.current().is_available());
+        source.shutdown().await.unwrap();
+        server.abort();
+    }
+
     /// Whether a handshake failed because the verifier holds no bundle for `example.org`.
     fn rejected_for_no_local_bundle(error: &rustls::Error) -> bool {
         let rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) = error

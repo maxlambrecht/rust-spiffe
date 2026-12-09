@@ -384,6 +384,11 @@ trust. SPIRE agents don't send an empty bundle in normal operation; alert on
 `last_rejection()`. Other bundle sets without a usable root still fail with
 `NoUsableRootStores`.
 
+An SVID with an empty certificate or key drops that identity's SVID instead. When it is
+the SVID a configuration presents, and the source has no picker that selects another one,
+`TlsStatus` becomes unavailable and new handshakes fail, as when the selected SVID
+expires, until a valid complete response restores it.
+
 ## 8. Configurations you build yourself
 
 0.12 makes the SPIFFE pieces available for rustls configurations you build, for example

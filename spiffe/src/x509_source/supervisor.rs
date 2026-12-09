@@ -510,8 +510,9 @@ impl Inner {
     /// The stream becomes stable when it applies an update or stays open for `max_backoff`;
     /// that ends the current outage in `log`.
     ///
-    /// Tests may feed client errors directly; an `X509SVID.bundle` field error then names no
-    /// trust domain.
+    /// Tests may feed client errors directly; an `X509SVID.bundle`, `X509SVID.x509_svid` or
+    /// `X509SVID.x509_svid_key` field error then names no trust domain or identity, so it
+    /// targets every held SVID or its bundle.
     async fn process_stream<E: Into<X509ContextUpdateError>>(
         &self,
         stream: &mut (impl futures::Stream<Item = Result<X509Context, E>> + Unpin + Send + 'static),
@@ -551,16 +552,17 @@ impl Inner {
                     // Metrics already recorded by apply_update(); do not double-count.
                     Err(e) => log.update_rejected(MATERIAL, &e),
                 },
-                Some(Err(X509ContextUpdateError::EmptySvidBundle(targets))) => {
-                    // An empty SVID bundle is rejected but drops the bundles it was for; the
-                    // stream stays open, as for `JwtSource`'s empty bundle map.
-                    let dropped = self.reject_empty_svid_bundle(&targets);
-                    log.empty_value_rejected(
-                        MATERIAL,
-                        "X509SVID.bundle",
-                        dropped,
-                        "dropped the held bundles of the trust domains it was for",
-                    );
+                Some(Err(X509ContextUpdateError::EmptyValue(targets))) => {
+                    // An empty SVID bundle, certificate or key is rejected but drops the held
+                    // material it replaces; the stream stays open, as for `JwtSource`'s empty
+                    // bundle map.
+                    let drops = self.reject_empty_values(&targets);
+                    let drop_note = match (drops.svids(), drops.bundles()) {
+                        (true, true) => "dropped the held SVIDs and bundles it replaces",
+                        (true, false) => "dropped the held SVIDs it replaces",
+                        _ => "dropped the held bundles of the trust domains it was for",
+                    };
+                    log.empty_value_rejected(MATERIAL, targets.field(), drops.any(), drop_note);
                     self.record_error(MetricsErrorKind::UpdateRejected);
                 }
                 Some(Err(X509ContextUpdateError::Other(e))) => {
@@ -1099,6 +1101,383 @@ mod tests {
             "the selected SVID's trust domain is intact"
         );
         source.shutdown().await.unwrap();
+    }
+
+    /// A source fed by a mock agent that answers each `FetchX509SVID` call with the next
+    /// response and then ends the stream. Each [`Stepped::next`] lets one more call through.
+    struct Stepped {
+        source: X509Source,
+        permits: Arc<tokio::sync::Semaphore>,
+        errors: tokio::sync::mpsc::UnboundedReceiver<MetricsErrorKind>,
+    }
+
+    impl Stepped {
+        /// Starts a source on `responses`, the first of which is its initial sync.
+        async fn start(
+            responses: Vec<X509svidResponse>,
+            picker: Option<Box<dyn SvidPicker>>,
+        ) -> Self {
+            let (endpoint, _calls) = spawn_fetch_x509_svid_server(responses).await;
+            let permits = Arc::new(tokio::sync::Semaphore::new(1));
+            let factory: ClientFactory = {
+                let permits = Arc::clone(&permits);
+                Arc::new(move || {
+                    let permits = Arc::clone(&permits);
+                    let endpoint = endpoint.clone();
+                    Box::pin(async move {
+                        permits.acquire().await.unwrap().forget();
+                        WorkloadApiClient::connect_to(endpoint).await
+                    })
+                })
+            };
+            let (tx, errors) = tokio::sync::mpsc::unbounded_channel();
+            let mut builder = X509Source::builder()
+                .client_factory(factory)
+                .metrics(Arc::new(ErrorEvents(tx)))
+                .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10));
+            if let Some(picker) = picker {
+                builder = builder.picker(picker);
+            }
+            let source = watchdog(builder.build()).await.unwrap();
+            Self {
+                source,
+                permits,
+                errors,
+            }
+        }
+
+        /// Serves the next response and returns the error kinds recorded until its stream
+        /// ended.
+        async fn next(&mut self) -> Vec<MetricsErrorKind> {
+            self.permits.add_permits(1);
+            let mut kinds = Vec::new();
+            while kinds.last() != Some(&MetricsErrorKind::StreamEnded) {
+                kinds.push(watchdog(self.errors.recv()).await.unwrap());
+            }
+            kinds
+        }
+    }
+
+    /// The SPIFFE IDs of the SVIDs `source` holds, in order.
+    fn held_svids(source: &X509Source) -> Vec<String> {
+        source
+            .state()
+            .context()
+            .unwrap()
+            .svids()
+            .iter()
+            .map(|svid| svid.spiffe_id().to_string())
+            .collect()
+    }
+
+    /// `example.org/service` (bundle `[cert1]`, the default) and `other.org/peer` (bundle
+    /// `[cert2]`).
+    fn two_identities() -> X509svidResponse {
+        let mut response =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let (leaf, key) = generated_svid("spiffe://other.org/peer");
+        response.svids.push(X509svid {
+            spiffe_id: "spiffe://other.org/peer".into(),
+            x509_svid: leaf.into(),
+            x509_svid_key: key.into(),
+            bundle: include_bytes!("../../tests/testdata/bundle/x509/cert2.der")
+                .to_vec()
+                .into(),
+            hint: String::new(),
+        });
+        response
+    }
+
+    /// `response` with only the entry for `spiffe_id`, whose `field` is emptied.
+    fn emptied(response: &X509svidResponse, spiffe_id: &str, field: &str) -> X509svidResponse {
+        let mut entry = response
+            .svids
+            .iter()
+            .find(|entry| entry.spiffe_id == spiffe_id)
+            .unwrap()
+            .clone();
+        match field {
+            "key" => entry.x509_svid_key = Vec::new().into(),
+            "certificate" => entry.x509_svid = Vec::new().into(),
+            "bundle" => entry.bundle = Vec::new().into(),
+            _ => panic!("unknown field {field}"),
+        }
+        X509svidResponse {
+            svids: vec![entry],
+            ..response.clone()
+        }
+    }
+
+    const SERVICE: &str = "spiffe://example.org/service";
+    const NONE: [&str; 0] = [];
+    const PEER: &str = "spiffe://other.org/peer";
+
+    #[tokio::test]
+    async fn empty_key_or_certificate_drops_the_selected_svid_until_a_valid_response() {
+        // Workload API section 4.4: the empty value must not leave the previous SVID in use.
+        for (field, rejected_field) in [
+            ("key", "X509SVID.x509_svid_key"),
+            ("certificate", "X509SVID.x509_svid"),
+        ] {
+            let initial =
+                x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+            let rejected = emptied(&initial, SERVICE, field);
+            let mut stepped = Stepped::start(vec![initial, rejected.clone(), rejected], None).await;
+            let updates = stepped.source.updated();
+            let logs = crate::observability::capture::start();
+
+            assert_eq!(
+                stepped.next().await,
+                [
+                    MetricsErrorKind::UpdateRejected,
+                    MetricsErrorKind::StreamEnded
+                ],
+                "{field}: one kind for the rejection, and the stream stays open until its end"
+            );
+            let state = stepped.source.state();
+            assert_eq!(
+                state.last_rejection(),
+                Some(X509UpdateRejection::MissingRequiredField {
+                    field: rejected_field
+                }),
+                "{field}"
+            );
+            assert_eq!(state.consecutive_rejections(), 1, "{field}");
+            assert_eq!((state.revision(), updates.last()), (1, 1), "{field}");
+            assert!(state.withdrawal().is_none(), "{field}");
+            assert!(
+                matches!(stepped.source.svid(), Err(X509SourceError::NoSuitableSvid)),
+                "{field}"
+            );
+            assert_eq!(held_svids(&stepped.source), NONE, "{field}");
+            assert!(!stepped.source.is_healthy(), "{field}");
+            // The rejected response is not adopted: the held bundle stays.
+            assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+            let warned = logs.lines(
+                crate::observability::capture::Level::Warn,
+                &format!("missing {rejected_field}"),
+            );
+            assert_eq!(warned.len(), 1, "{field}: {:?}", logs.all(""));
+
+            // A repeat finds nothing left to drop.
+            stepped.next().await;
+            let state = stepped.source.state();
+            assert_eq!((state.revision(), state.consecutive_rejections()), (1, 2));
+
+            stepped.source.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn valid_response_after_a_dropped_svid_restores_it() {
+        let initial =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let rejected = emptied(&initial, SERVICE, "key");
+        let mut stepped = Stepped::start(vec![initial.clone(), rejected, initial], None).await;
+        stepped.next().await;
+        stepped.source.svid().unwrap_err();
+
+        assert_eq!(stepped.next().await, [MetricsErrorKind::StreamEnded]);
+        let state = stepped.source.state();
+        assert_eq!(state.last_rejection(), None);
+        assert_eq!(state.consecutive_rejections(), 0);
+        assert_eq!(state.revision(), 2);
+        assert_eq!(
+            stepped.source.svid().unwrap().spiffe_id().to_string(),
+            SERVICE
+        );
+        assert!(stepped.source.is_healthy());
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_key_for_one_of_two_identities_keeps_the_other() {
+        let initial = two_identities();
+        let mut stepped =
+            Stepped::start(vec![initial.clone(), emptied(&initial, PEER, "key")], None).await;
+        let selected = stepped.source.svid().unwrap();
+
+        stepped.next().await;
+        assert_eq!(held_svids(&stepped.source), [SERVICE]);
+        assert!(Arc::ptr_eq(&stepped.source.svid().unwrap(), &selected));
+        assert_eq!(stepped.source.state().revision(), 1);
+        // Only the SVID is dropped: the bundle of its trust domain stays.
+        assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+        assert_eq!(authorities(&stepped.source, FOREIGN), Some(1));
+        assert!(stepped.source.is_healthy());
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropped_default_svid_is_not_replaced_by_another_identity() {
+        let initial = two_identities();
+        let mut stepped = Stepped::start(
+            vec![initial.clone(), emptied(&initial, SERVICE, "key")],
+            None,
+        )
+        .await;
+
+        stepped.next().await;
+        assert_eq!(held_svids(&stepped.source), [PEER]);
+        assert!(
+            matches!(stepped.source.svid(), Err(X509SourceError::NoSuitableSvid)),
+            "the agent's default identity was dropped; another one isn't promoted"
+        );
+        // The context still lists the remaining SVID first, so its default names it:
+        // present `svid()`, not `context().default_svid()`.
+        let context = stepped.source.state().context().unwrap();
+        assert_eq!(
+            context.default_svid().unwrap().spiffe_id().to_string(),
+            PEER
+        );
+        assert_eq!(stepped.source.state().revision(), 1);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[derive(Debug)]
+    struct PreferService;
+    impl SvidPicker for PreferService {
+        fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize> {
+            svids
+                .iter()
+                .position(|svid| svid.spiffe_id().path() == "/service")
+                .or_else(|| (!svids.is_empty()).then_some(0))
+        }
+    }
+
+    #[tokio::test]
+    async fn picker_reselects_among_the_svids_left_after_a_drop() {
+        let initial = two_identities();
+        let mut stepped = Stepped::start(
+            vec![initial.clone(), emptied(&initial, SERVICE, "key")],
+            Some(Box::new(PreferService)),
+        )
+        .await;
+        assert_eq!(
+            stepped.source.svid().unwrap().spiffe_id().to_string(),
+            SERVICE
+        );
+
+        stepped.next().await;
+        assert_eq!(stepped.source.svid().unwrap().spiffe_id().to_string(), PEER);
+        assert_eq!(stepped.source.state().revision(), 1);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_certificate_with_a_readable_spiffe_id_drops_that_identity() {
+        let initial = two_identities();
+        let mut stepped = Stepped::start(
+            vec![initial.clone(), emptied(&initial, PEER, "certificate")],
+            None,
+        )
+        .await;
+
+        stepped.next().await;
+        assert_eq!(held_svids(&stepped.source), [SERVICE]);
+        assert_eq!(stepped.source.state().revision(), 1);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_key_drops_the_identities_of_the_leaf_and_the_spiffe_id_field() {
+        let initial = two_identities();
+        // The leaf is `other.org/peer`'s, but `spiffe_id` names `example.org/service`.
+        let mut rejected = emptied(&initial, PEER, "key");
+        rejected.svids.first_mut().unwrap().spiffe_id = SERVICE.into();
+        let mut stepped = Stepped::start(vec![initial, rejected], None).await;
+
+        stepped.next().await;
+        assert_eq!(held_svids(&stepped.source), NONE);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_value_whose_identity_cannot_be_read_drops_every_held_svid() {
+        let initial = two_identities();
+        for (spiffe_id, leaf) in [
+            ("not a spiffe id", Vec::new()),
+            ("", b"not a certificate".to_vec()),
+            // A leaf the accepted path rejects names no identity.
+            ("", leaf_fixture("leaf-ca")),
+        ] {
+            let mut rejected = emptied(&initial, PEER, "key");
+            let entry = rejected.svids.first_mut().unwrap();
+            entry.spiffe_id = spiffe_id.into();
+            entry.x509_svid = leaf.into();
+            let mut stepped = Stepped::start(vec![initial.clone(), rejected], None).await;
+
+            stepped.next().await;
+            assert_eq!(held_svids(&stepped.source), NONE, "{spiffe_id:?}");
+            stepped.source.svid().unwrap_err();
+            assert_eq!(stepped.source.state().revision(), 1);
+            // The bundles stay.
+            assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+            assert_eq!(authorities(&stepped.source, FOREIGN), Some(1));
+            stepped.source.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_bundle_and_key_on_one_entry_drop_both_in_one_revision() {
+        let initial = two_identities();
+        let mut rejected = emptied(&initial, PEER, "key");
+        rejected.svids.first_mut().unwrap().bundle = Vec::new().into();
+        let mut stepped = Stepped::start(vec![initial, rejected], None).await;
+        let mut updates = stepped.source.updated();
+
+        assert_eq!(
+            stepped.next().await,
+            [
+                MetricsErrorKind::UpdateRejected,
+                MetricsErrorKind::StreamEnded
+            ]
+        );
+        assert_eq!(updates.changed().await.unwrap(), 1);
+        let state = stepped.source.state();
+        assert_eq!(state.revision(), 1);
+        // The bundle comes first among the fields direct callers see.
+        assert_eq!(
+            state.last_rejection(),
+            Some(X509UpdateRejection::MissingRequiredField {
+                field: "X509SVID.bundle"
+            })
+        );
+        assert_eq!(held_svids(&stepped.source), [SERVICE]);
+        assert_eq!(authorities(&stepped.source, FOREIGN), Some(0));
+        assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn initial_sync_retries_a_response_with_an_empty_key_or_certificate() {
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let valid = x509_svid_response(authority);
+        for field in ["key", "certificate"] {
+            let (endpoint, calls) =
+                spawn_fetch_x509_svid_server(vec![emptied(&valid, SERVICE, field), valid.clone()])
+                    .await;
+            let make_client: ClientFactory = Arc::new(move || {
+                let endpoint = endpoint.clone();
+                Box::pin(async move { WorkloadApiClient::connect_to(endpoint).await })
+            });
+            let mut last_error = None;
+            let result = watchdog(initial_sync_with_retry(
+                ClientSetup {
+                    make_client: &make_client,
+                    endpoint: None,
+                },
+                None,
+                &CancellationToken::new(),
+                ReconnectConfig::new(Duration::from_millis(10), Duration::from_millis(10)),
+                ResourceLimits::default(),
+                None,
+                &mut last_error,
+            ))
+            .await;
+            result.expect("the valid response after the rejected one");
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "{field}");
+        }
     }
 
     /// A leaf certificate fixture (`spiffe/tests/testdata/x509_verify/<name>.der`). The

@@ -190,10 +190,11 @@ After startup, failures don't end the source. What it holds changes as follows:
 | Malformed or over-limit response | Keep the material; `state().last_rejection()` reports the rejection |
 | `PermissionDenied`, including SPIRE's "no identity issued" | Withdraw the material until the next valid response; reads fail meanwhile |
 | An X.509-SVID with an empty bundle | `X509Source` drops the bundles of the trust domains of that SVID's leaf certificate and of its `spiffe_id`, and, if the leaf is not one X.509-SVID parsing accepts, those of every held SVID's trust domain. Other bundles and the SVIDs stay |
+| An X.509-SVID with an empty certificate or key | `X509Source` drops the held SVIDs with the SPIFFE ID of that SVID's leaf certificate or of its `spiffe_id`, or every held SVID if neither can be read. The bundles and other SVIDs stay; without a picker, `svid()` fails if the selected SVID was dropped |
 | An empty JWT bundle map, or an empty value in it | `JwtSource` drops its bundles, or that trust domain's bundle |
 | `shutdown()`, or the last clone is dropped | Stop; reads fail from then on |
 
-The two empty-value rows remove trust because the Workload API forbids keeping previous values
+The empty-value rows remove trust or identity because the Workload API forbids keeping previous values
 after an empty one. `source.is_healthy()` says whether the source currently has usable
 material. The rustdoc of [`X509Source`](https://docs.rs/spiffe/latest/spiffe/struct.X509Source.html)
 and [`JwtSource`](https://docs.rs/spiffe/latest/spiffe/struct.JwtSource.html) has the details,
