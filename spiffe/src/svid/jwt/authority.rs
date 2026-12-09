@@ -114,9 +114,21 @@ fn validate_rsa(jwk: &Value) -> Result<(), JwtSvidError> {
         return Err(JwtSvidError::InvalidAuthorityMetadata("kty"));
     }
     let modulus = rsa_component(jwk, "n")?;
-    // Canonical encoding is shared policy; mathematical exponent validity is
-    // still checked by the backend. In particular, exponent 3 stays supported.
-    let _exponent = rsa_component(jwk, "e")?;
+    // The exponent must be an odd integer in [3, 2^33 - 1], the range the
+    // `rsa` and `aws-lc-rs` backends accept (exponent 3 stays supported).
+    // Shared policy, checked before any verifier runs: an exponent of 1
+    // makes every signature trivially forgeable, and a test verifier built
+    // on raw OpenSSL would otherwise accept it.
+    let exponent = rsa_component(jwk, "e")?;
+    if exponent.len() > 5 {
+        return Err(JwtSvidError::InvalidAuthorityKeyComponent("e"));
+    }
+    let value = exponent
+        .iter()
+        .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+    if value % 2 == 0 || !(3..=0x1_FFFF_FFFF).contains(&value) {
+        return Err(JwtSvidError::InvalidAuthorityKeyComponent("e"));
+    }
     let significant_first_bits = modulus
         .first()
         .and_then(|first| usize::try_from(8 - first.leading_zeros()).ok())

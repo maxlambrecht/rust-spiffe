@@ -464,6 +464,42 @@ mod tests {
             let mut jwk = row.jwk.clone();
             jwk["e"] = json!("Ax");
             verify(row, &jwk).unwrap_err();
+            // Exponent values outside the shared policy: even, 1, and anything
+            // above 2^33 - 1 (or longer than 5 bytes) are invalid key
+            // components, before any signature is examined.
+            let row = rows.iter().find(|r| r.name == "rsa_2048_RS256").unwrap();
+            for exponent in [
+                vec![2],                // even
+                vec![1],                // trivially forgeable
+                vec![2, 0, 0, 0, 0],    // 2^33, even
+                vec![2, 0, 0, 0, 1],    // 2^33 + 1, odd but above the bound
+                vec![1, 0, 0, 0, 0, 0], // 6 bytes, above the bound in any encoding
+            ] {
+                let mut jwk = row.jwk.clone();
+                jwk["e"] = json!(Base64UrlUnpadded::encode_string(&exponent));
+                assert!(
+                    matches!(
+                        verify(row, &jwk),
+                        Err(JwtSvidError::InvalidAuthorityKeyComponent("e"))
+                    ),
+                    "accepted exponent {exponent:?}"
+                );
+            }
+            // The odd upper bound 2^33 - 1 passes the exponent policy (the
+            // signature then fails: the authority key was replaced).
+            let mut jwk = row.jwk.clone();
+            jwk["e"] = json!(Base64UrlUnpadded::encode_string(&[
+                0x01, 0xFF, 0xFF, 0xFF, 0xFF
+            ]));
+            assert!(
+                matches!(
+                    verify(row, &jwk),
+                    Err(JwtSvidError::InvalidToken(
+                        error
+                    )) if error.kind() == spiffe::JwtVerificationErrorKind::InvalidSignature
+                ),
+                "2^33 - 1 must pass the exponent policy"
+            );
             let row = rows.iter().find(|r| r.name == "rsa_1024_RS256").unwrap();
             let n = Base64UrlUnpadded::decode_vec(row.jwk["n"].as_str().unwrap()).unwrap();
             let mut jwk = row.jwk.clone();

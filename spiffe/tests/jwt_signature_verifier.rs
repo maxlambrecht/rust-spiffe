@@ -478,6 +478,23 @@ mod tests {
             ),
             Err(JwtSvidError::AuthorityCurveMismatch(_))
         ));
+        // An RSA authority with exponent 1: the shared exponent policy rejects
+        // the key component. Exponent 1 makes every signature trivially
+        // forgeable, and a raw-OpenSSL verifier would otherwise accept
+        // forgeries under such a key.
+        let key = Rsa::generate(2048).unwrap();
+        let jwk = serde_json::json!({"kid":"k1", "kty":"RSA",
+            "n":b64(&key.n().to_vec()), "e":b64(&[1])});
+        let exponent_one = Fixture::new(PKey::from_rsa(key).unwrap(), &jwk);
+        assert!(matches!(
+            JwtSvid::parse_and_validate_with_verifier(
+                &unsigned_token(r#"{"alg":"RS256","kid":"k1"}"#, claims),
+                &exponent_one.bundles,
+                &["audience"],
+                &stub
+            ),
+            Err(JwtSvidError::InvalidAuthorityKeyComponent("e"))
+        ));
 
         assert_eq!(stub.calls.get(), 0, "verifier ran before a policy check");
     }
