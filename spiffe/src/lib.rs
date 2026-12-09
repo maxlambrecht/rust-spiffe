@@ -107,7 +107,8 @@
 // "logging" and "tracing" can both be enabled, causing logging to be unused.
 //
 // "workload-api" can be enabled without "x509-source" or "jwt-source", causing
-// arc-swap, fastrand, and tokio-util to be unused.
+// tokio-util to be unused. It stays a direct dependency to set the 0.7.5 floor
+// that tonic needs but does not declare.
 //
 // There are probably others.
 #![allow(
