@@ -184,26 +184,10 @@ impl SpiffeId {
             return Err(SpiffeIdError::Empty);
         }
 
-        let rest = strip_spiffe_scheme(id)?;
-
-        let (td, path) = match rest.find('/') {
-            Some(idx) => rest.split_at(idx),
-            None => (rest, ""),
-        };
-
-        if td.is_empty() {
-            return Err(SpiffeIdError::MissingTrustDomain);
-        }
-
-        // Normalize the trust domain to lowercase while validating allowed characters.
-        let canonical_td = normalize_trust_domain_to_lower(td)?;
-
-        if !path.is_empty() {
-            validate_path(path)?;
-        }
+        let (trust_domain, path) = parse_spiffe_id(id)?;
 
         Ok(Self {
-            trust_domain: TrustDomain { name: canonical_td },
+            trust_domain,
             path: path.to_string(),
         })
     }
@@ -361,17 +345,19 @@ impl TrustDomain {
     ///
     /// # Arguments
     ///
-    /// * `id_or_name` - Name of a trust domain, it also can be a SPIFFE ID string from which the domain name
-    ///   is extracted.
+    /// * `id_or_name` - Name of a trust domain, or a SPIFFE ID string whose trust domain is
+    ///   returned. A SPIFFE ID is validated whole, path included, as [`SpiffeId::new`] does.
     ///
     /// # Errors
     ///
     /// If the function cannot parse the input as a Trust domain, a [`SpiffeIdError`] variant will be returned.
+    /// For a SPIFFE ID string, it returns the error [`SpiffeId::new`] returns for the same
+    /// input, including for an invalid path or a trailing slash (`spiffe://example.org/`).
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use spiffe::TrustDomain;
+    /// ```
+    /// use spiffe::{SpiffeIdError, TrustDomain};
     ///
     /// let trust_domain = TrustDomain::new("domain.test").unwrap();
     /// assert_eq!("domain.test", trust_domain.to_string());
@@ -380,6 +366,11 @@ impl TrustDomain {
     /// let trust_domain = TrustDomain::new("spiffe://example.org/path").unwrap();
     /// assert_eq!("example.org", trust_domain.to_string());
     /// assert_eq!("spiffe://example.org", trust_domain.id_string());
+    ///
+    /// assert_eq!(
+    ///     TrustDomain::new("spiffe://example.org/../path"),
+    ///     Err(SpiffeIdError::DotSegment)
+    /// );
     /// ```
     pub fn new(id_or_name: impl AsRef<str>) -> Result<Self, SpiffeIdError> {
         let id_or_name = id_or_name.as_ref();
@@ -391,18 +382,10 @@ impl TrustDomain {
         // Any input containing `://` is treated as a `scheme://...` URI: we require
         // the scheme to be `spiffe` (ASCII case-insensitive) via `strip_spiffe_scheme`;
         // other schemes (e.g. `http://...`) yield [`SpiffeIdError::WrongScheme`].
+        // The whole SPIFFE ID is validated, path included, as `SpiffeId::new` does.
         if id_or_name.contains("://") {
-            let rest = strip_spiffe_scheme(id_or_name)?;
-
-            let td = rest.split_once('/').map_or(rest, |(td, _path)| td);
-
-            if td.is_empty() {
-                return Err(SpiffeIdError::MissingTrustDomain);
-            }
-
-            let name = normalize_trust_domain_to_lower(td)?;
-
-            return Ok(Self { name });
+            let (trust_domain, _path) = parse_spiffe_id(id_or_name)?;
+            return Ok(trust_domain);
         }
 
         if id_or_name.contains(":/") {
@@ -552,6 +535,31 @@ fn validate_path(path: &str) -> Result<(), SpiffeIdError> {
     }
 
     Ok(())
+}
+
+/// Parses a non-empty SPIFFE ID string into its trust domain and its path, which is
+/// empty or a valid SPIFFE ID path. Shared by [`SpiffeId::new`] and [`TrustDomain::new`],
+/// so both reject the same inputs with the same error.
+fn parse_spiffe_id(id: &str) -> Result<(TrustDomain, &str), SpiffeIdError> {
+    let rest = strip_spiffe_scheme(id)?;
+
+    let (td, path) = match rest.find('/') {
+        Some(idx) => rest.split_at(idx),
+        None => (rest, ""),
+    };
+
+    if td.is_empty() {
+        return Err(SpiffeIdError::MissingTrustDomain);
+    }
+
+    // Normalize the trust domain to lowercase while validating allowed characters.
+    let name = normalize_trust_domain_to_lower(td)?;
+
+    if !path.is_empty() {
+        validate_path(path)?;
+    }
+
+    Ok((TrustDomain { name }, path))
 }
 
 fn strip_spiffe_scheme(id: &str) -> Result<&str, SpiffeIdError> {
@@ -1013,6 +1021,101 @@ mod trust_domain_tests {
         from_uri_with_invalid_domain: ("spiffe:// domain.test", SpiffeIdError::BadTrustDomainChar),
         from_uri_with_empty_scheme: ("://domain.test", SpiffeIdError::WrongScheme),
         from_uri_with_empty_domain: ("spiffe:///path", SpiffeIdError::MissingTrustDomain),
+    }
+
+    /// Every string constructor of `TrustDomain`, so each case checks them all.
+    fn parse_all_ways(input: &str) -> [Result<TrustDomain, SpiffeIdError>; 5] {
+        [
+            TrustDomain::new(input),
+            TrustDomain::try_from(input),
+            TrustDomain::try_from(input.to_owned()),
+            TrustDomain::from_str(input),
+            input.parse::<TrustDomain>(),
+        ]
+    }
+
+    #[test]
+    fn test_spiffe_id_with_invalid_path_is_rejected_like_spiffe_id_new() {
+        for (input, expected) in [
+            ("spiffe://example.org/../..", SpiffeIdError::DotSegment),
+            ("spiffe://example.org/.", SpiffeIdError::DotSegment),
+            ("spiffe://example.org/a/..", SpiffeIdError::DotSegment),
+            (
+                "spiffe://example.org/%00",
+                SpiffeIdError::BadPathSegmentChar,
+            ),
+            (
+                "spiffe://example.org/a?x#y",
+                SpiffeIdError::BadPathSegmentChar,
+            ),
+            (
+                "spiffe://example.org/a#y",
+                SpiffeIdError::BadPathSegmentChar,
+            ),
+            (
+                "spiffe://example.org/%F0%9F%A4%AF",
+                SpiffeIdError::BadPathSegmentChar,
+            ),
+            (
+                "spiffe://example.org/caf\u{e9}",
+                SpiffeIdError::BadPathSegmentChar,
+            ),
+            (
+                "spiffe://example.org/a b",
+                SpiffeIdError::BadPathSegmentChar,
+            ),
+            ("spiffe://example.org/", SpiffeIdError::TrailingSlash),
+            ("spiffe://example.org/path/", SpiffeIdError::TrailingSlash),
+            ("SpIfFe://EXAMPLE.org/", SpiffeIdError::TrailingSlash),
+            ("spiffe://example.org//path", SpiffeIdError::EmptySegment),
+            ("spiffe://example.org/a//b", SpiffeIdError::EmptySegment),
+        ] {
+            assert_eq!(SpiffeId::new(input).unwrap_err(), expected, "{input:?}");
+            for result in parse_all_ways(input) {
+                assert_eq!(result.unwrap_err(), expected, "{input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_spiffe_id_errors_keep_their_precedence() {
+        // Scheme and trust domain are checked before the path, as in `SpiffeId::new`.
+        for (input, expected) in [
+            ("other://example.org/../..", SpiffeIdError::WrongScheme),
+            ("spiffe:/example.org/path", SpiffeIdError::WrongScheme),
+            ("spiffe://", SpiffeIdError::MissingTrustDomain),
+            ("spiffe:///../..", SpiffeIdError::MissingTrustDomain),
+            (
+                "spiffe://exa$mple.org/../..",
+                SpiffeIdError::BadTrustDomainChar,
+            ),
+            (
+                "spiffe://example.org:80/a//b",
+                SpiffeIdError::BadTrustDomainChar,
+            ),
+            ("spiffe://example.org?x", SpiffeIdError::BadTrustDomainChar),
+        ] {
+            assert_eq!(SpiffeId::new(input).unwrap_err(), expected, "{input:?}");
+            for result in parse_all_ways(input) {
+                assert_eq!(result.unwrap_err(), expected, "{input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_valid_spiffe_id_or_name_yields_its_trust_domain() {
+        for input in [
+            "example.org",
+            "EXAMPLE.org",
+            "spiffe://example.org",
+            "SpIfFe://Example.Org",
+            "spiffe://example.org/path",
+            "spiffe://example.org/a/b.c/-_/.../..a",
+        ] {
+            for result in parse_all_ways(input) {
+                assert_eq!(result.unwrap().as_str(), "example.org", "{input:?}");
+            }
+        }
     }
 
     #[test]

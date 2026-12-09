@@ -401,6 +401,7 @@ async fn x509_context_public_methods_require_pathless_bundle_keys() {
         ("FOREIGN.example", true),
         ("spiffe://foreign.example/service", false),
         ("SpIfFe://FOREIGN.example/", false),
+        ("spiffe://foreign.example/../service", false),
     ] {
         let mut response = x509();
         let bundle = response.svids.first().unwrap().bundle.clone();
@@ -531,6 +532,7 @@ async fn x509_bundle_public_methods_require_pathless_bundle_keys() {
         ("EXAMPLE.org", true),
         ("spiffe://example.org/service", false),
         ("SpIfFe://EXAMPLE.org/", false),
+        ("spiffe://example.org/../service", false),
     ] {
         let response = X509BundlesResponse {
             bundles: HashMap::from([(key.into(), x509().svids.remove(0).bundle)]),
@@ -1446,6 +1448,7 @@ async fn jwt_bundle_public_methods_require_pathless_bundle_keys() {
         ("EXAMPLE.org", true),
         ("spiffe://example.org/service", false),
         ("SpIfFe://EXAMPLE.org/", false),
+        ("spiffe://example.org/../service", false),
     ] {
         let response = JwtBundlesResponse {
             bundles: HashMap::from([(key.into(), br#"{"keys":[]}"#.to_vec().into())]),
