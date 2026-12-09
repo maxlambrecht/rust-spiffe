@@ -111,7 +111,7 @@ pub enum JwtVerificationErrorKind {
     ///
     /// Deprecated: offline verification no longer returns this kind. Both
     /// entry points report a wrong audience as
-    /// [`JwtSvidError::InvalidAudience`](super::JwtSvidError::InvalidAudience),
+    /// [`JwtSvidError::InvalidAudience`],
     /// like `WorkloadApiClient::validate_jwt_token`. The variant stays for
     /// this release so existing matches keep compiling.
     #[deprecated(
