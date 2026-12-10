@@ -10,7 +10,7 @@
 #![allow(unused_crate_dependencies, reason = "used in the library target")]
 
 use rustls::pki_types::ServerName;
-use spiffe::X509Source;
+use spiffe::{SpiffeId, X509Source};
 use spiffe_rustls::{
     authorizer, mtls_client, mtls_server, AuthorizationError, Authorizer, PeerContext,
 };
@@ -21,8 +21,10 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 #[derive(Clone, Copy, Debug)]
 enum Expected {
     Success,
-    ClientConnectFails,
-    ServerAcceptFails,
+    /// The client's authorizer denies the server.
+    ClientDeniesServer,
+    /// The server's authorizer denies the client.
+    ServerDeniesClient,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,19 +61,19 @@ async fn integration_mtls_matrix() -> Result<(), Box<dyn std::error::Error>> {
             name: "reject: client rejects server",
             client_authz: Authz::DenyAll,
             server_authz: Authz::Any,
-            expected: Expected::ClientConnectFails,
+            expected: Expected::ClientDeniesServer,
         },
         Case {
             name: "reject: server rejects client",
             client_authz: Authz::Any,
             server_authz: Authz::DenyAll,
-            expected: Expected::ServerAcceptFails,
+            expected: Expected::ServerDeniesClient,
         },
         Case {
             name: "reject: both reject",
             client_authz: Authz::DenyAll,
             server_authz: Authz::DenyAll,
-            expected: Expected::ClientConnectFails,
+            expected: Expected::ClientDeniesServer,
         },
         Case {
             name: "ok: exact SPIFFE ID allow-list on both ends",
@@ -96,6 +98,8 @@ async fn run_case(
     eprintln!("--- case: {} ---", case.name);
 
     let source = X509Source::new().await?;
+    // Both sides present the source's default SVID.
+    let peer_id = source.svid()?.spiffe_id().clone();
 
     let server_auth = make_authorizer(case.server_authz, allowed_ids)?;
     let client_auth = make_authorizer(case.client_authz, allowed_ids)?;
@@ -129,17 +133,30 @@ async fn run_case(
             server_res.expect(case.name);
         }
 
-        Expected::ClientConnectFails => {
-            client_res.expect_err(case.name);
+        Expected::ClientDeniesServer => {
+            assert_unauthorized(case.name, &client_res.expect_err(case.name), &peer_id);
         }
 
-        Expected::ServerAcceptFails => {
-            server_res.expect_err(case.name);
+        Expected::ServerDeniesClient => {
+            assert_unauthorized(case.name, &server_res.expect_err(case.name), &peer_id);
         }
     }
 
     source.shutdown().await.expect("shutdown X.509 source");
     Ok(())
+}
+
+/// Asserts that the handshake failed because the authorizer denied `expected`.
+fn assert_unauthorized(case: &str, error: &std::io::Error, expected: &SpiffeId) {
+    let tls = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+    assert!(
+        matches!(tls, Some(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)))
+            if matches!(other.0.downcast_ref::<spiffe_rustls::Error>(),
+                Some(spiffe_rustls::Error::UnauthorizedSpiffeId { spiffe_id, .. }) if spiffe_id == expected)),
+        "{case}: expected rejection of {expected}, got {error:?}",
+    );
 }
 
 #[derive(Clone)]
