@@ -243,8 +243,31 @@ jobs:
       - name: Test (feature lanes)
         run: make ${{ matrix.target }}
 
+  # Its own job so it runs in parallel with the spiffe-rustls unit tests, which
+  # were the slowest job with this step in them.
+  examples:
+    name: Examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: ./.github/actions/setup-env
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache project
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
       - name: Build examples
-        if: matrix.crate == 'spiffe-rustls'
         run: make examples
 
   integration:

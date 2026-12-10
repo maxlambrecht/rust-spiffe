@@ -216,10 +216,9 @@ Pull requests are checked using automated CI, including:
 
 `make ci` runs these checks locally, with the full feature matrix where CI uses
 reduced test lanes. It leaves out `make loom`, `make fuzz-check` and
-`make examples`, which CI runs on their own: `loom` in its own job,
-`fuzz-check` in the lint job and `examples` in the `spiffe-rustls` unit test
-job. `make ci` also needs a running SPIRE agent, the Rust 1.88 toolchain,
-`cargo-audit` and `cargo-deny`.
+`make examples`, which CI runs on their own: `loom` and `examples` in their own
+jobs, and `fuzz-check` in the lint job. `make ci` also needs a running SPIRE
+agent, the Rust 1.88 toolchain, `cargo-audit` and `cargo-deny`.
 
 Release checks additionally validate package contents and public API
 compatibility with `cargo-semver-checks`. They intentionally run at release time
