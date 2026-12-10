@@ -981,6 +981,32 @@ fn jwt_builtin_invalid_signature_keeps_backend_source() {
 }
 
 #[test]
+fn jwt_builtin_rejects_an_authority_jsonwebtoken_cannot_read() {
+    // The shared authority policy does not check `x5c`, so an otherwise valid
+    // ES256 key whose `x5c` is a string passes it, but `jsonwebtoken` cannot
+    // read it as a JWK. The built-in path fails closed for a correctly signed
+    // token.
+    let fixture = Fixture::es256();
+    let token = fixture.token(N + 600, None);
+    JwtSvid::parse_and_validate(&token, &fixture.bundles, &["audience"]).unwrap();
+
+    let trust_domain = TrustDomain::new("example.org").unwrap();
+    let bundle = fixture.bundles.get(&trust_domain).unwrap();
+    let authority = bundle.find_jwt_authority("k1").unwrap();
+    let mut jwk: serde_json::Value = serde_json::from_slice(authority.jwk_json()).unwrap();
+    jwk.as_object_mut()
+        .unwrap()
+        .insert("x5c".into(), serde_json::json!("not-an-array"));
+    let fixture = Fixture::new(fixture.key, &jwk);
+
+    let error = JwtSvid::parse_and_validate(&token, &fixture.bundles, &["audience"]).unwrap_err();
+    assert!(
+        matches!(error, JwtSvidError::InvalidAuthorityJwk(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn jwt_verification_supported_asymmetric_algorithms() {
     let rsa = Fixture::rsa();
     for alg in [
