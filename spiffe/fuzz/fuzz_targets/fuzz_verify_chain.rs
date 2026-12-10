@@ -14,6 +14,8 @@ use spiffe::{
     BundleSource as _, Certificate, TrustDomain, X509Bundle, X509BundleSet, X509SvidError,
 };
 use std::time::{Duration, UNIX_EPOCH};
+// The fuzz crate's dependencies are shared by every target.
+use base64ct as _;
 
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {

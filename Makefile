@@ -360,6 +360,10 @@ lint: fmt-check
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: clippy (dev lanes),clippy,$(SPIRE_API_DEV_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: clippy (dev lanes),clippy,$(RUSTLS_DEV_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_TOKIO_MANIFEST),spiffe-rustls-tokio: clippy (dev lanes),clippy,$(RUSTLS_TOKIO_DEV_FEATURES))
+	$(info ==> xtask: clippy)
+	$(CARGO) clippy $(LOCKED) --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+	$(info ==> spiffe-rustls-grpc-examples: clippy)
+	$(CARGO) clippy $(LOCKED) --manifest-path spiffe-rustls-grpc-examples/Cargo.toml --all-targets -- -D warnings
 
 build:
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: build (dev lanes),build,$(SPIFFE_DEV_FEATURES))

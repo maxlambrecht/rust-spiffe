@@ -75,9 +75,10 @@ fuzz-build: fuzz-setup
 		(cd "$${dir}" && cargo "+$${toolchain}" fuzz build "$${name}" --target "$${target}"); \
 	done
 
-# Compile every fuzz target on the current toolchain, without cargo-fuzz or
-# sanitizers. `--cfg fuzzing` enables the crate hooks the targets call, which
-# no other build compiles, so CI runs this on every pull request.
+# Compile and lint every fuzz target with clippy, warnings denied, on the
+# current toolchain, without cargo-fuzz or sanitizers. `--cfg fuzzing` enables
+# the crate hooks the targets call, which no other build compiles, so CI runs
+# this on every pull request.
 FUZZ_DIRS := $(sort $(foreach entry,$(FUZZ_TARGETS),$(firstword $(subst :, ,$(entry)))))
 
 .PHONY: fuzz-check
@@ -86,7 +87,7 @@ fuzz-check:
 	for dir in $(FUZZ_DIRS); do \
 		printf '%s\n' "==> check fuzz targets ($${dir})"; \
 		RUSTFLAGS='--cfg fuzzing' CARGO_TARGET_DIR='$(CURDIR)/target/fuzz-check' \
-			cargo check --locked --bins --manifest-path "$${dir}/Cargo.toml"; \
+			cargo clippy --locked --bins --manifest-path "$${dir}/Cargo.toml" -- -D warnings; \
 	done
 
 # Seed corpora from the test fixtures (see spiffe/fuzz/seed_corpus.py).

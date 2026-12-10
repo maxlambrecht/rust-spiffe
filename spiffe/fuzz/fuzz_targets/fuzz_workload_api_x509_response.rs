@@ -6,6 +6,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use spiffe::fuzzing::{x509_bundles_response, x509_svid_response};
+// The fuzz crate's dependencies are shared by every target.
+use base64ct as _;
+use webpki as _;
 
 /// Asserts two parser results agree: both fail, or both succeed with equal
 /// values. Errors aren't compared, because a response with several bad map
@@ -69,7 +72,10 @@ fuzz_target!(|data: &[u8]| {
             assert!(!targets.spiffe_ids.is_empty() || targets.held_svids);
         }
         if results.empty_bundle_targets.is_some() || results.empty_svid_targets.is_some() {
-            assert!(results.context_update.is_err());
+            results
+                .context_update
+                .as_ref()
+                .expect_err("a response with an empty value must be rejected");
         }
     }
 
