@@ -12,8 +12,8 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 
 - Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version))
 - `make` (for running the test suite)
-- `protoc` (to build `spiffe-rustls-grpc-examples`, which `make examples` and `make all`
-  include)
+- `protoc` (to build `spiffe-rustls-grpc-examples`, which `make lint`, `make examples`
+  and `make all` include)
 - SPIRE agent (for integration tests)
 
 ### Getting Started
@@ -205,8 +205,8 @@ This project follows **Conventional Commits** and **Conventional Pull Requests**
 
 Pull requests are checked using automated CI, including:
 
-* Formatting and linting, including a compile check of the fuzz targets
-  (`make fuzz-check`)
+* Formatting and linting, including `xtask`, the gRPC examples and the fuzz
+  targets (`make lint`, `make fuzz-check`)
 * Warning-free rustdoc for the published crates (`make doc-check`)
 * Unit and integration tests, and building the examples (`make examples`)
 * MSRV checks (`make msrv`)

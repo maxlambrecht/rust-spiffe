@@ -1,13 +1,11 @@
 #![no_main]
-#![expect(
-    clippy::indexing_slicing,
-    clippy::expect_used,
-    missing_docs,
-    reason = "fuzz target"
-)]
+#![expect(clippy::indexing_slicing, missing_docs, reason = "fuzz target")]
 
 use libfuzzer_sys::fuzz_target;
 use spiffe::X509Svid;
+// The fuzz crate's dependencies are shared by every target.
+use base64ct as _;
+use webpki as _;
 
 const VALID_CHAIN: &[u8] = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
 const VALID_KEY: &[u8] = include_bytes!("../../tests/testdata/svid/x509/1-key.der");

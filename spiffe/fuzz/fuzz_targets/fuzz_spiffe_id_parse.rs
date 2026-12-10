@@ -3,6 +3,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use spiffe::{SpiffeId, TrustDomain};
+// The fuzz crate's dependencies are shared by every target.
+use base64ct as _;
+use webpki as _;
 
 fuzz_target!(|data: &[u8]| {
     let s = String::from_utf8_lossy(data);
@@ -23,7 +26,7 @@ fuzz_target!(|data: &[u8]| {
 
         // Trust domain invariants.
         let td = id.trust_domain_name();
-        assert!(!td.is_empty());
+        assert_ne!(td, "");
         let td2 = TrustDomain::new(td).expect("trust domain name must re-parse");
         assert_eq!(td2.as_str(), td);
 

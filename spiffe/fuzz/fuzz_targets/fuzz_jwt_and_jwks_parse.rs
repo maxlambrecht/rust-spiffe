@@ -4,6 +4,8 @@
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use libfuzzer_sys::fuzz_target;
 use spiffe::{JwtBundle, JwtSvid, TrustDomain};
+// The fuzz crate's dependencies are shared by every target.
+use webpki as _;
 
 const VALID_HEADER: &[u8] = br#"{"alg":"ES256","kid":"fuzz-key","typ":"JWT"}"#;
 const VALID_CLAIMS: &[u8] =
