@@ -295,8 +295,12 @@ fn assert_agreement(anchors: &[Named], chains: Vec<Vec<Named>>) -> (usize, usize
     // the TLS material, so the verifiers reject with `NoBundle` before path
     // validation, while verify_chain validates against no anchors. Both reject;
     // only acceptance is compared.
-    let usable_bundle =
-        crate::material::roots_from_certs(&"example.org".try_into().unwrap(), &anchors).is_some();
+    let usable_bundle = crate::material::roots_from_certs(
+        &"example.org".try_into().unwrap(),
+        &anchors,
+        &mut crate::material::Diagnostics::default(),
+    )
+    .is_some();
     let (mut accepted, mut rejected) = (0, 0);
     for chain in chains {
         let names: Vec<&str> = chain.iter().map(|(name, _)| *name).collect();
@@ -390,8 +394,12 @@ fn peer_chain_errors_match_rustls() {
         vec![fixture!("root")],
         vec![fixture!("root"), fixture!("root-b")],
     ] {
-        let roots = crate::material::roots_from_certs(&"example.org".try_into().unwrap(), &anchors)
-            .unwrap();
+        let roots = crate::material::roots_from_certs(
+            &"example.org".try_into().unwrap(),
+            &anchors,
+            &mut crate::material::Diagnostics::default(),
+        )
+        .unwrap();
         let verifier = build_client_verifier(Arc::clone(roots.all()), &provider).unwrap();
         for chain in &chains {
             let names: Vec<&str> = chain.iter().map(|(name, _)| *name).collect();

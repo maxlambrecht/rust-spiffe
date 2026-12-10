@@ -3,7 +3,7 @@
 //! Compiled only with `--cfg fuzzing`, which `cargo fuzz` sets, so nothing here
 //! is part of the public API.
 
-use crate::material::{roots_from_certs, MaterialSnapshot};
+use crate::material::{roots_from_certs, Diagnostics, MaterialSnapshot};
 use crate::verifier::MaterialProvider;
 use crate::{authorizer, SpiffeClientCertVerifier, SpiffeServerCertVerifier, TrustDomainPolicy};
 use rustls::crypto::CryptoProvider;
@@ -38,7 +38,8 @@ pub fn verifiers(
     let roots_by_td: BTreeMap<_, _> = bundles
         .iter()
         .filter_map(|(trust_domain, authorities)| {
-            roots_from_certs(trust_domain, authorities).map(|roots| (trust_domain.clone(), roots))
+            roots_from_certs(trust_domain, authorities, &mut Diagnostics::default())
+                .map(|roots| (trust_domain.clone(), roots))
         })
         .collect();
     let material: Arc<dyn MaterialProvider> =
