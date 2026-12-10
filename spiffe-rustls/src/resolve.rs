@@ -1,12 +1,13 @@
 use crate::error::{Error, Result};
 use crate::material::{
     cert_chain_from_der_bytes, certified_key_from_chain_and_key, certs_from_der_bytes,
-    roots_from_certs, MaterialSnapshot,
+    roots_from_certs, Diagnostics, MaterialSnapshot,
 };
-use crate::prelude::{error, info, warn};
+use crate::prelude::{error, info};
 use rustls::crypto::CryptoProvider;
 use spiffe::x509_source::X509UpdateRejection;
 use spiffe::X509Source;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -48,11 +49,47 @@ struct MaterialState {
 struct Publisher {
     // `None` once the watcher has terminated: nothing is converted or published after.
     // Held while converting, so one revision is converted once, and publications
-    // only move forward. Nothing logs or runs caller code while it is held: a log
-    // subscriber may format a `TlsStatus`, which must never wait for this lock.
+    // only move forward. Nothing logs while it is held: a log subscriber may call
+    // `TlsStatus::current`, so conversion diagnostics are emitted after it is
+    // released. The key provider runs while it is held and may call into this
+    // publisher on the same thread, so a converting thread never waits for it (see
+    // `Converting`).
     tx: Mutex<Option<watch::Sender<Arc<MaterialState>>>>,
     live: AtomicBool,
     crypto: Arc<CryptoProvider>,
+}
+
+thread_local! {
+    static CONVERTING: Cell<*const Publisher> = const { Cell::new(std::ptr::null()) };
+}
+
+/// Marks the current thread as converting for a publisher, whose lock it holds,
+/// until dropped, also on unwind. An acquisition on that thread, from the key
+/// provider or a log subscriber, reports an unconverted revision as pending instead
+/// of converting, and `terminate` leaves closing the channel to the conversion.
+/// Neither waits for a publisher lock while this thread holds one.
+struct Converting(*const Publisher);
+
+impl Converting {
+    fn enter(publisher: &Publisher) -> Self {
+        Self(CONVERTING.replace(publisher))
+    }
+
+    /// Whether the current thread is converting for any publisher.
+    fn on_this_thread() -> bool {
+        !CONVERTING.get().is_null()
+    }
+
+    /// Whether the current thread is converting for `publisher`.
+    fn holds(publisher: &Publisher) -> bool {
+        std::ptr::eq(CONVERTING.get(), publisher)
+    }
+}
+
+impl Drop for Converting {
+    fn drop(&mut self) {
+        CONVERTING.set(self.0);
+    }
 }
 
 impl Publisher {
@@ -64,33 +101,52 @@ impl Publisher {
     /// Converts `material` for `source_revision` and publishes it, unless the applied
     /// revision is already at least as new. Returns the applied state, or `None` once
     /// the watcher has terminated.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the lock is held while converting, so concurrent conversions publish in order"
-    )]
     fn publish(
         &self,
         source_revision: u64,
         material: SourceMaterial,
     ) -> Option<Arc<MaterialState>> {
-        let published = {
-            let guard = self.lock();
-            let tx = guard.as_ref()?;
+        let mut diagnostics = Diagnostics::default();
+        let (published, terminated) = {
+            let mut guard = self.lock();
+            // Not live with a sender only after a `terminate` during a conversion
+            // that panicked.
+            let tx = guard
+                .as_ref()
+                .filter(|_| self.live.load(Ordering::Acquire))?;
             let applied = Arc::clone(&tx.borrow());
             if applied.source_revision >= source_revision {
                 return Some(applied);
             }
-            let material = build_material(material, source_revision + 1, &self.crypto)
-                .map(Arc::new)
-                .map_err(Arc::new);
+            let material = {
+                let _converting = Converting::enter(self);
+                build_material(
+                    material,
+                    source_revision + 1,
+                    &self.crypto,
+                    &mut diagnostics,
+                )
+            }
+            .map(Arc::new)
+            .map_err(Arc::new);
             let published = Arc::new(MaterialState {
                 source_revision,
                 material,
             });
             // Only wakes waiting tasks; it runs no caller code.
             tx.send_replace(Arc::clone(&published));
-            published
+            // A `terminate` during the conversion left the channel to close here.
+            let terminated = if self.live.load(Ordering::Acquire) {
+                None
+            } else {
+                guard.take()
+            };
+            (published, terminated)
         };
+        if let Some(tx) = terminated {
+            tx.send_modify(|_| {});
+        }
+        diagnostics.emit();
         if let Err(cause) = &published.material {
             error!("TLS material blocked at source revision {source_revision}: {cause}");
         }
@@ -100,6 +156,12 @@ impl Publisher {
     /// Ends refresh: later acquisitions neither convert nor publish. Notifies
     /// subscribers, then closes the channel.
     fn terminate(&self) {
+        if Converting::holds(self) {
+            // This thread holds the lock: `publish` closes the channel once the
+            // conversion is published.
+            self.live.store(false, Ordering::Release);
+            return;
+        }
         let tx = {
             let mut tx = self.lock();
             self.live.store(false, Ordering::Release);
@@ -213,6 +275,10 @@ impl TlsStatus {
     /// Like a TLS callback, it converts a source revision that the watcher has not
     /// converted yet, so the result is what a new handshake would get now. Such a
     /// conversion is published, so it notifies [`Self::changed`].
+    ///
+    /// A call made during a conversion on the same thread, for example from the
+    /// crypto provider's key loading, doesn't convert: it reports the revision as
+    /// pending.
     pub fn current(&self) -> TlsStatusSnapshot {
         self.snapshot(true)
     }
@@ -285,20 +351,23 @@ impl TlsStatus {
             // the observation: a concurrent conversion can only have published it or
             // a newer revision. Like the watcher, this converts while the watcher
             // lives, also a final revision first seen after the source closed. After
-            // the watcher terminates nothing converts, and the revision stays pending.
-            let published = if convert {
+            // the watcher terminates, or during a conversion on this thread, nothing
+            // converts, and the revision stays pending unless it, or a newer one, was
+            // published after `applied` was loaded.
+            let published = if convert && !Converting::on_this_thread() {
                 self.publisher.publish(source.revision, Ok(material))
             } else {
                 None
             };
-            let Some(published) = published else {
+            let applied = published.unwrap_or_else(|| self.rx.borrow().clone());
+            if applied.source_revision < source.revision {
                 let pending = Error::PendingRevision {
                     source_revision: source.revision,
                     applied_revision: applied.source_revision,
                 };
                 return (applied, Err(pending));
-            };
-            published
+            }
+            applied
         };
         if !refreshing && self.policy == TerminalSourcePolicy::FailClosed {
             return (applied, Err(Error::SourceClosed));
@@ -371,11 +440,15 @@ impl MaterialWatcher {
             return Err(Error::SourceClosed);
         }
         let revision = initial_source.revision;
-        let initial = Arc::new(build_material(
+        let mut diagnostics = Diagnostics::default();
+        let initial = build_material(
             initial_source.material,
             revision + 1,
             &crypto,
-        )?);
+            &mut diagnostics,
+        );
+        diagnostics.emit();
+        let initial = Arc::new(initial?);
         let (tx, rx) = watch::channel(Arc::new(MaterialState {
             source_revision: revision,
             material: Ok(initial),
@@ -468,10 +541,13 @@ impl X509MaterialSource for X509Source {
     }
 }
 
+/// Converts source material. Log events go to `diagnostics`, for the caller to emit
+/// once it no longer holds the publisher lock.
 fn build_material(
     material: SourceMaterial,
     generation: u64,
     crypto: &CryptoProvider,
+    diagnostics: &mut Diagnostics,
 ) -> Result<MaterialSnapshot> {
     let (svid, bundle_set) = material?;
     let cert_chain = cert_chain_from_der_bytes(
@@ -485,7 +561,7 @@ fn build_material(
     let mut roots_by_td = BTreeMap::new();
     for (trust_domain, bundle) in bundle_set.iter() {
         if bundle.authorities().is_empty() {
-            warn!("The bundle for trust domain {trust_domain} has no authorities; its peers are rejected");
+            diagnostics.warn(format_args!("The bundle for trust domain {trust_domain} has no authorities; its peers are rejected"));
             continue;
         }
         let root_certs = certs_from_der_bytes(
@@ -494,10 +570,12 @@ fn build_material(
                 .iter()
                 .map(spiffe::cert::Certificate::as_bytes),
         );
-        if let Some(roots) = roots_from_certs(trust_domain, &root_certs) {
+        if let Some(roots) = roots_from_certs(trust_domain, &root_certs, diagnostics) {
             roots_by_td.insert(trust_domain.clone(), roots);
         } else {
-            warn!("No authority in the bundle for trust domain {trust_domain} can anchor a path");
+            diagnostics.warn(format_args!(
+                "No authority in the bundle for trust domain {trust_domain} can anchor a path"
+            ));
         }
     }
     // An empty local bundle is what `X509Source` holds after a response whose SVID had an
@@ -698,8 +776,13 @@ mod tests {
             Some(Arc::new(make_bundle(td.clone()))),
         );
 
-        let mat =
-            build_material(src.observe().material, 1, &crate::crypto::test_provider()).unwrap();
+        let mat = build_material(
+            src.observe().material,
+            1,
+            &crate::crypto::test_provider(),
+            &mut Diagnostics::default(),
+        )
+        .unwrap();
 
         assert_ne!(mat.certified_key.cert, []);
         assert!(!mat.roots_by_td.is_empty());
@@ -713,8 +796,13 @@ mod tests {
         let td = TrustDomain::new("example.org").unwrap();
         let src = FakeSource::new(None, Some(Arc::new(make_bundle(td))));
 
-        let err =
-            build_material(src.observe().material, 1, &crate::crypto::test_provider()).unwrap_err();
+        let err = build_material(
+            src.observe().material,
+            1,
+            &crate::crypto::test_provider(),
+            &mut Diagnostics::default(),
+        )
+        .unwrap_err();
         assert!(matches!(
             err,
             Error::Source(spiffe::x509_source::X509SourceError::NoSuitableSvid)
@@ -727,8 +815,13 @@ mod tests {
 
         let src = FakeSource::new(Some(Arc::new(make_svid())), None);
 
-        let err =
-            build_material(src.observe().material, 1, &crate::crypto::test_provider()).unwrap_err();
+        let err = build_material(
+            src.observe().material,
+            1,
+            &crate::crypto::test_provider(),
+            &mut Diagnostics::default(),
+        )
+        .unwrap_err();
         assert!(matches!(err, Error::NoUsableRootStores));
     }
 
@@ -879,7 +972,12 @@ mod tests {
     #[test]
     fn roots_from_bundle_der_builds_store() {
         let certs = certs_from_der_bytes([fixture_ca_der()]);
-        let store = roots_from_certs(&TrustDomain::new("example.org").unwrap(), &certs).unwrap();
+        let store = roots_from_certs(
+            &TrustDomain::new("example.org").unwrap(),
+            &certs,
+            &mut Diagnostics::default(),
+        )
+        .unwrap();
         assert!(!store.all().is_empty());
     }
 
@@ -1576,6 +1674,338 @@ mod tests {
             .roots_by_td
             .contains_key(&TrustDomain::new("example.org").unwrap()));
         assert!(status.current().is_available());
+    }
+
+    #[test]
+    fn a_revision_published_before_the_watcher_terminated_serves_a_stale_acquisition() {
+        ensure_provider();
+        for policy in [
+            TerminalSourcePolicy::RetainFinal,
+            TerminalSourcePolicy::FailClosed,
+        ] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let src = Arc::new(make_fake_source());
+            let watcher = {
+                let _entered = runtime.enter();
+                MaterialWatcher::spawn_watching(
+                    Arc::clone(&src),
+                    policy,
+                    crate::crypto::test_provider(),
+                )
+                .unwrap()
+            };
+            let status = watcher.status();
+            // An acquisition loads applied revision 0. Before it observes the source,
+            // the source closes at revision 1, and the watcher publishes revision 1
+            // and terminates.
+            let stale = status.rx.borrow().clone();
+            src.notify_update();
+            src.close_updates();
+            let published = status.publisher.publish(1, src.observe().material);
+            assert_eq!(published.unwrap().source_revision, 1);
+            status.publisher.terminate();
+
+            let source = src.observe();
+            let refreshing = status.publisher.live.load(Ordering::Acquire) && !source.closed;
+            let (applied, result) = status.acquire_from(stale, source, refreshing, true);
+            assert_eq!(applied.source_revision, 1);
+            if policy == TerminalSourcePolicy::RetainFinal {
+                assert_eq!(result.unwrap().generation, 2);
+            } else {
+                assert!(matches!(result, Err(Error::SourceClosed)), "got {result:?}");
+            }
+        }
+    }
+
+    /// Runs `acquire` on its own thread, so a deadlock fails the test instead of
+    /// hanging it, and returns its result with `runtime`.
+    fn without_deadlock<T: Send + 'static>(
+        runtime: tokio::runtime::Runtime,
+        acquire: impl FnOnce() -> T + Send + 'static,
+    ) -> (T, tokio::runtime::Runtime) {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(acquire()).unwrap());
+        let Ok(result) = finished.recv_timeout(std::time::Duration::from_secs(10)) else {
+            #[expect(
+                clippy::mem_forget,
+                reason = "dropping the runtime would terminate the watcher, which waits for \
+                          the lock the deadlocked thread holds"
+            )]
+            std::mem::forget(runtime);
+            panic!("the acquisition deadlocked");
+        };
+        (result, runtime)
+    }
+
+    /// Reads the TLS status while loading a key, once the status is set.
+    #[derive(Debug)]
+    struct StatusReadingKeys {
+        status: std::sync::OnceLock<TlsStatus>,
+        snapshot: Mutex<Option<TlsStatusSnapshot>>,
+    }
+    impl rustls::crypto::KeyProvider for StatusReadingKeys {
+        fn load_private_key(
+            &self,
+            key_der: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> std::result::Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            if let Some(status) = self.status.get() {
+                let snapshot = status.current();
+                *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
+            }
+            crate::crypto::test_provider()
+                .key_provider
+                .load_private_key(key_der)
+        }
+    }
+
+    #[test]
+    fn a_key_provider_reading_the_status_during_a_conversion_finds_it_pending() {
+        static KEYS: StatusReadingKeys = StatusReadingKeys {
+            status: std::sync::OnceLock::new(),
+            snapshot: Mutex::new(None),
+        };
+        ensure_provider();
+        let provider = Arc::new(CryptoProvider {
+            key_provider: &KEYS,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        });
+        // The watcher never runs, so the acquisition below converts revision 1.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let src = Arc::new(make_fake_source());
+        let watcher = {
+            let _entered = runtime.enter();
+            MaterialWatcher::spawn_watching(
+                Arc::clone(&src),
+                TerminalSourcePolicy::FailClosed,
+                provider,
+            )
+            .unwrap()
+        };
+        KEYS.status.set(watcher.status()).unwrap();
+        src.notify_update();
+
+        let acquiring = watcher.clone();
+        let (generation, _runtime) =
+            without_deadlock(runtime, move || acquiring.current().map(|m| m.generation));
+        assert_eq!(generation.unwrap(), 2);
+        let snapshot = KEYS.snapshot.lock().unwrap().take();
+        let snapshot = snapshot.expect("the key provider read the status");
+        assert!(snapshot.is_refreshing());
+        assert!(
+            matches!(
+                snapshot.error(),
+                Some(Error::PendingRevision {
+                    source_revision: 1,
+                    applied_revision: 0,
+                    ..
+                })
+            ),
+            "{snapshot:?}"
+        );
+        let current = watcher.status().current();
+        assert_eq!(current.applied_revision(), 1);
+        assert!(current.is_available());
+    }
+
+    /// Drops the watcher it holds while loading a key, ending refresh from inside
+    /// the conversion.
+    #[derive(Debug)]
+    struct WatcherDroppingKeys {
+        watcher: Mutex<Option<MaterialWatcher>>,
+    }
+    impl rustls::crypto::KeyProvider for WatcherDroppingKeys {
+        fn load_private_key(
+            &self,
+            key_der: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> std::result::Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            let watcher = self
+                .watcher
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            drop(watcher);
+            crate::crypto::test_provider()
+                .key_provider
+                .load_private_key(key_der)
+        }
+    }
+
+    #[test]
+    fn terminating_during_a_conversion_publishes_it_then_ends_refresh() {
+        static KEYS: WatcherDroppingKeys = WatcherDroppingKeys {
+            watcher: Mutex::new(None),
+        };
+        ensure_provider();
+        let provider = Arc::new(CryptoProvider {
+            key_provider: &KEYS,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        });
+        // The watcher never runs, so the status read below converts revision 1.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let src = Arc::new(make_fake_source());
+        let watcher = {
+            let _entered = runtime.enter();
+            MaterialWatcher::spawn_watching(
+                Arc::clone(&src),
+                TerminalSourcePolicy::RetainFinal,
+                provider,
+            )
+            .unwrap()
+        };
+        let status = watcher.status();
+        // The key provider holds the last watcher handle and drops it while
+        // converting revision 1.
+        *KEYS.watcher.lock().unwrap() = Some(watcher);
+        src.notify_update();
+
+        let reading = status.clone();
+        let (converted, _runtime) = without_deadlock(runtime, move || reading.current());
+        assert_eq!(converted.applied_revision(), 1);
+        assert!(converted.is_available());
+        let current = status.current();
+        assert!(!current.is_refreshing());
+        assert_eq!(current.applied_revision(), 1);
+        assert!(current.is_available());
+        // The conversion closed the channel after publishing.
+        status.rx.has_changed().unwrap_err();
+        src.notify_update();
+        assert!(matches!(
+            status.current().error(),
+            Some(Error::PendingRevision {
+                source_revision: 2,
+                applied_revision: 1,
+                ..
+            })
+        ));
+    }
+
+    /// Records every event and, at the first one, reads the TLS status on the
+    /// emitting thread, as a subscriber that reports it would.
+    #[cfg(feature = "tracing")]
+    struct StatusReportingSubscriber {
+        status: TlsStatus,
+        read: AtomicBool,
+        snapshot: Mutex<Option<TlsStatusSnapshot>>,
+        events: Mutex<Vec<(tracing::Level, String)>>,
+    }
+
+    #[cfg(feature = "tracing")]
+    impl tracing::Subscriber for StatusReportingSubscriber {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.events
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), message.0));
+            if !self.read.swap(true, Ordering::SeqCst) {
+                let snapshot = self.status.current();
+                *self.snapshot.lock().unwrap() = Some(snapshot);
+            }
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[cfg(feature = "tracing")]
+    #[test]
+    fn a_log_subscriber_can_read_the_status_while_a_revision_converts() {
+        ensure_provider();
+        // The watcher never runs, so the acquisition below converts revision 1.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let src = Arc::new(make_fake_source());
+        let watcher = {
+            let _entered = runtime.enter();
+            MaterialWatcher::spawn_watching(
+                Arc::clone(&src),
+                TerminalSourcePolicy::FailClosed,
+                crate::crypto::test_provider(),
+            )
+            .unwrap()
+        };
+        // Revision 1 adds a bundle with no authorities, so its conversion also warns.
+        let foreign = TrustDomain::new("foreign.example").unwrap();
+        src.material
+            .lock()
+            .unwrap()
+            .2
+            .add_bundle(spiffe::X509Bundle::new(foreign));
+        src.notify_update();
+        let subscriber = Arc::new(StatusReportingSubscriber {
+            status: watcher.status(),
+            read: AtomicBool::new(false),
+            snapshot: Mutex::new(None),
+            events: Mutex::new(Vec::new()),
+        });
+
+        // With one registered dispatcher, tracing takes the interest of a callsite
+        // first hit on another test's thread from that thread's default, which
+        // disables it everywhere. With two, each event asks the current thread's.
+        let _second_dispatcher =
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+
+        let acquiring = watcher.clone();
+        let reporting = Arc::clone(&subscriber);
+        let (generation, _runtime) = without_deadlock(runtime, move || {
+            tracing::subscriber::with_default(reporting, || {
+                acquiring.current().map(|material| material.generation)
+            })
+        });
+        assert_eq!(generation.unwrap(), 2);
+
+        let snapshot = subscriber.snapshot.lock().unwrap().take();
+        let snapshot = snapshot.expect("the conversion logged");
+        assert_eq!(snapshot.source_revision(), 1);
+        assert_eq!(snapshot.applied_revision(), 1);
+        assert!(snapshot.is_available());
+        assert_eq!(watcher.status().current().applied_revision(), 1);
+        let events = std::mem::take(&mut *subscriber.events.lock().unwrap());
+        assert!(
+            events.contains(&(
+                tracing::Level::WARN,
+                "The bundle for trust domain foreign.example has no authorities; its peers \
+                 are rejected"
+                    .to_owned()
+            )),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&(
+                tracing::Level::DEBUG,
+                "trust domain example.org: loaded 1 bundle authorities as trust anchors, \
+                 skipped 0"
+                    .to_owned()
+            )),
+            "{events:?}"
+        );
     }
 
     #[test]

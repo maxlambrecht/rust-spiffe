@@ -1760,6 +1760,7 @@ mod tests {
         crate::material::roots_from_certs(
             &TrustDomain::new("example.org").unwrap(),
             &[CertificateDer::from(fixture_ca_der().to_vec())],
+            &mut crate::material::Diagnostics::default(),
         )
         .expect("fixture CA must parse")
     }
@@ -1768,6 +1769,7 @@ mod tests {
         crate::material::roots_from_certs(
             &TrustDomain::new("example.org").unwrap(),
             &[CertificateDer::from(fixture_pathless_ca_der().to_vec())],
+            &mut crate::material::Diagnostics::default(),
         )
         .expect("pathless fixture CA must parse")
     }
@@ -1783,6 +1785,7 @@ mod tests {
         crate::material::roots_from_certs(
             &TrustDomain::new("example.org").unwrap(),
             &[CertificateDer::from(fixture_ca_uri_only_der().to_vec())],
+            &mut crate::material::Diagnostics::default(),
         )
         .expect("fixture CA must parse")
     }

@@ -158,10 +158,14 @@ impl MaterialProvider for StaticMaterial {
 /// Builds the snapshot's roots as the material watcher does, so a bundle
 /// without a usable authority leaves the trust domain out.
 fn material(anchors: &[CertificateDer<'static>], domain: &str) -> Arc<dyn MaterialProvider> {
-    let roots_by_td = crate::material::roots_from_certs(&domain.try_into().unwrap(), anchors)
-        .map(|roots| (domain.try_into().unwrap(), roots))
-        .into_iter()
-        .collect();
+    let roots_by_td = crate::material::roots_from_certs(
+        &domain.try_into().unwrap(),
+        anchors,
+        &mut crate::material::Diagnostics::default(),
+    )
+    .map(|roots| (domain.try_into().unwrap(), roots))
+    .into_iter()
+    .collect();
     Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
         generation: 0,
         certified_key: key(vec![fixture!("leaf-direct")]),
@@ -513,8 +517,12 @@ fn permitted_alternative_cannot_use_another_domains_bundle() {
     let mut snapshot = (*provider.current_material().unwrap()).clone();
     snapshot.roots_by_td.insert(
         "other.org".try_into().unwrap(),
-        crate::material::roots_from_certs(&"other.org".try_into().unwrap(), &[fixture!("root-b")])
-            .unwrap(),
+        crate::material::roots_from_certs(
+            &"other.org".try_into().unwrap(),
+            &[fixture!("root-b")],
+            &mut crate::material::Diagnostics::default(),
+        )
+        .unwrap(),
     );
     let provider: Arc<dyn MaterialProvider> = Arc::new(StaticMaterial(Arc::new(snapshot)));
     for role in ROLES {

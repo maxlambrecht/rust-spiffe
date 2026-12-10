@@ -1,5 +1,5 @@
 use crate::error::{CertifiedKeyError, Error, Result};
-use crate::prelude::debug;
+use crate::prelude::{debug, warn};
 use crate::verifier::{trust_anchor_constraints, AnchorConstraints};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, TrustAnchor, UnixTime};
@@ -132,41 +132,82 @@ impl<'a> Anchors<'a> {
     }
 }
 
+/// Log events recorded while building material, emitted later with [`Self::emit`].
+///
+/// The material watcher builds material while holding a lock that
+/// `TlsStatus::current` takes, so a log subscriber that reads the status must not
+/// run until the lock is released.
+#[derive(Debug, Default)]
+pub(crate) struct Diagnostics(Vec<(DiagnosticLevel, String)>);
+
+#[derive(Debug)]
+enum DiagnosticLevel {
+    Debug,
+    Warn,
+}
+
+impl Diagnostics {
+    pub(crate) fn debug(&mut self, message: std::fmt::Arguments<'_>) {
+        self.0.push((DiagnosticLevel::Debug, message.to_string()));
+    }
+
+    pub(crate) fn warn(&mut self, message: std::fmt::Arguments<'_>) {
+        self.0.push((DiagnosticLevel::Warn, message.to_string()));
+    }
+
+    /// Logs the recorded events in order.
+    pub(crate) fn emit(self) {
+        for (level, message) in self.0 {
+            match level {
+                DiagnosticLevel::Debug => {
+                    debug!("{message}");
+                }
+                DiagnosticLevel::Warn => {
+                    warn!("{message}");
+                }
+            }
+        }
+    }
+}
+
 /// Builds the trust anchors of a trust domain's bundle from its DER-encoded
 /// authorities.
 ///
 /// An authority that may not anchor a path at any time (see
 /// [`trust_anchor_constraints`]) or that rustls cannot parse is skipped and
-/// logged with the trust domain and the reason. Returns `None` if no authority
-/// is left.
+/// recorded in `diagnostics` with the trust domain and the reason. Returns `None`
+/// if no authority is left.
 pub(crate) fn roots_from_certs(
     trust_domain: &TrustDomain,
     certs: &[CertificateDer<'static>],
+    diagnostics: &mut Diagnostics,
 ) -> Option<Arc<TrustAnchors>> {
     let mut store = RootCertStore::empty();
     let mut constraints = Vec::with_capacity(certs.len());
     for (index, cert) in certs.iter().enumerate() {
         match trust_anchor_constraints(cert) {
             Err(reason) => {
-                debug!("trust domain {trust_domain}: bundle authority {index} skipped: {reason}");
+                diagnostics.debug(format_args!(
+                    "trust domain {trust_domain}: bundle authority {index} skipped: {reason}"
+                ));
             }
             Ok(anchor_constraints) => {
                 if store.add(cert.clone()).is_ok() {
                     constraints.push(anchor_constraints);
                 } else {
-                    debug!(
+                    diagnostics.debug(format_args!(
                         "trust domain {trust_domain}: bundle authority {index} skipped: rustls cannot use it as a trust anchor"
-                    );
+                    ));
                 }
             }
         }
     }
 
-    debug!(
+    diagnostics.debug(format_args!(
         "trust domain {trust_domain}: loaded {} bundle authorities as trust anchors, skipped {}",
         constraints.len(),
         certs.len().saturating_sub(constraints.len())
-    );
+    ));
 
     (!store.is_empty()).then(|| {
         Arc::new(TrustAnchors {
