@@ -91,7 +91,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///
 /// With `spiffe-rustls-tokio`, the `rustls::Error` is the payload of its
 /// `Error::Rustls`.
-#[expect(clippy::error_impl_error, reason = "unfortunate public API")]
+#[expect(
+    clippy::error_impl_error,
+    reason = "the crate's error type is `Error`, used as `spiffe_rustls::Error` like `rustls::Error`"
+)]
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
