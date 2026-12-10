@@ -167,7 +167,23 @@ pub fn peer_spiffe_id(peer_certs: &[CertificateDer<'_>]) -> Result<SpiffeId> {
     let [leaf, ..] = peer_certs else {
         return Err(Error::MissingSpiffeId);
     };
-    extract_spiffe_id_with_cache(leaf, None)
+    spiffe_id_from_leaf(leaf)
+}
+
+/// Reads the SPIFFE ID from a leaf certificate, without the leaf check.
+fn spiffe_id_from_leaf(leaf: &CertificateDer<'_>) -> Result<SpiffeId> {
+    spiffe::cert::spiffe_id_from_der(leaf.as_ref()).map_err(|e| {
+        use spiffe::cert::error::CertificateError as CE;
+        match e {
+            CE::MissingX509Extension(oid)
+                if oid.as_str() == oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME.to_id_string() =>
+            {
+                Error::MissingSpiffeId
+            }
+            CE::MissingSpiffeId => Error::MissingSpiffeId,
+            _ => Error::CertParse(CertParseError::new(e)),
+        }
+    })
 }
 
 /// Looks up, or parses and caches, the SPIFFE ID and leaf check for a certificate.
@@ -188,18 +204,7 @@ fn lookup_or_parse_leaf(
         }
     }
 
-    let spiffe_id = spiffe::cert::spiffe_id_from_der(leaf.as_ref()).map_err(|e| {
-        use spiffe::cert::error::CertificateError as CE;
-        match e {
-            CE::MissingX509Extension(oid)
-                if oid.as_str() == oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME.to_id_string() =>
-            {
-                Error::MissingSpiffeId
-            }
-            CE::MissingSpiffeId => Error::MissingSpiffeId,
-            _ => Error::CertParse(CertParseError::new(e)),
-        }
-    })?;
+    let spiffe_id = spiffe_id_from_leaf(leaf)?;
 
     let leaf_check = leaf_constraint_check(leaf, &spiffe_id);
     let cached = CachedLeaf {
@@ -2061,6 +2066,27 @@ mod tests {
             peer_spiffe_id(&[garbage]),
             Err(Error::CertParse(_))
         ));
+    }
+
+    #[test]
+    fn peer_spiffe_id_does_not_check_leaf_constraints() {
+        // Each leaf fails `leaf_constraint_check` but carries a valid SPIFFE ID.
+        for (leaf, expected) in [
+            (cert_ca_with_spiffe_signing(), "spiffe://example.org/signer"),
+            (cert_with_pathless_spiffe_id(), "spiffe://example.org"),
+            (
+                cert_with_spiffe_no_key_usage(),
+                "spiffe://example.org/service",
+            ),
+            (
+                cert_with_spiffe_no_digital_signature(),
+                "spiffe://example.org/service",
+            ),
+        ] {
+            let id = SpiffeId::new(expected).unwrap();
+            leaf_constraint_check(&leaf, &id).unwrap_err();
+            assert_eq!(peer_spiffe_id(&[leaf]).unwrap(), id);
+        }
     }
 
     #[test]
