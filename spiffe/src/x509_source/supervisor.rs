@@ -929,6 +929,76 @@ mod tests {
         source.shutdown().await.unwrap();
     }
 
+    /// Starts a source on a valid response, then serves `rejected` on every later call, and
+    /// checks that each one is recorded as a rejected update with `reason`, not a stream
+    /// error, and leaves the held material in place.
+    async fn assert_update_rejected(rejected: X509svidResponse, reason: X509UpdateRejection) {
+        let authority = include_bytes!("../../tests/testdata/bundle/x509/cert1.der");
+        let mut stepped = Stepped::start(vec![x509_svid_response(authority), rejected], None).await;
+        let initial = stepped.source.state();
+        let held_ctx = initial.context().unwrap();
+        let held_svid = initial.svid().unwrap();
+        let updates = stepped.source.updated();
+
+        for count in [1, 2] {
+            stepped.permits.add_permits(1);
+            assert_eq!(
+                watchdog(stepped.errors.recv()).await,
+                Some(MetricsErrorKind::UpdateRejected)
+            );
+            let state = stepped.source.state();
+            assert_eq!(state.last_rejection(), Some(reason));
+            assert_eq!(state.consecutive_rejections(), count);
+            assert_eq!(state.revision(), initial.revision());
+            assert_eq!(updates.last(), 0);
+            assert!(state.withdrawal().is_none());
+            assert!(Arc::ptr_eq(&state.context().unwrap(), &held_ctx));
+            assert!(Arc::ptr_eq(&state.svid().unwrap(), &held_svid));
+        }
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    /// A valid response with one federated bundle, `value`, under `key`.
+    fn with_federated_bundle(key: &str, value: &[u8]) -> X509svidResponse {
+        let mut response =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        response
+            .federated_bundles
+            .insert(key.into(), value.to_vec().into());
+        response
+    }
+
+    #[tokio::test]
+    async fn update_with_a_federated_bundle_key_with_a_path_is_rejected() {
+        let federated_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
+        assert_update_rejected(
+            with_federated_bundle("spiffe://federated.example.org/path", federated_authority),
+            X509UpdateRejection::InvalidResponseField {
+                field: "X509SVIDResponse.federated_bundles",
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn update_with_a_bundle_that_is_not_der_is_rejected() {
+        assert_update_rejected(
+            with_federated_bundle("federated.example.org", b"not DER"),
+            X509UpdateRejection::InvalidBundle,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn update_with_a_bundle_key_that_is_not_a_trust_domain_is_rejected() {
+        let federated_authority = include_bytes!("../../tests/testdata/bundle/x509/cert2.der");
+        assert_update_rejected(
+            with_federated_bundle("federated example.org", federated_authority),
+            X509UpdateRejection::InvalidTrustDomain,
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn empty_local_bundle_response_drops_local_trust_until_accepted() {
         use crate::x509_source::X509UpdateRejection;
