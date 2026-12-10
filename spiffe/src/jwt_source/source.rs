@@ -69,9 +69,9 @@ impl JwtSourceUpdates {
     ///
     /// This method will return an error if the source has been closed or
     /// the internal update task has terminated (e.g., due to shutdown or
-    /// an internal error). An update this handle has not seen yet is returned
-    /// first, including after the last source handle is dropped; the next call
-    /// returns the error.
+    /// an internal error). An update published before closure that this handle
+    /// has not seen yet is returned first, including after the last source handle
+    /// is dropped; the next call returns the error.
     ///
     /// # Errors
     ///
@@ -80,28 +80,40 @@ impl JwtSourceUpdates {
     /// - Explicit shutdown via [`JwtSource::shutdown`] or [`JwtSource::shutdown_with_timeout`]
     /// - Internal task termination (e.g., supervisor task panic)
     pub async fn changed(&mut self) -> Result<u64, JwtSourceError> {
+        self.changed_with(|| {}).await
+    }
+
+    // Runs `before_cancel_check` once nothing unseen was found, so tests can publish and
+    // close the source between that check and the cancellation check.
+    async fn changed_with(
+        &mut self,
+        before_cancel_check: impl FnOnce(),
+    ) -> Result<u64, JwtSourceError> {
         // `has_changed` fails once the sender is gone, even with an unseen sequence left.
         // `changed` still returns that sequence first, then fails on the next call.
-        if self.rx.has_changed().unwrap_or(true) {
-            self.rx
-                .changed()
-                .await
-                .map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
-            return Ok(*self.rx.borrow_and_update());
-        }
-
-        if self.shutdown.is_cancelled() {
-            return Err(JwtSourceError::Closed);
-        }
-
-        tokio::select! {
-            biased;
-            result = self.rx.changed() => {
-                result.map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
-                Ok(*self.rx.borrow_and_update())
+        if !self.rx.has_changed().unwrap_or(true) {
+            before_cancel_check();
+            if !self.shutdown.is_cancelled() {
+                tokio::select! {
+                    biased;
+                    result = self.rx.changed() => {
+                        result.map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
+                        return Ok(*self.rx.borrow_and_update());
+                    }
+                    () = self.shutdown.cancelled() => {}
+                }
             }
-            () = self.shutdown.cancelled() => Err(JwtSourceError::Closed),
+            // Closed. A sequence published before the closure may have arrived after the
+            // check above or the poll of `changed`; return it before reporting closure.
+            if !self.rx.has_changed().unwrap_or(true) {
+                return Err(JwtSourceError::Closed);
+            }
         }
+        self.rx
+            .changed()
+            .await
+            .map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
+        Ok(*self.rx.borrow_and_update())
     }
 
     /// Returns the last sequence number without waiting.
@@ -2098,6 +2110,31 @@ mod tests {
 
         assert_eq!(updates.last(), 1);
         assert_eq!(updates.changed().await.unwrap(), 1);
+        let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
+            .await
+            .expect("changed should return closed after the final update is observed");
+        assert!(matches!(result, Err(JwtSourceError::Closed)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_delivers_an_update_published_just_before_closure() {
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        let mut updates = source.updated();
+
+        // `changed` found nothing unseen; the source then publishes sequence 1 and closes.
+        let result = updates
+            .changed_with(|| {
+                source.inner.notify_update();
+                source.inner.cancel.cancel();
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 1);
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
             .await
             .expect("changed should return closed after the final update is observed");
