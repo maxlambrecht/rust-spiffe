@@ -80,6 +80,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// longer than a `pathLenConstraint` allows, is a `rustls-webpki` error whose type
 /// follows the `rustls-webpki` version. It is not part of this crate's API.
 ///
+/// A client whose own material is unavailable, for example while its source has
+/// no SVID for it, fails before any verifier runs: it offers no signature schemes,
+/// so the server rejects its `ClientHello` with
+/// `rustls::Error::InvalidMessage(InvalidMessage::NoSignatureSchemes)`, and the
+/// client gets `rustls::Error::AlertReceived(AlertDescription::DecodeError)`.
+/// Neither carries this error. Read the cause from the [`TlsStatus`](crate::TlsStatus)
+/// that `build_with_status` returns, with `status.current().error()`. This is the
+/// current behavior with `rustls` 0.23; it is not covered by the stability policy.
+///
 /// With `spiffe-rustls-tokio`, the `rustls::Error` is the payload of its
 /// `Error::Rustls`.
 #[expect(clippy::error_impl_error, reason = "unfortunate public API")]
