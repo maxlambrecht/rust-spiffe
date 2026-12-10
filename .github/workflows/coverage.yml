@@ -14,6 +14,10 @@ permissions:
 
 env:
   CARGO_LLVM_COV_VERSION: "0.9.1"
+  # spiffe's tests use the openssl crate with `vendored`, which compiles OpenSSL
+  # from source in every job that builds them. Link the runner's libssl-dev
+  # instead; local builds stay vendored.
+  OPENSSL_NO_VENDOR: "1"
 
 jobs:
   coverage:
