@@ -96,6 +96,9 @@ Deprecated items still work and are removed at the earliest in the next schedule
 - `X509Source` and `JwtSource` raise a `reconnect_backoff(min, max)` value below 1 ms to 1 ms when they are built. Before, a `min` below 1 ms, such as `Duration::ZERO` or `Duration::from_micros(500)`, made every reconnect delay zero whatever `max` was, so while the agent was down or kept failing the source reconnected in a tight loop, using a full core and flooding the agent socket. The delay now starts at 1 ms or more and grows to `max`.
 - Concurrent `JwtSource` JWT-SVID fetches that fail on the same Workload API client with a retryable error share one replacement client. Before, each fetch built its own replacement in turn, so after an agent restart N waiting fetches opened N new connections.
 - `X509SourceUpdates::changed` and `JwtSourceUpdates::changed` no longer return the same sequence number twice. When the source published an update while `changed()` was returning, it returned the new sequence number but left it unseen, so the next `changed()` returned it again at once, and a caller that reloads on each notification reloaded twice.
+- `X509SourceUpdates` and `JwtSourceUpdates` deliver a final update after the last source handle drops. Before, `changed()` returned `Closed` while `last()` already showed the unseen sequence number; it now returns that sequence number once, then `Closed`.
+- `X509SourceUpdates::wait_for` and `JwtSourceUpdates::wait_for` mark the sequence number seen when the predicate already holds for it. Before, the next `changed()` returned that same sequence number again at once.
+- `X509Source::state()` and `JwtSource::state()` no longer pair a closed source with an older snapshot. When the source published a new revision and closed while `state()` was reading, the result could report `is_closed()` with the revision before that publication.
 
 ### Security
 
