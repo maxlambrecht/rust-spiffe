@@ -1,4 +1,5 @@
-//! Peer leaf `BasicConstraints`: signed certificates, real TLS verification, and cache-hit regressions.
+//! Peer leaf `BasicConstraints`, `KeyUsage` and URI SANs: signed certificates, real TLS
+//! verification, and cache-hit regressions.
 
 use super::*;
 
@@ -8,6 +9,9 @@ enum Rejection {
     Ca,
     Malformed,
     KeyUsageEncoding,
+    KeyCertSign,
+    CrlSign,
+    MultipleUris,
     Domain,
     Unauthorized,
 }
@@ -40,6 +44,23 @@ fn assert_rejection(err: &rustls::Error, expected: Rejection) {
             assert_eq!(
                 source,
                 Some(&x509_parser::error::X509Error::InvalidExtensions)
+            );
+        }
+        (Rejection::KeyCertSign, Error::InvalidLeaf(reason)) => {
+            assert_eq!(reason.kind(), crate::InvalidLeafErrorKind::KeyCertSign);
+        }
+        (Rejection::CrlSign, Error::InvalidLeaf(reason)) => {
+            assert_eq!(reason.kind(), crate::InvalidLeafErrorKind::CrlSign);
+        }
+        (Rejection::MultipleUris, Error::CertParse(payload)) => {
+            let source = std::error::Error::source(payload)
+                .and_then(|source| source.downcast_ref::<spiffe::cert::error::CertificateError>());
+            assert!(
+                matches!(
+                    source,
+                    Some(spiffe::cert::error::CertificateError::MultipleUriSanEntries)
+                ),
+                "got {source:?}"
             );
         }
         (Rejection::Domain, Error::TrustDomainNotAllowed(domain)) => {
@@ -87,6 +108,11 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
                 Some(Rejection::KeyUsageEncoding),
             ),
             (fixture!("leaf-ca"), Some(Rejection::Ca)),
+            (fixture!("leaf-key-cert-sign"), Some(Rejection::KeyCertSign)),
+            (fixture!("leaf-crl-sign"), Some(Rejection::CrlSign)),
+            (fixture!("leaf-two-uris"), Some(Rejection::MultipleUris)),
+            // A DNS SAN next to the SPIFFE ID is allowed.
+            (fixture!("leaf-dns-san"), None),
             (
                 fixture!("leaf-malformed-basic-constraints"),
                 Some(Rejection::Malformed),

@@ -66,6 +66,10 @@ The peer leaf BasicConstraints controls `leaf-no-basic-constraints.der`, `leaf-c
 instead of the BC SEQUENCE. Apart from serial numbers and BC, they are equivalent
 to `leaf-basic-constraints.der` (including the matching key, issuer, and explicit
 serverAuth/clientAuth EKU). The positive control has cA=false.
+`leaf-key-cert-sign.der` and `leaf-crl-sign.der` keep cA=false and add keyCertSign
+or cRLSign to digitalSignature. `leaf-two-uris.der` adds a second URI SAN
+(`https://example.org/workload`) after the SPIFFE ID, and `leaf-dns-san.der` adds a
+DNS SAN instead, as the allowed control.
 
 Tests are in `src/verifier/issuer_key_usage_tests.rs` and its nested
 `leaf_basic_constraints_tests.rs`, `trust_anchor_tests.rs` and

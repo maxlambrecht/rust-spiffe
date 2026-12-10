@@ -71,7 +71,8 @@ def issue(label, subject, subject_key, issuer, issuer_key, *, ca=True,
     if ku is not None:
         builder = builder.add_extension(x509.UnrecognizedExtension(KU, ku), critical)
     if not ca:
-        names = [x509.UniformResourceIdentifier(uri)]
+        uris = [uri] if isinstance(uri, str) else uri
+        names = [x509.UniformResourceIdentifier(u) for u in uris]
         if dns is not None:
             names.append(x509.DNSName(dns))
         builder = builder.add_extension(x509.SubjectAlternativeName(names), False)
@@ -218,6 +219,19 @@ issue("leaf-ca", "leaf", leaf, "issuer", issuer,
       bc=b"\x30\x03\x01\x01\xff", **peer_leaf_options)
 issue("leaf-malformed-basic-constraints", "leaf", leaf, "issuer", issuer,
       bc=b"\x01\x01\x00", **peer_leaf_options)
+# Signing-capable KU bits on an otherwise valid peer leaf: digitalSignature
+# plus keyCertSign, or plus cRLSign.
+issue("leaf-key-cert-sign", "leaf", leaf, "issuer", issuer,
+      **dict(peer_leaf_options, ku=b"\x03\x02\x02\x84"))
+issue("leaf-crl-sign", "leaf", leaf, "issuer", issuer,
+      **dict(peer_leaf_options, ku=b"\x03\x02\x01\x82"))
+# The authorized SPIFFE ID plus a second URI SAN, and the allowed control with
+# a DNS SAN instead.
+issue("leaf-two-uris", "leaf", leaf, "issuer", issuer,
+      uri=["spiffe://example.org/workload", "https://example.org/workload"],
+      **peer_leaf_options)
+issue("leaf-dns-san", "leaf", leaf, "issuer", issuer,
+      dns="workload.example.org", **peer_leaf_options)
 issue("leaf-direct", "leaf", leaf, "root", root, **leaf_options)
 issue("leaf-below-self-issued", "leaf", leaf, "issuer", issuer_self_issued, **leaf_options)
 issue("leaf-expired", "leaf", leaf, "issuer", issuer,
