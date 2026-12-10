@@ -19,6 +19,10 @@ env:
   MSRV: 1.88.0
   # Enable backtraces for better error diagnostics
   RUST_BACKTRACE: "1"
+  # spiffe's tests use the openssl crate with `vendored`, which compiles OpenSSL
+  # from source in every job that builds them. Link the runner's libssl-dev
+  # instead; local builds stay vendored.
+  OPENSSL_NO_VENDOR: "1"
 
 jobs:
   fmt:
