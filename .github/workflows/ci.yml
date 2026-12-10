@@ -50,6 +50,11 @@ jobs:
     name: Lint (clippy)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Clippy lints change with every Rust release, and the workspace denies
+      # warnings, so pin the toolchain instead of following stable. To update,
+      # raise this version and fix what the new clippy reports in the same PR.
+      CLIPPY_TOOLCHAIN: 1.100.1
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,15 +68,25 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install the pinned clippy toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.CLIPPY_TOOLCHAIN }}
+          components: clippy, rustfmt
+
       - name: Cache project
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
 
       - name: Lint
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.CLIPPY_TOOLCHAIN }}
         run: make lint
 
       - name: Check fuzz targets
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.CLIPPY_TOOLCHAIN }}
         run: make fuzz-check
 
   docs:
