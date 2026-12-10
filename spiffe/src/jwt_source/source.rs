@@ -69,7 +69,9 @@ impl JwtSourceUpdates {
     ///
     /// This method will return an error if the source has been closed or
     /// the internal update task has terminated (e.g., due to shutdown or
-    /// an internal error).
+    /// an internal error). An update this handle has not seen yet is returned
+    /// first, including after the last source handle is dropped; the next call
+    /// returns the error.
     ///
     /// # Errors
     ///
@@ -78,7 +80,9 @@ impl JwtSourceUpdates {
     /// - Explicit shutdown via [`JwtSource::shutdown`] or [`JwtSource::shutdown_with_timeout`]
     /// - Internal task termination (e.g., supervisor task panic)
     pub async fn changed(&mut self) -> Result<u64, JwtSourceError> {
-        if self.rx.has_changed().unwrap_or(false) {
+        // `has_changed` fails once the sender is gone, even with an unseen sequence left.
+        // `changed` still returns that sequence first, then fails on the next call.
+        if self.rx.has_changed().unwrap_or(true) {
             self.rx
                 .changed()
                 .await
@@ -112,7 +116,8 @@ impl JwtSourceUpdates {
     ///
     /// This method first checks whether the source is closed, then checks the
     /// current sequence number; if the predicate is already satisfied, it returns
-    /// immediately without waiting. Otherwise, it repeatedly calls `changed()`
+    /// immediately without waiting and marks that sequence number seen, so the next
+    /// `changed()` waits for a newer one. Otherwise, it repeatedly calls `changed()`
     /// until the predicate returns `true`.
     ///
     /// # Errors
@@ -126,7 +131,7 @@ impl JwtSourceUpdates {
             return Err(JwtSourceError::Closed);
         }
 
-        let current = self.last();
+        let current = *self.rx.borrow_and_update();
         if f(&current) {
             return Ok(current);
         }
@@ -583,11 +588,29 @@ impl JwtSource {
     }
 
     /// Acquires a coherent bundle permission/revision observation, including final state.
+    /// On a closed source, the snapshot is loaded after the closure is observed, so it
+    /// includes every publication that happened before the closure.
     /// This immutable observation remains caller-owned; reacquire for current authorization.
     pub fn state(&self) -> JwtSourceState {
-        let mut state = self.inner.snapshot.load_full().as_ref().clone();
-        state.closed =
-            self.inner.closed.load(Ordering::Acquire) || self.inner.cancel.is_cancelled();
+        self.observe(|| {
+            self.inner.closed.load(Ordering::Acquire) || self.inner.cancel.is_cancelled()
+        })
+    }
+
+    // Takes the closure check as an argument so tests can close the source between the
+    // snapshot load and that check.
+    fn observe(&self, is_closed: impl FnOnce() -> bool) -> JwtSourceState {
+        let snapshot = self.inner.snapshot.load_full();
+        let closed = is_closed();
+        // The source may have published a newer snapshot before closing. Reload it so a
+        // closed observation never carries a snapshot older than the closure it reports.
+        let snapshot = if closed {
+            self.inner.snapshot.load_full()
+        } else {
+            snapshot
+        };
+        let mut state = snapshot.as_ref().clone();
+        state.closed = closed;
         state
     }
 
@@ -2057,6 +2080,69 @@ mod tests {
             .await
             .expect("changed should return after last source handle is dropped");
         assert!(matches!(result, Err(JwtSourceError::Closed)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_delivers_an_unseen_update_after_the_sender_drops() {
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+        let mut updates = source.updated();
+
+        source.inner.notify_update();
+        drop(source);
+        assert!(updates.rx.has_changed().is_err(), "the sender is gone");
+
+        assert_eq!(updates.last(), 1);
+        assert_eq!(updates.changed().await.unwrap(), 1);
+        let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
+            .await
+            .expect("changed should return closed after the final update is observed");
+        assert!(matches!(result, Err(JwtSourceError::Closed)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_marks_an_immediately_matching_sequence_seen() {
+        let (tx, rx) = watch::channel(0u64);
+        let mut updates = updates_for_test(rx);
+
+        tx.send(1).unwrap();
+        assert_eq!(updates.wait_for(|seq| *seq == 1).await.unwrap(), 1);
+
+        let mut changed = std::pin::pin!(updates.changed());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), changed.as_mut())
+                .await
+                .is_err(),
+            "sequence 1 was already returned by wait_for"
+        );
+        tx.send(2).unwrap();
+        assert_eq!(changed.await.unwrap(), 2);
+    }
+
+    #[test]
+    fn closed_state_does_not_carry_a_snapshot_older_than_the_closure() {
+        let source = JwtSource::new_for_test(
+            create_test_bundle_set(),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+        );
+
+        // Publish revision 1 and close the source after `state` loaded revision 0.
+        let state = source.observe(|| {
+            source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+            source.inner.closed.store(true, Ordering::Release);
+            source.inner.cancel.cancel();
+            source.inner.closed.load(Ordering::Acquire) || source.inner.cancel.is_cancelled()
+        });
+
+        assert!(state.is_closed());
+        assert_eq!(state.revision(), 1);
+        assert!(state.withdrawal().is_some());
     }
 
     #[tokio::test]
