@@ -7,7 +7,10 @@ use std::sync::Arc;
 use thiserror::Error;
 
 /// Errors returned by `spiffe-rustls-tokio`.
-#[expect(clippy::error_impl_error, reason = "unfortunate public API")]
+#[expect(
+    clippy::error_impl_error,
+    reason = "the crate's error type is `Error`, used as `spiffe_rustls_tokio::Error` like `rustls::Error`"
+)]
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
