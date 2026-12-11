@@ -230,18 +230,16 @@ validation failures follow `rustls` and `rustls-webpki`.
 ```rust
 use spiffe_rustls::{authorizer, mtls_server};
 
-let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
+let mut config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
     // Most preferred first. gRPC needs "h2".
     .alpn_protocols(["h2", "http/1.1"])
-    // Runs last, on the finished rustls configuration.
-    .config_customizer(|cfg| {
-        cfg.max_fragment_size = Some(4096);
-    })
     .build()?;
+// The result is a plain rustls configuration; change other settings on it directly.
+config.max_fragment_size = Some(4096);
 ```
 
-No ALPN protocol is set by default. Do not use `config_customizer` to replace the verifier or
-the certificate resolver, or to turn session resumption back on: that removes SPIFFE
+No ALPN protocol is set by default. Don't replace the verifier or the certificate resolver
+on the returned configuration, or turn session resumption back on: that removes SPIFFE
 authentication. Build your own configuration instead, as described next.
 
 ## Your own rustls configuration

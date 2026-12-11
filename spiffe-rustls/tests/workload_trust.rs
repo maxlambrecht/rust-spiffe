@@ -473,15 +473,13 @@ mod probes {
             .build()
             .unwrap(),
         );
-        let (server, status) = tls_server(source.clone())
+        let (mut server, status) = tls_server(source.clone())
             .alpn_protocols([b"http/1.1"])
-            .config_customizer(|config| {
-                assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
-                config.alpn_protocols.insert(0, b"h2".to_vec());
-            })
             .terminal_source_policy(TerminalSourcePolicy::FailClosed)
             .build_with_status()
             .unwrap();
+        assert_eq!(server.alpn_protocols, [b"http/1.1".to_vec()]);
+        server.alpn_protocols.insert(0, b"h2".to_vec());
         assert!(status.current().is_available());
         let server = Arc::new(server);
 
@@ -593,8 +591,8 @@ mod probes {
     }
 
     #[tokio::test]
-    #[expect(deprecated, reason = "the deprecated names must keep forwarding")]
-    async fn deprecated_setter_names_forward_on_the_released_builders() {
+    #[expect(deprecated, reason = "the deprecated setters must keep working")]
+    async fn deprecated_setters_still_apply_on_the_released_builders() {
         use spiffe_rustls::{authorizer, mtls_client, mtls_server, tls_client};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -603,7 +601,10 @@ mod probes {
         let ran = Arc::new(AtomicUsize::new(0));
         let counter = |ran: &Arc<AtomicUsize>| {
             let ran = Arc::clone(ran);
-            move || {
+            move |alpn: &mut Vec<Vec<u8>>| {
+                // Runs last: the builder's ALPN is already set, and a change here sticks.
+                assert_eq!(*alpn, [b"h2".to_vec()]);
+                alpn.push(b"custom".to_vec());
                 ran.fetch_add(1, Ordering::SeqCst);
             }
         };
@@ -611,26 +612,35 @@ mod probes {
         let (hook, count) = (counter(&ran), Arc::clone(&ran));
         let mtls_client_cfg = mtls_client(source.clone(), authorizer::any())
             .with_alpn_protocols([b"h2"])
-            .with_config_customizer(move |_| hook())
+            .with_config_customizer(move |cfg| hook(&mut cfg.alpn_protocols))
             .build()
             .unwrap();
-        assert_eq!(mtls_client_cfg.alpn_protocols, [b"h2".to_vec()]);
+        assert_eq!(
+            mtls_client_cfg.alpn_protocols,
+            [b"h2".to_vec(), b"custom".to_vec()]
+        );
 
         let hook = counter(&ran);
         let tls_client_cfg = tls_client(source.clone(), authorizer::any())
             .with_alpn_protocols([b"h2"])
-            .with_config_customizer(move |_| hook())
+            .with_config_customizer(move |cfg| hook(&mut cfg.alpn_protocols))
             .build()
             .unwrap();
-        assert_eq!(tls_client_cfg.alpn_protocols, [b"h2".to_vec()]);
+        assert_eq!(
+            tls_client_cfg.alpn_protocols,
+            [b"h2".to_vec(), b"custom".to_vec()]
+        );
 
         let hook = counter(&ran);
         let mtls_server_cfg = mtls_server(source, authorizer::any())
             .with_alpn_protocols([b"h2"])
-            .with_config_customizer(move |_| hook())
+            .with_config_customizer(move |cfg| hook(&mut cfg.alpn_protocols))
             .build()
             .unwrap();
-        assert_eq!(mtls_server_cfg.alpn_protocols, [b"h2".to_vec()]);
+        assert_eq!(
+            mtls_server_cfg.alpn_protocols,
+            [b"h2".to_vec(), b"custom".to_vec()]
+        );
 
         assert_eq!(count.load(Ordering::SeqCst), 3);
         server_task.abort();

@@ -264,49 +264,36 @@ impl ClientConfigBuilder {
         self.alpn_protocols(protocols)
     }
 
-    /// Applies a customizer function to the `ClientConfig` after it's built.
+    /// Deprecated. Change the `ClientConfig` that [`Self::build`] returns instead.
     ///
-    /// This is an **advanced** API for configuration not directly exposed by the builder.
-    /// The customizer is called **last**, after all other builder settings (including
-    /// ALPN) have been applied, and gives direct access to the underlying `rustls`
-    /// configuration.
-    ///
-    /// **Warning:** Replacing the verifier or resolver disables SPIFFE authentication.
-    /// Do not use this hook for that purpose; build a custom `rustls` configuration instead.
-    ///
-    /// # Examples
+    /// Runs `customizer` last, on the finished configuration, after every builder
+    /// setting (including ALPN and disabled session resumption) has been applied.
+    /// Replacing the verifier or resolver, or turning resumption back on, removes
+    /// SPIFFE authentication guarantees; build your own `rustls` configuration for
+    /// that instead.
     ///
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_client};
     ///
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let source = spiffe::X509Source::new().await?;
-    /// let config = mtls_client(source, authorizer::any())
-    ///     .config_customizer(|cfg| {
-    ///         // Example: cap the size of TLS records this side sends
-    ///         cfg.max_fragment_size = Some(4096);
-    ///     })
-    ///     .build()?;
+    /// let mut config = mtls_client(source, authorizer::any()).build()?;
+    /// // Cap the size of TLS records this side sends.
+    /// config.max_fragment_size = Some(4096);
     /// # Ok(())
     /// # }
     /// ```
+    #[deprecated(
+        since = "0.12.0",
+        note = "change the `ClientConfig` returned by `build` instead"
+    )]
     #[must_use]
-    pub fn config_customizer<F>(mut self, customizer: F) -> Self
+    pub fn with_config_customizer<F>(mut self, customizer: F) -> Self
     where
         F: FnOnce(&mut ClientConfig) + Send + Sync + 'static,
     {
         self.config_customizer = Some(Box::new(customizer));
         self
-    }
-
-    /// Deprecated name for [`Self::config_customizer`].
-    #[deprecated(since = "0.12.0", note = "renamed to `config_customizer`")]
-    #[must_use]
-    pub fn with_config_customizer<F>(self, customizer: F) -> Self
-    where
-        F: FnOnce(&mut ClientConfig) + Send + Sync + 'static,
-    {
-        self.config_customizer(customizer)
     }
 
     /// Builds the `rustls::ClientConfig`.
@@ -331,8 +318,8 @@ impl ClientConfigBuilder {
     /// resumed handshake, so a client that reconnects before its latest ticket
     /// expires never verifies the server again.
     /// SPIRE's own TLS server endpoint disables session tickets for the same
-    /// reason. Re-enabling resumption through [`Self::config_customizer`], by
-    /// setting `cfg.resumption`, accepts that exposure.
+    /// reason. Setting `resumption` on the returned configuration re-enables
+    /// resumption and accepts that exposure.
     ///
     /// # Errors
     ///
