@@ -217,49 +217,36 @@ impl ServerConfigBuilder {
         self.alpn_protocols(protocols)
     }
 
-    /// Applies a customizer function to the `ServerConfig` after it's built.
+    /// Deprecated. Change the `ServerConfig` that [`Self::build`] returns instead.
     ///
-    /// This is an **advanced** API for configuration not directly exposed by the builder.
-    /// The customizer is called **last**, after all other builder settings (including
-    /// ALPN) have been applied, and gives direct access to the underlying `rustls`
-    /// configuration.
-    ///
-    /// **Warning:** Replacing the verifier or resolver disables SPIFFE authentication.
-    /// Do not use this hook for that purpose; build a custom `rustls` configuration instead.
-    ///
-    /// # Examples
+    /// Runs `customizer` last, on the finished configuration, after every builder
+    /// setting (including ALPN and disabled session resumption) has been applied.
+    /// Replacing the verifier or resolver, or turning resumption back on, removes
+    /// SPIFFE authentication guarantees; build your own `rustls` configuration for
+    /// that instead.
     ///
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_server};
     ///
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let source = spiffe::X509Source::new().await?;
-    /// let config = mtls_server(source, authorizer::any())
-    ///     .config_customizer(|cfg| {
-    ///         // Example: cap the size of TLS records this side sends
-    ///         cfg.max_fragment_size = Some(4096);
-    ///     })
-    ///     .build()?;
+    /// let mut config = mtls_server(source, authorizer::any()).build()?;
+    /// // Cap the size of TLS records this side sends.
+    /// config.max_fragment_size = Some(4096);
     /// # Ok(())
     /// # }
     /// ```
+    #[deprecated(
+        since = "0.12.0",
+        note = "change the `ServerConfig` returned by `build` instead"
+    )]
     #[must_use]
-    pub fn config_customizer<F>(mut self, customizer: F) -> Self
+    pub fn with_config_customizer<F>(mut self, customizer: F) -> Self
     where
         F: FnOnce(&mut ServerConfig) + Send + Sync + 'static,
     {
-        self.tls = self.tls.config_customizer(customizer);
+        self.tls.config_customizer = Some(Box::new(customizer));
         self
-    }
-
-    /// Deprecated name for [`Self::config_customizer`].
-    #[deprecated(since = "0.12.0", note = "renamed to `config_customizer`")]
-    #[must_use]
-    pub fn with_config_customizer<F>(self, customizer: F) -> Self
-    where
-        F: FnOnce(&mut ServerConfig) + Send + Sync + 'static,
-    {
-        self.config_customizer(customizer)
     }
 
     /// Builds the `rustls::ServerConfig`.
@@ -277,9 +264,10 @@ impl ServerConfigBuilder {
     /// hours), and TLS 1.2 sessions in rustls's default
     /// `ServerSessionMemoryCache` have no lifetime. A client that reconnects
     /// before its latest ticket expires is never verified again. SPIRE's own TLS server endpoint disables
-    /// session tickets for the same reason. Re-enabling resumption through
-    /// [`Self::config_customizer`], by setting `cfg.session_storage`,
-    /// `cfg.send_tls13_tickets` or `cfg.ticketer`, accepts that exposure.
+    /// session tickets for the same reason. Changing `session_storage`,
+    /// `send_tls13_tickets` or `ticketer` on the returned configuration can
+    /// re-enable resumption, depending on the combination of settings, and
+    /// accepts that exposure.
     ///
     /// # Errors
     ///
@@ -395,19 +383,6 @@ impl TlsServerConfigBuilder {
         P: AsRef<[u8]>,
     {
         self.alpn_protocols = protocols.into_iter().map(|p| p.as_ref().to_vec()).collect();
-        self
-    }
-
-    /// Applies a customizer after all builder settings have been applied.
-    ///
-    /// Replacing the certificate resolver takes over SPIFFE credential selection
-    /// and rotation from this builder.
-    #[must_use]
-    pub fn config_customizer<F>(mut self, customizer: F) -> Self
-    where
-        F: FnOnce(&mut ServerConfig) + Send + Sync + 'static,
-    {
-        self.config_customizer = Some(Box::new(customizer));
         self
     }
 

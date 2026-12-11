@@ -444,18 +444,26 @@ built-in configurations. Your configuration must:
   again;
 * use the same crypto provider as the verifiers and resolvers.
 
-If you used `config_customizer` in 0.11 to replace the verifier or resolver, or to turn
-resumption back on, build your own configuration with these pieces instead. See
+If you used `with_config_customizer` in 0.11 to replace the verifier or resolver, or to
+turn resumption back on, build your own configuration with these pieces instead. See
 [Your own rustls configuration](../spiffe-rustls/README.md#your-own-rustls-configuration).
 
 ### Other builder changes
 
-* `with_alpn_protocols` and `with_config_customizer` are renamed to `alpn_protocols` and
-  `config_customizer`. The old names still work, are deprecated, and are removed at the
-  earliest in the next scheduled breaking release.
-* `config_customizer` requires a `Send + Sync + 'static` closure, because the builders
+* `with_alpn_protocols` is renamed to `alpn_protocols`. The old name still works, is
+  deprecated, and is removed at the earliest in the next scheduled breaking release.
+* `with_config_customizer` is deprecated, with no replacement setter, on the same
+  terms. `build()` returns a plain rustls configuration, so change it directly:
+
+  ```rust
+  let mut config = mtls_client(source, authorizer).build()?;
+  config.max_fragment_size = Some(4096);
+  ```
+
+  Until you migrate, `with_config_customizer` still runs last, on the finished
+  configuration. It requires a `Send + Sync + 'static` closure, because the builders
   are now `Sync`. For a closure that captures a `Cell` or `RefCell`, compute the value
-  before calling `config_customizer` and move the result in, or replace the cell with a
+  before calling `with_config_customizer` and move the result in, or replace the cell with a
   `Mutex`. To share mutable state with the caller, capture an `Arc<Mutex<T>>`. An `Rc`
   was never accepted, since the closure already had to be `Send`.
 * New: `tls_client` and `tls_server` for one-way TLS, `peer_spiffe_id` to read the
