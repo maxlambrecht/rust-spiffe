@@ -212,6 +212,7 @@ let tls = mtls_client(
 
 let client = reqwest::Client::builder()
     .tls_backend_preconfigured(tls)
+    .https_only(true)
     .build()?;
 let body = client.get("https://127.0.0.1:8443/").send().await?.text().await?;
 ```
@@ -222,6 +223,8 @@ let body = client.get("https://127.0.0.1:8443/").send().await?.text().await?;
 * reqwest's default `rustls` feature uses aws-lc-rs, as `spiffe-rustls` does by
   default. To use ring instead, enable reqwest's `rustls-no-provider` feature with
   `default-features = false`, and `spiffe-rustls`'s `ring` feature.
+* `https_only(true)` makes reqwest refuse plain `http://` URLs, including redirect
+  targets.
 * Build one `reqwest::Client` and reuse it. Each new connection runs a full handshake
   with the source's current material.
 
