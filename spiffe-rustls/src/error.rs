@@ -160,7 +160,8 @@ pub enum Error {
     #[error("peer leaf certificate is not a valid X509-SVID leaf: {}", WithCause(.0))]
     InvalidLeaf(InvalidLeafError),
 
-    /// The authorizer rejected the authenticated peer.
+    /// The authorizer rejected the SPIFFE ID from the peer's validated leaf
+    /// certificate.
     ///
     /// The `Display` text includes the peer SPIFFE ID and the authorizer's
     /// reason. That text is what rustls reports for a rejected handshake, so the
@@ -170,7 +171,7 @@ pub enum Error {
     #[error("peer SPIFFE ID {spiffe_id} is not authorized: {error}")]
     #[non_exhaustive]
     UnauthorizedSpiffeId {
-        /// The authenticated peer SPIFFE ID.
+        /// The SPIFFE ID from the peer's validated leaf certificate.
         spiffe_id: SpiffeId,
         /// Why the authorizer rejected the peer.
         error: AuthorizationError,

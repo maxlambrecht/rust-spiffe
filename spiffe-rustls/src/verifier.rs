@@ -516,7 +516,7 @@ fn key_usage_allows_certificate_signing(value: &[u8]) -> bool {
     flags & 0x04 != 0 // keyCertSign is bit 5, counted from the high bit.
 }
 
-/// Runs the authorizer on an authenticated peer.
+/// Runs the authorizer on a peer whose certificate has been validated.
 ///
 /// Callers invoke this only after chain validation and leaf checks succeed.
 /// The context borrows the validated leaf and allocates nothing.

@@ -18,6 +18,11 @@ use std::sync::Arc;
 /// The call runs inside the TLS handshake, so it should be fast and must not
 /// block. Implementations must be thread-safe.
 ///
+/// It runs before the peer has proven possession of the leaf's private key: the
+/// handshake checks that signature afterwards and can still fail. A call is a
+/// decision about the peer's certificate, not a completed connection. Record
+/// successful connections after the handshake completes, not in the authorizer.
+///
 /// Closures and functions of type `Fn(&SpiffeId) -> bool` implement this trait;
 /// `false` rejects the peer with a generic [`AuthorizationError`]. Annotate the
 /// closure's parameter, as in `|id: &SpiffeId| id.path().starts_with("/api/")`:
@@ -47,7 +52,7 @@ use std::sync::Arc;
 /// }
 /// ```
 pub trait Authorizer: Send + Sync + 'static {
-    /// Accepts or rejects the authenticated peer.
+    /// Accepts or rejects the SPIFFE ID from the peer's validated leaf certificate.
     ///
     /// # Errors
     ///
@@ -66,10 +71,12 @@ pub enum PeerRole {
     Client,
 }
 
-/// The authenticated peer that an [`Authorizer`] decides on.
+/// The peer that an [`Authorizer`] decides on.
 ///
-/// The `spiffe-rustls` verifiers create a context only after the peer has been
-/// authenticated. [`PeerContext::new`] lets callers build one, for example to
+/// The `spiffe-rustls` verifiers create a context only after the peer's
+/// certificate chain and SPIFFE leaf constraints have been validated. The peer
+/// has not yet proven possession of the leaf's private key; the handshake checks
+/// that afterwards. [`PeerContext::new`] lets callers build one, for example to
 /// test an authorizer; it verifies nothing.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
