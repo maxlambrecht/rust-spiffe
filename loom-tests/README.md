@@ -139,9 +139,13 @@ including one sent after `subscribe` and before the call. Several sends can
 coalesce into one completion, so a subscriber can skip intermediate versions.
 The model does not check either crate.
 
-Only the supervisor publishes, so revisions are unique and increase by
-construction. A run covers three revisions, two overlapping acquisitions, and
-the configured preemption bound.
+Only the supervisor publishes source state, so revisions are unique and
+increase by construction. Only the watcher publishes material. Production
+handshakes also convert and publish a revision the watcher hasn't reached, and
+the model doesn't cover that yet; see
+[Acquisition](../docs/design/concurrency-model-checking.md#acquisition).
+A run covers three revisions, two overlapping acquisitions, and the configured
+preemption bound.
 
 The model does not check that one observation's revision and material come from
 the same snapshot. `variant-torn-revision-first` mixes two snapshots and passes,
