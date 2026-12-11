@@ -2,7 +2,8 @@
 
 `X509Source` publishes one snapshot at a time. `MaterialWatcher` turns that
 snapshot into rustls material. `TlsStatus::acquire` returns the material only
-when it was converted from the revision the source holds at that moment.
+when it was converted from the revision the source holds at that moment, or
+from a newer one.
 [`loom-tests`](../../loom-tests) checks the ordering of those steps with
 [Loom](https://github.com/tokio-rs/loom).
 
@@ -85,13 +86,28 @@ source. That observation is the acquisition's linearization point.
 
 1. An observation that is withdrawn or otherwise unusable is an error, ahead
    of every other outcome.
-2. `observation.revision != applied.source_revision` is `PendingRevision`.
+2. When the applied revision differs from the observation, the handshake
+   converts the observed revision itself and publishes it through
+   `Publisher::publish`, under the lock the watcher also publishes through.
+   `publish` keeps the applied state when it is already at least as new, so a
+   late conversion never replaces a newer revision. If the result is still
+   older than the observation, because the watcher has terminated or this
+   thread is already converting, the result is `PendingRevision`. Only the
+   `Debug` output of `TlsStatus` reads without converting, and reports a
+   mismatch as `PendingRevision` directly.
 3. After refresh has ended, `TerminalSourcePolicy` applies.
 4. Otherwise return the applied material, or `MaterialUnavailable` when it is
    `Blocked`.
 
 TLS therefore uses material converted from the revision the source holds at
-the observation, including while the watcher is still behind.
+the observation, or from a newer one, and doesn't wait for a watcher that is
+behind.
+
+The Loom model predates step 2. In the model only the watcher publishes
+material, and `acquire_from` returns `PendingRevision` on any mismatch and
+requires the returned revision to equal the observed one. It checks the
+watcher-only path. Modelling publication by handshakes, racing the watcher and
+each other, is follow-up work.
 
 ```text
 supervisor ─ store(rev N) ─ send_replace ─▶ watch ─▶ watcher: observe, convert, publish(N)
@@ -108,7 +124,7 @@ TLS callback:  observe source (rev)  ◀── compare ──▶  applied Materi
 | I2 | Identity, selection, bundles, and permission are published together | One `store` of a finished value |
 | I3 | An observation's revision and material come from the same snapshot | One `load_full` per observation |
 | I4 | Converted material belongs only to the revision it is labelled with | I3, and labelling with the observed revision |
-| I5 | An acquisition that starts after revision N is published never uses material from N-1 or older | A fresh observation, plus the equality gate |
+| I5 | An acquisition that starts after revision N is published never uses material from N-1 or older | A fresh observation, plus the revision gate, which never accepts applied material older than the observation |
 | I6 | A withdrawn revision never yields material | The permission check, `Blocked` conversion, and the gate |
 | I7 | Recovery after withdrawal is observable, including a byte-identical update | `apply_update` treats an existing withdrawal as a change |
 | I8 | The watcher eventually converts the latest revision | Store before notify; subscribe before the initial observation |
@@ -171,7 +187,7 @@ the quiescent state.
 | `convert` | `build_material`, reduced to Ready or Blocked |
 | `watcher_start` | The synchronous prefix of `MaterialWatcher::spawn_watching` |
 | `watcher_step` | One iteration of the watcher task |
-| `acquire` / `acquire_from` | `TlsStatus::acquire` / `TlsStatus::acquire_from` |
+| `acquire` / `acquire_from` | `TlsStatus::acquire` / `TlsStatus::acquire_from` without handshake conversion (`convert == false`) |
 
 Taken as given, and not checked:
 
@@ -182,7 +198,9 @@ Taken as given, and not checked:
   is an unseen version, even one sent before the call, and marks the latest as
   seen. Several sends can coalesce into one completion, so intermediate
   versions may be skipped.
-- Only the supervisor publishes source state.
+- Only the supervisor publishes source state. In the model, only the watcher
+  publishes material; production handshakes also publish it (see
+  [Acquisition](#acquisition)).
 
 Some production behavior is simplified on purpose.
 
