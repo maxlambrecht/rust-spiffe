@@ -30,12 +30,18 @@ use std::sync::Arc;
 /// (E0282). For a closure that takes the whole [`PeerContext`] and returns its own
 /// reason, use [`from_fn`].
 ///
+/// A rule that checks only the path accepts matching IDs from every trust domain
+/// the [`TrustDomainPolicy`](crate::TrustDomainPolicy) allows. Under the default
+/// policy that includes trust domains federated later, so check the trust domain
+/// too, as in the example below, or narrow the policy.
+///
 /// # Examples
 ///
 /// ```rust
 /// use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext, PeerRole};
 ///
-/// /// Accepts only workloads whose path starts with `/api/`, and only as servers.
+/// /// Accepts only `example.org` workloads whose path starts with `/api/`, and
+/// /// only as servers.
 /// struct ApiServers;
 ///
 /// impl Authorizer for ApiServers {
@@ -43,7 +49,8 @@ use std::sync::Arc;
 ///         if peer.role() != PeerRole::Server {
 ///             return Err(AuthorizationError::new("only servers are accepted"));
 ///         }
-///         if peer.spiffe_id().path().starts_with("/api/") {
+///         let id = peer.spiffe_id();
+///         if id.trust_domain_name() == "example.org" && id.path().starts_with("/api/") {
 ///             Ok(())
 ///         } else {
 ///             Err(AuthorizationError::new("peer is not an API workload"))
@@ -183,7 +190,11 @@ where
 /// use spiffe_rustls::{authorizer, AuthorizationError, PeerRole};
 ///
 /// let auth = authorizer::from_fn(|peer| {
-///     if peer.role() == PeerRole::Server && peer.spiffe_id().path().starts_with("/api/") {
+///     let id = peer.spiffe_id();
+///     if peer.role() == PeerRole::Server
+///         && id.trust_domain_name() == "example.org"
+///         && id.path().starts_with("/api/")
+///     {
 ///         Ok(())
 ///     } else {
 ///         Err(AuthorizationError::new("only API servers are accepted"))

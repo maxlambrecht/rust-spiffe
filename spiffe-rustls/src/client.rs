@@ -145,7 +145,9 @@ impl ClientConfigBuilder {
     /// // Using a closure
     /// let config = ClientConfigBuilder::new(
     ///     source.clone(),
-    ///     |id: &spiffe::SpiffeId| id.path().starts_with("/api/"),
+    ///     |id: &spiffe::SpiffeId| {
+    ///         id.trust_domain_name() == "example.org" && id.path().starts_with("/api/")
+    ///     },
     /// )
     /// .build()?;
     ///
