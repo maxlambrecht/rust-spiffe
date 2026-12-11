@@ -93,8 +93,14 @@ let auth = authorizer::trust_domains(["broker.example", "stockmarket.example"])?
 let auth = authorizer::id_prefix("spiffe://example.org/payments")?;
 
 // Your own rule. Write the parameter type, or the closure does not compile (E0282).
-let auth = |peer: &SpiffeId| peer.path().starts_with("/api/");
+let auth = |peer: &SpiffeId| {
+    peer.trust_domain_name() == "example.org" && peer.path().starts_with("/api/")
+};
 ```
+
+A rule that checks only the path accepts matching IDs from every trust domain the
+[trust-domain policy](#trust-domain-policy) allows. Under the default policy that includes
+trust domains federated later, so check the trust domain too, as above, or narrow the policy.
 
 `authorizer::any()` accepts every authenticated SPIFFE ID from every trust domain the
 [trust-domain policy](#trust-domain-policy) allows. Use it only when that is what you mean.
@@ -106,7 +112,11 @@ client or the server, use `authorizer::from_fn` or implement `Authorizer`:
 use spiffe_rustls::{authorizer, AuthorizationError, PeerRole};
 
 let auth = authorizer::from_fn(|peer| {
-    if peer.role() == PeerRole::Server && peer.spiffe_id().path().starts_with("/api/") {
+    let id = peer.spiffe_id();
+    if peer.role() == PeerRole::Server
+        && id.trust_domain_name() == "example.org"
+        && id.path().starts_with("/api/")
+    {
         Ok(())
     } else {
         Err(AuthorizationError::new("only API servers are accepted"))
