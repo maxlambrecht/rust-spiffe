@@ -73,7 +73,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install the pinned clippy toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.CLIPPY_TOOLCHAIN }}
           components: clippy, rustfmt
@@ -131,7 +131,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust (MSRV)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.MSRV }}
 
@@ -156,7 +156,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust (MSRV)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.MSRV }}
           components: rustfmt, clippy
@@ -188,7 +188,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt
@@ -319,7 +319,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust (minimal)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           components: cargo
@@ -345,7 +345,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust (minimal)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           components: cargo
