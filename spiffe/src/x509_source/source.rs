@@ -224,6 +224,12 @@ impl X509SourceUpdates {
 /// [`X509Source::state`] to see the latest rejection and count since the last accepted
 /// response, including when the material revision stays the same.
 ///
+/// A configured picker runs only after the source publishes what an accepted update or an
+/// empty value removes, so a slow picker doesn't delay the removal. Until the picker
+/// returns, the selected SVID stays selected only if the source still holds it, and
+/// [`X509Source::svid`] otherwise returns `NoSuitableSvid`. If the picker then selects
+/// another SVID, that selection is published as a further revision.
+///
 /// # Shutdown
 ///
 /// Use [`X509Source::shutdown`] to stop the supervisor within the builder's
@@ -320,6 +326,10 @@ impl X509SourceState {
     /// Whether this observation currently permits a usable local identity.
     pub fn is_usable(&self) -> bool {
         self.svid().is_ok()
+    }
+    fn select(&mut self, selected: Option<Arc<X509Svid>>) {
+        self.expiry_unix = selected.as_ref().map_or(0, |svid| svid.expiry_unix());
+        self.selected = selected;
     }
     fn assert_permitted(&self) -> Result<(), X509SourceError> {
         if let Some(reason) = &self.withdrawal {
@@ -1100,12 +1110,26 @@ impl Inner {
             self.record_error(MetricsErrorKind::UpdateRejected);
             return Err(X509SourceError::Source(WorkloadApiError::EmptyResponse));
         }
-        let selected = select_svid(&new_ctx, self.svid_picker.as_deref());
         let current = self.snapshot.load_full();
-        if current.withdrawal.is_none()
-            && current.selected == selected
-            && same_context_material(&current.ctx, &new_ctx)
-        {
+        // Reauthorizing withdrawn material is a change too.
+        let changed =
+            current.withdrawal.is_some() || !same_context_material(&current.ctx, &new_ctx);
+        let mut revision = current.revision;
+        // The picker is caller code and may take any time. Changed material is published
+        // before it runs, so readers stop seeing what the update drops; until it returns,
+        // the selected SVID stays only if the update still holds it.
+        let published = (self.svid_picker.is_some() && changed).then(|| {
+            let held = current
+                .selected
+                .as_ref()
+                .and_then(|held| new_ctx.svids().iter().find(|svid| *svid == held))
+                .cloned();
+            revision += 1;
+            self.publish_accepted(Arc::clone(&new_ctx), held.clone(), revision);
+            held
+        });
+        let selected = select_svid(&new_ctx, self.svid_picker.as_deref());
+        if !changed && current.selected == selected {
             if current.last_rejection.is_some() {
                 let mut accepted = current.as_ref().clone();
                 accepted.last_rejection = None;
@@ -1118,17 +1142,9 @@ impl Inner {
             .as_deref()
             .is_some_and(|svid| unix_timestamp_now().is_some_and(|now| svid.expiry_unix() > now));
         let unusable_svid = (!usable).then(|| selected.clone());
-        self.snapshot.store(Arc::new(Snapshot {
-            expiry_unix: selected.as_ref().map_or(0, |svid| svid.expiry_unix()),
-            ctx: new_ctx,
-            selected,
-            revision: current.revision + 1,
-            withdrawal: None,
-            last_rejection: None,
-            consecutive_rejections: 0,
-            closed: false,
-        }));
-        self.notify_update();
+        if published.as_ref() != Some(&selected) {
+            self.publish_accepted(new_ctx, selected, revision + 1);
+        }
         if let Some(reason) = &current.withdrawal {
             info!("X509 material reauthorized by a valid response; withdrawal ({reason}) cleared");
         }
@@ -1149,6 +1165,27 @@ impl Inner {
         Ok(ApplyUpdateResult::Applied)
     }
 
+    /// Publishes `ctx` as accepted material at `revision`, selecting `selected`, and
+    /// notifies. An accepted update clears the withdrawal and the rejection diagnostics.
+    fn publish_accepted(
+        &self,
+        ctx: Arc<X509Context>,
+        selected: Option<Arc<X509Svid>>,
+        revision: u64,
+    ) {
+        self.snapshot.store(Arc::new(Snapshot {
+            expiry_unix: selected.as_ref().map_or(0, |svid| svid.expiry_unix()),
+            ctx,
+            selected,
+            revision,
+            withdrawal: None,
+            last_rejection: None,
+            consecutive_rejections: 0,
+            closed: false,
+        }));
+        self.notify_update();
+    }
+
     /// Rejects a response with an empty `X509SVID.bundle`, `X509SVID.x509_svid` or
     /// `X509SVID.x509_svid_key`, and drops the held SVIDs and bundles those values replace.
     ///
@@ -1166,15 +1203,16 @@ impl Inner {
     /// - An empty `x509_svid` or `x509_svid_key` removes every held SVID whose SPIFFE ID is
     ///   in its targets: the SPIFFE IDs of the entries' leaf certificates, read as the
     ///   accepted path reads them, and of their `spiffe_id` fields. When an entry has neither,
-    ///   every held SVID is removed. The picker then selects among the SVIDs left; without a
-    ///   picker, the selection stays only if the selected SVID is left, since another SVID
-    ///   is not the agent's default.
+    ///   every held SVID is removed. The selection stays only if the selected SVID is left,
+    ///   since another SVID is not the agent's default. A picker then selects among the
+    ///   SVIDs left.
     ///
-    /// Both drops are computed from the held material and published together. The rest of
-    /// the response is not adopted: the other SVIDs and bundles stay. Dropping permitted
-    /// material advances the revision once and notifies. A withdrawal stays in place: an
-    /// empty value does not reauthorize, and the material it hid is dropped without a new
-    /// revision.
+    /// Both drops are computed from the held material and published together, before the
+    /// picker runs. The rest of the response is not adopted: the other SVIDs and bundles
+    /// stay. Dropping permitted material advances the revision and notifies; a picker
+    /// selection that differs from the one kept advances it and notifies again. A
+    /// withdrawal stays in place: an empty value does not reauthorize, and the material it
+    /// hid is dropped without a new revision.
     pub(super) fn reject_empty_values(&self, targets: &EmptyValueTargets) -> EmptyValueDrops {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
@@ -1205,28 +1243,37 @@ impl Inner {
             rejected.ctx = Arc::new(X509Context::new(svids, bundles));
         }
         if svids_dropped {
-            rejected.selected = match self.svid_picker.as_deref() {
-                Some(picker) => select_svid(&rejected.ctx, Some(picker)),
-                // Another SVID is not the agent's default.
-                None => current
-                    .selected
-                    .clone()
-                    .filter(|selected| rejected.ctx.svids().contains(selected)),
-            };
-            rejected.expiry_unix = rejected
+            // Another SVID is not the agent's default, and the picker runs only once the
+            // drop is published.
+            let held = current
                 .selected
-                .as_ref()
-                .map_or(0, |svid| svid.expiry_unix());
+                .clone()
+                .filter(|selected| rejected.ctx.svids().contains(selected));
+            rejected.select(held);
         }
         let notify = drops.any() && current.withdrawal.is_none();
-        if notify {
-            rejected.revision += 1;
+        self.publish_drop(&mut rejected, notify);
+        // The picker is caller code and may take any time: it selects among the SVIDs left
+        // after readers stop seeing the dropped ones.
+        if let Some(picker) = self.svid_picker.as_deref().filter(|_| svids_dropped) {
+            let selected = select_svid(&rejected.ctx, Some(picker));
+            if selected != rejected.selected {
+                rejected.select(selected);
+                self.publish_drop(&mut rejected, notify);
+            }
         }
-        self.snapshot.store(Arc::new(rejected));
+        drops
+    }
+
+    /// Publishes `snapshot`, at a new revision and notified if `notify`.
+    fn publish_drop(&self, snapshot: &mut Snapshot, notify: bool) {
+        if notify {
+            snapshot.revision += 1;
+        }
+        self.snapshot.store(Arc::new(snapshot.clone()));
         if notify {
             self.notify_update();
         }
-        drops
     }
 
     pub(super) fn publish_rejection(&self, reason: X509UpdateRejection) {
@@ -2532,7 +2579,10 @@ mod tests {
         let result = source.inner.apply_update(Arc::clone(&reordered)).unwrap();
 
         assert_eq!(result, ApplyUpdateResult::Applied);
-        assert_eq!(source.updated().last(), 1);
+        // The reorder is published before the picker runs, with `svid_b` still selected,
+        // and the picker's selection after.
+        assert_eq!(source.updated().last(), 2);
+        assert_eq!(source.state().revision(), 2);
         assert_eq!(source.x509_context().unwrap().as_ref(), reordered.as_ref());
         assert_eq!(source.svid().unwrap().as_ref(), svid_a.as_ref());
     }
@@ -3106,6 +3156,33 @@ mod tests {
     }
 
     #[test]
+    fn identical_reauthorization_with_a_picker_publishes_one_revision() {
+        let initial = test_x509_context();
+        let source = X509Source::new_for_test(
+            Arc::clone(&initial),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            Some(Box::new(IndexPicker(0))),
+        );
+        let selected = source.svid().unwrap();
+        source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        source.svid().unwrap_err();
+
+        assert_eq!(
+            source.inner.apply_update(Arc::clone(&initial)).unwrap(),
+            ApplyUpdateResult::Applied
+        );
+        // Published before the picker runs, with the held SVID selected; the picker
+        // selects it too, so nothing more is published.
+        let state = source.state();
+        assert!(state.withdrawal().is_none());
+        assert_eq!(state.revision(), 2);
+        assert_eq!(source.updated().last(), 2);
+        assert_eq!(source.svid().unwrap(), selected);
+    }
+
+    #[test]
     fn picker_failure_publishes_current_trust_without_identity_fallback() {
         let initial = test_x509_context();
         let mut initial_svids = initial.svids().to_vec();
@@ -3128,7 +3205,9 @@ mod tests {
         );
         source.svid().unwrap_err();
         assert_eq!(source.x509_context().unwrap().as_ref(), incoming.as_ref());
-        assert_eq!(source.updated().last(), 1);
+        // The update is published before the picker runs, with the held SVID still
+        // selected, and the picker's failure after.
+        assert_eq!(source.updated().last(), 2);
     }
     #[test]
     fn coherent_state_retains_its_identity_and_bundles_across_publications() {
@@ -3159,7 +3238,9 @@ mod tests {
         ));
         source.inner.apply_update(Arc::clone(&incoming)).unwrap();
         let after = source.state();
-        for (state, expected, revision) in [(&before, &initial, 0), (&after, &incoming, 1)] {
+        // The update is published before the picker runs, with `leaf` still selected, and
+        // the picker's selection after.
+        for (state, expected, revision) in [(&before, &initial, 0), (&after, &incoming, 2)] {
             let context = state.context().unwrap();
             assert_eq!(context.as_ref(), expected.as_ref());
             assert_eq!(state.svid().unwrap(), *context.svids().get(1).unwrap());

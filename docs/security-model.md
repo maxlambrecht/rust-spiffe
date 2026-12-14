@@ -282,7 +282,10 @@ anchor is outside the protection this library can provide.
   rejection in their state until the next accepted response. Valid complete X.509
   responses replace trust even when selection fails or the selected SVID is
   expired. Selection and bundles share one authoritative revision; a configured
-  picker never falls back to an old or default identity.
+  picker never falls back to an old or default identity. The source calls the
+  picker only after it has published what a response removes, so removed SVIDs
+  and bundle authorities are not used while the picker runs; until it returns,
+  the selected SVID stays selected only if the source still holds it.
 - `PermissionDenied` and `NoIdentityIssued` on a monitored material RPC withdraw
   only that RPC's material, including at stream establishment and reconnect.
   Only a valid complete response reauthorizes it; byte-identical recovery advances
