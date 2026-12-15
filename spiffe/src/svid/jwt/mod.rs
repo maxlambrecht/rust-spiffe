@@ -42,14 +42,18 @@
 //!
 //! ## Input-size limits
 //!
-//! Parse-only APIs (including Workload API token parsing) and offline
-//! verification share the same parser limits. The compact token may contain
-//! at most 176,130 bytes, including both separators. Its unpadded base64url
-//! signature segment may contain at most 1,366 bytes, enough for an 8,192-bit
-//! RSA signature. Both limits are checked before decoding the header or
-//! claims, copying the token, or looking up a verification bundle. The header
-//! and claims each retain their 64 KiB decoded limit and 87,381-byte encoded
-//! precheck.
+//! The local parser applies these limits to every token it parses: the
+//! parse-only APIs, the typed Workload API fetches and offline verification.
+//! The compact token may contain at most 176,130 bytes, including both
+//! separators. Its unpadded base64url signature segment may contain at most
+//! 1,366 bytes, enough for an 8,192-bit RSA signature. Both limits are checked
+//! before decoding the header or claims, copying the token, or looking up a
+//! verification bundle. The header and claims each retain their 64 KiB decoded
+//! limit and 87,381-byte encoded precheck.
+//!
+//! `WorkloadApiClient::validate_jwt_token` sends the token to the agent first
+//! and parses it locally, under these limits, only after the agent accepts it.
+//! It does not apply them before the request.
 //!
 //! ## `kid` compatibility constraint
 //!

@@ -403,8 +403,8 @@ alert is `certificate_unknown`; it was `bad_certificate` for the first two cases
 ### An empty bundle from the Workload API drops trust
 
 With `spiffe` 0.20, an `X509Source` that receives an SVID with an empty `bundle` drops
-the bundle of that SVID's trust domain, local or federated, and publishes a new
-revision. Configurations built on it stop trusting that trust domain's previous CA:
+the bundle of that SVID's trust domain, local or federated. Configurations built on it
+stop trusting that trust domain's previous CA:
 mTLS clients and servers reject each of its peers with `Error::NoBundle`
 (`InvalidCertificate(CertificateError::Other(_))`, alert `certificate_unknown`), and keep
 presenting their SVID, as go-spiffe does. This also holds without federated bundles:

@@ -180,8 +180,8 @@ removed. Until a valid complete response arrives:
 
 The bundles and the other SVIDs are kept, and a withdrawal stays in place. As for an empty
 bundle, the rejection is recorded as `UpdateRejected` and the stream stays open (before,
-it reconnected), and an SVID with both an empty bundle and an empty key drops both in one
-revision. SPIRE always sends the certificate and key, so this affects only non-conforming
+it reconnected), and for an SVID with both an empty bundle and an empty key, the source
+drops both together. SPIRE always sends the certificate and key, so this affects only non-conforming
 servers.
 
 ### An empty JWT bundle map or value drops those JWT bundles
@@ -313,8 +313,8 @@ feature, and enabling both backends no longer fails to compile.
   enabled.
 * **Both backends enabled** no longer fails to compile: unless a `jsonwebtoken` process
   default is installed, `parse_and_validate` returns
-  `JwtSvidError::AmbiguousCryptoProvider` for every token, as it already did when
-  another crate enabled the second backend. Enable only one, or use
+  `JwtSvidError::AmbiguousCryptoProvider` for every token, the same error it now returns when
+  another crate enables the second backend. Enable only one, or use
   `parse_and_validate_with_verifier`. `cargo tree -e features -i jsonwebtoken` finds
   the crate that enabled the other one.
 * **No backend**: `parse_and_validate` returns the new `JwtSvidError::NoCryptoProvider`

@@ -1,6 +1,6 @@
 [package]
 name = "spiffe-rustls-tokio"
-version = "0.7.0"
+version = "0.8.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -25,7 +25,7 @@ enum_no_repr_variant_discriminant_changed = "allow"
 workspace = true
 
 [dependencies]
-spiffe = { version = "0.19", path = "../spiffe", features = ["x509"] }
+spiffe = { version = "0.20", path = "../spiffe", features = ["x509"] }
 tokio = { version = "1", default-features = false, features = ["net"] }
 tokio-rustls = { version = "0.26", default-features = false }
 rustls = { version = "0.23.29", default-features = false, features = ["std"] }
@@ -33,7 +33,7 @@ thiserror = "2"
 
 [dev-dependencies]
 # Doc examples and tests build configurations from a live X509Source.
-spiffe = { version = "0.19", path = "../spiffe", features = ["x509-source"] }
+spiffe = { version = "0.20", path = "../spiffe", features = ["x509-source"] }
 # Exercise both TLS versions supported by rustls.
 rustls = { version = "0.23.29", default-features = false, features = ["tls12"] }
 anyhow = "1"
@@ -45,7 +45,7 @@ tonic = { version = "0.14", default-features = false, features = ["transport", "
 tonic-prost = "0.14"
 tower = { version = "0.5", features = ["util"] }
 # Tests use the default backend, aws-lc-rs.
-spiffe-rustls = { version = "0.11", path = "../spiffe-rustls" }
+spiffe-rustls = { version = "0.12", path = "../spiffe-rustls" }
 tokio = { version = "1", default-features = false, features = [
     "rt-multi-thread",
     "signal",
