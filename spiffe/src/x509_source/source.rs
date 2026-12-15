@@ -227,8 +227,10 @@ impl X509SourceUpdates {
 /// A configured picker runs only after the source publishes what an accepted update or an
 /// empty value removes, so a slow picker doesn't delay the removal. Until the picker
 /// returns, the selected SVID stays selected only if the source still holds it, and
-/// [`X509Source::svid`] otherwise returns `NoSuitableSvid`. If the picker then selects
-/// another SVID, that selection is published as a further revision.
+/// [`X509Source::svid`] otherwise returns `NoSuitableSvid`. A withdrawn source doesn't call
+/// the picker, so a response that reauthorizes it keeps only the SVID selected before the
+/// withdrawal. If the picker then selects another SVID, that selection is published as a
+/// further revision.
 ///
 /// # Shutdown
 ///
@@ -1212,7 +1214,7 @@ impl Inner {
     /// stay. Dropping permitted material advances the revision and notifies; a picker
     /// selection that differs from the one kept advances it and notifies again. A
     /// withdrawal stays in place: an empty value does not reauthorize, and the material it
-    /// hid is dropped without a new revision.
+    /// hid is dropped without a new revision or a picker call.
     pub(super) fn reject_empty_values(&self, targets: &EmptyValueTargets) -> EmptyValueDrops {
         let current = self.snapshot.load_full();
         let mut rejected = current.as_ref().clone();
@@ -1254,8 +1256,10 @@ impl Inner {
         let notify = drops.any() && current.withdrawal.is_none();
         self.publish_drop(&mut rejected, notify);
         // The picker is caller code and may take any time: it selects among the SVIDs left
-        // after readers stop seeing the dropped ones.
-        if let Some(picker) = self.svid_picker.as_deref().filter(|_| svids_dropped) {
+        // after readers stop seeing the dropped ones. A withdrawn source doesn't select:
+        // reauthorization keeps only a selection made before the withdrawal.
+        let reselect = svids_dropped && current.withdrawal.is_none();
+        if let Some(picker) = self.svid_picker.as_deref().filter(|_| reselect) {
             let selected = select_svid(&rejected.ctx, Some(picker));
             if selected != rejected.selected {
                 rejected.select(selected);
@@ -3180,6 +3184,98 @@ mod tests {
         assert_eq!(state.revision(), 2);
         assert_eq!(source.updated().last(), 2);
         assert_eq!(source.svid().unwrap(), selected);
+    }
+
+    /// An [`IndexPicker`] whose next call after `armed` is set blocks until released, for
+    /// at most 10 seconds.
+    struct PausingIndexPicker {
+        index: usize,
+        armed: Arc<AtomicBool>,
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SvidPicker for PausingIndexPicker {
+        fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                let _sent = self.entered.send(());
+                let _released = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+            IndexPicker(self.index).pick_svid(svids)
+        }
+    }
+
+    #[test]
+    fn reauthorization_does_not_select_an_svid_picked_while_withdrawn() {
+        let svid =
+            |chain: &[u8], key: &[u8]| Arc::new(X509Svid::parse_from_der(chain, key).unwrap());
+        let a = svid(
+            include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der"),
+            include_bytes!("../../tests/testdata/svid/x509/1-key.der"),
+        );
+        let b = svid(
+            include_bytes!("../../tests/testdata/svid/x509/key-match/p256-leaf.der"),
+            include_bytes!("../../tests/testdata/svid/x509/key-match/p256-key.der"),
+        );
+        let c = svid(
+            include_bytes!("../../tests/testdata/svid/x509/empty-subject-name.der"),
+            include_bytes!("../../tests/testdata/svid/x509/empty-subject-name-key.der"),
+        );
+        let all = Arc::new(X509Context::new(
+            [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)],
+            Arc::clone(test_x509_context().bundle_set()),
+        ));
+        let armed = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let source = X509Source::new_for_test(
+            Arc::clone(&all),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            None,
+            Some(Box::new(PausingIndexPicker {
+                index: 1,
+                armed: Arc::clone(&armed),
+                entered: entered_tx,
+                release: Mutex::new(release_rx),
+            })),
+        );
+        let selected = || source.inner.snapshot.load().selected.clone();
+        assert_eq!(selected(), Some(Arc::clone(&b)));
+
+        source
+            .inner
+            .withdraw(&WorkloadApiError::PermissionDenied("denied".into()));
+        // Drops A while withdrawn, leaving B and C.
+        let drops = reject_empty_key(&source, Some(&[a.spiffe_id().to_string().as_str()]));
+        assert!(drops.svids);
+        assert!(source.state().withdrawal().is_some());
+
+        // The agent reauthorizes all three, with the picker paused in that response.
+        armed.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let applied = scope.spawn(|| source.inner.apply_update(Arc::clone(&all)));
+            entered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the armed picker runs");
+            let during = selected();
+            release.send(()).unwrap();
+            assert_eq!(applied.join().unwrap().unwrap(), ApplyUpdateResult::Applied);
+            assert!(
+                during.as_ref().is_none_or(|selected| *selected == b),
+                "selects {:?} while the picker runs",
+                during.map(|selected| selected.spiffe_id().to_string())
+            );
+        });
+        assert_eq!(selected(), Some(b));
+        let state = source.state();
+        assert!(state.withdrawal().is_none());
+        // The withdrawal (1) and the reauthorization keeping B (2).
+        assert_eq!(state.revision(), 2);
     }
 
     #[test]

@@ -2059,10 +2059,11 @@ mod probes {
         }
     }
 
-    /// Picks like [`Picker`]; its next call after [`PickerPause::arm`] blocks until
+    /// Picks with `pick`; its next call after [`PickerPause::arm`] blocks until
     /// [`PickerPause::release`], for at most 10 seconds.
     #[derive(Debug)]
     struct PausingPicker {
+        pick: fn(&[Arc<spiffe::X509Svid>]) -> Option<usize>,
         calls: watch::Sender<usize>,
         armed: Arc<std::sync::atomic::AtomicBool>,
         entered: mpsc::UnboundedSender<()>,
@@ -2079,7 +2080,7 @@ mod probes {
                     .unwrap()
                     .recv_timeout(Duration::from_secs(10));
             }
-            let picked = Picker.pick_svid(svids);
+            let picked = (self.pick)(svids);
             // Counted once the call can no longer pause.
             self.calls.send_modify(|calls| *calls += 1);
             picked
@@ -2116,9 +2117,11 @@ mod probes {
     }
     async fn pausing_source(
         initial: X509svidResponse,
+        pick: fn(&[Arc<spiffe::X509Svid>]) -> Option<usize>,
     ) -> (
         spiffe::X509Source,
         watch::Sender<Result<X509svidResponse, tonic::Status>>,
+        mpsc::UnboundedReceiver<&'static str>,
         PickerPause,
         tokio::task::JoinHandle<()>,
     ) {
@@ -2127,10 +2130,13 @@ mod probes {
         let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (entered_tx, entered) = mpsc::unbounded_channel();
         let (release, release_rx) = std::sync::mpsc::channel();
+        let (metrics_tx, metrics) = mpsc::unbounded_channel();
         let source = spiffe::X509Source::builder()
             .endpoint(endpoint)
+            .metrics(Arc::new(Metrics(metrics_tx)))
             .reconnect_backoff(Duration::from_millis(10), Duration::from_millis(10))
             .picker(PausingPicker {
+                pick,
                 calls: calls_tx,
                 armed: Arc::clone(&armed),
                 entered: entered_tx,
@@ -2145,7 +2151,7 @@ mod probes {
             entered,
             release,
         };
-        (source, tx, pause, server)
+        (source, tx, metrics, pause, server)
     }
 
     /// Like [`Configs::reject`], but reports each TLS 1.2 and 1.3 handshake, in either
@@ -2176,7 +2182,10 @@ mod probes {
         after: impl Fn(&Configs),
     ) {
         ensure_provider();
-        let (source, tx, mut pause, server) = pausing_source(initial).await;
+        let (source, tx, _metrics, mut pause, server) = pausing_source(initial, |svids| {
+            spiffe::x509_source::SvidPicker::pick_svid(&Picker, svids)
+        })
+        .await;
         let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
         pause.arm().await;
         let _previous = tx.send_replace(Ok(update));
@@ -2255,5 +2264,113 @@ mod probes {
             removed_authority,
         )
         .await;
+    }
+
+    /// The leaf certificate `configs` present in each TLS 1.2 and 1.3 handshake, in either
+    /// direction, with a peer holding `leaf` and `k`; `None` for one that fails.
+    fn presented(configs: &Configs, leaf: &[u8], k: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut presented = Vec::new();
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            let outbound = handshake(
+                Arc::clone(&configs.client),
+                peer_server_version(leaf, k, version),
+            )
+            .ok()
+            .and_then(|(_, server)| Some(server.peer_certificates()?.first()?.to_vec()));
+            presented.push((format!("outbound {:?}", version.version), outbound));
+            let inbound = handshake(
+                peer_client_version(leaf, k, version),
+                Arc::clone(&configs.server),
+            )
+            .ok()
+            .and_then(|(client, _)| Some(client.peer_certificates()?.first()?.to_vec()));
+            presented.push((format!("inbound {:?}", version.version), inbound));
+        }
+        presented
+    }
+
+    /// Asserts that every handshake of [`presented`] completes presenting `wanted`.
+    fn presents(configs: &Configs, wanted: &[u8]) {
+        for (handshake, presented) in presented(configs, A, KA) {
+            assert!(
+                presented.as_deref() == Some(wanted),
+                "{handshake}: did not present the wanted SVID"
+            );
+        }
+    }
+
+    // The picker blocks the worker running the source supervisor; the test runs on
+    // another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn reauthorization_does_not_present_an_svid_picked_while_withdrawn() {
+        // `example.org/service` (A), `example.org/other` (B) and `foreign.example/service`
+        // (C). The picker selects the second SVID, so B, and C once A is dropped.
+        ensure_provider();
+        let mut initial = response(A, KA, &[CA, CB].concat(), "", false);
+        for (leaf, bundle) in [(OTHER, [CA, CB].concat()), (FOREIGN, CB.to_vec())] {
+            initial
+                .svids
+                .push(response(leaf, KB, &bundle, "", false).svids.remove(0));
+        }
+        let mut empty_key = initial.clone();
+        empty_key.svids.truncate(1);
+        empty_key.svids.first_mut().unwrap().x509_svid_key = prost::bytes::Bytes::new();
+        let (source, tx, mut metrics, mut pause, server) =
+            pausing_source(initial.clone(), |svids| (svids.len() > 1).then_some(1)).await;
+        let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
+        let svid_id = || source.svid().map(|svid| svid.spiffe_id().to_string());
+        let state_svid_id = || {
+            source
+                .state()
+                .svid()
+                .map(|svid| svid.spiffe_id().to_string())
+        };
+        let other = "spiffe://example.org/other".to_owned();
+        assert_eq!(svid_id().unwrap(), other);
+        presents(&configs, OTHER);
+
+        let mut updates = source.updated();
+        let _previous = tx.send_replace(Err(tonic::Status::permission_denied("withdrawn")));
+        assert_eq!(updates.changed().await.unwrap(), 1);
+        metric(&mut metrics, "reconnect").await;
+        // Drops A while withdrawn, leaving B and C.
+        let _previous = tx.send_replace(Ok(empty_key));
+        metric(&mut metrics, "rejected").await;
+        assert!(source.state().withdrawal().is_some());
+
+        // The agent reauthorizes all three, and the picker is paused in that response.
+        pause.arm().await;
+        let _previous = tx.send_replace(Ok(initial));
+        pause.entered().await;
+        // Nothing but B, or no SVID, while the picker runs.
+        let mut violations = Vec::new();
+        for (read, id) in [("svid()", svid_id()), ("state().svid()", state_svid_id())] {
+            match id {
+                Ok(id) if id != other => violations.push(format!("{read} returns {id}")),
+                _ => {}
+            }
+        }
+        for (handshake, presented) in presented(&configs, A, KA) {
+            match presented {
+                Some(leaf) if leaf == FOREIGN => {
+                    violations.push(format!("{handshake} presents C"));
+                }
+                Some(leaf) if leaf != OTHER => violations.push(format!("{handshake} presents A")),
+                _ => {}
+            }
+        }
+        pause.release();
+        assert!(violations.is_empty(), "{violations:#?}");
+        // `update` is recorded once the source has published the picker's selection.
+        metric(&mut metrics, "update").await;
+        assert_eq!(svid_id().unwrap(), other);
+        assert_eq!(state_svid_id().unwrap(), other);
+        // The withdrawal (1) and the reauthorization keeping B (2); the picker selects B
+        // too, so nothing more is published.
+        assert_eq!(source.state().revision(), 2);
+        configs.applied(2).await;
+        presents(&configs, OTHER);
+        source.shutdown().await.unwrap();
+        server.abort();
     }
 }

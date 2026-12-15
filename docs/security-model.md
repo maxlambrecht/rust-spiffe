@@ -285,7 +285,9 @@ anchor is outside the protection this library can provide.
   picker never falls back to an old or default identity. The source calls the
   picker only after it has published what a response removes, so removed SVIDs
   and bundle authorities are not used while the picker runs; until it returns,
-  the selected SVID stays selected only if the source still holds it.
+  the selected SVID stays selected only if the source still holds it. A withdrawn
+  source doesn't call the picker, so a response that reauthorizes it keeps only
+  the SVID selected before the withdrawal.
 - `PermissionDenied` and `NoIdentityIssued` on a monitored material RPC withdraw
   only that RPC's material, including at stream establishment and reconnect.
   Only a valid complete response reauthorizes it; byte-identical recovery advances
