@@ -5,15 +5,34 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// Strategy for selecting an X.509 SVID when multiple SVIDs are available.
+/// Chooses which X.509 SVID an [`X509Source`](crate::X509Source) presents when the
+/// Workload API delivers more than one.
 ///
-/// Implement this trait to customize SVID selection logic. The picker is called whenever
-/// a new X.509 context is received from the Workload API.
-/// Implementations must not panic.
-/// Implementations must be deterministic for a given slice of SVIDs, because the selected
-/// selection and expiry are cached with that context. Returning `None` or an out-of-range
-/// index makes the identity unavailable; the source never falls back to another SVID.
-/// Valid trust updates are still published when selection fails.
+/// A picker is a preference among the SVIDs the Workload API already authorized for this
+/// workload. It is not an authorization control: the source can present an SVID before
+/// the picker has been consulted about the current response, so don't use a picker to
+/// keep an SVID from being presented.
+///
+/// When an accepted response changes the source's material, the source publishes that
+/// material before it calls the picker. Until the picker returns, the current selection
+/// stays selected only if the response contains an equal SVID (same certificate chain,
+/// private key and hint); otherwise nothing is selected and
+/// [`X509Source::svid`](crate::X509Source::svid) returns `NoSuitableSvid`. The source
+/// publishes a further revision only if the picker selects a different SVID. A rejected
+/// response with an empty certificate or key works the same way: the source publishes
+/// the drop, keeping the selection only if it wasn't dropped, then calls the picker on
+/// the SVIDs left.
+///
+/// A withdrawn source doesn't call the picker. A response that reauthorizes it restores
+/// trust and, until the picker returns, the selection made before the withdrawal, if the
+/// response still contains it and no empty value removed it in the meantime. The picker
+/// then runs as above.
+///
+/// Implementations must not panic. Implementations must be deterministic for a given
+/// slice of SVIDs, because the selection and its expiry are cached with that context.
+/// Returning `None` or an out-of-range index makes the identity unavailable; the source
+/// never falls back to another SVID. Valid trust updates are still published when
+/// selection fails.
 ///
 /// # Example
 ///

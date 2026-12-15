@@ -9,7 +9,9 @@
 //! Workload API for rotations. Transient failures are handled by reconnecting with backoff.
 //!
 //! If multiple X.509 SVIDs are available, `X509Source` selects one using the configured picker
-//! (or the Workload API "default" SVID if no picker is set).
+//! (or the Workload API "default" SVID if no picker is set). A picker is a preference among
+//! the SVIDs the Workload API authorized for the workload, not an authorization control;
+//! see [`SvidPicker`].
 //!
 //! Use [`X509Source::updated`] to subscribe to change notifications, and [`X509Source::shutdown`]
 //! to stop background tasks.

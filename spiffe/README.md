@@ -71,6 +71,8 @@ Clones of a source share one background task. `source.updated()` notifies when t
 changes; a receiver sees the latest update sequence number, so a slow one can skip
 intermediate updates. When the agent returns several SVIDs, the source uses the first one
 unless you set `X509SourceBuilder::picker`, for example to select by the operator-defined hint.
+A picker only chooses among the SVIDs the agent authorized for the workload; it isn't an
+authorization control.
 
 To use the source for TLS, pass it to `spiffe_rustls::mtls_client` or `mtls_server`.
 
