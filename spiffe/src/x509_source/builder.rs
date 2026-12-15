@@ -338,6 +338,9 @@ impl X509SourceBuilder {
 
     /// Sets a custom SVID selection strategy.
     ///
+    /// The picker chooses among the SVIDs the Workload API authorized for the workload. It
+    /// is not an authorization control; see [`SvidPicker`] for when the source calls it.
+    ///
     /// # Examples
     ///
     /// ```no_run

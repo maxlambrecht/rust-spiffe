@@ -1230,6 +1230,11 @@ mod tests {
         /// ended.
         async fn next(&mut self) -> Vec<MetricsErrorKind> {
             self.permits.add_permits(1);
+            self.next_ended().await
+        }
+
+        /// Returns the error kinds recorded until the stream of a served response ended.
+        async fn next_ended(&mut self) -> Vec<MetricsErrorKind> {
             let mut kinds = Vec::new();
             while kinds.last() != Some(&MetricsErrorKind::StreamEnded) {
                 kinds.push(watchdog(self.errors.recv()).await.unwrap());
@@ -1440,7 +1445,316 @@ mod tests {
 
         stepped.next().await;
         assert_eq!(stepped.source.svid().unwrap().spiffe_id().to_string(), PEER);
+        // The drop is published before the picker runs (revision 1, no SVID selected),
+        // and its selection after (revision 2).
+        assert_eq!(stepped.source.state().revision(), 2);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    /// A [`PreferService`] picker whose next call after [`PickerPause::arm`] blocks until
+    /// [`PickerPause::release`], for at most 10 seconds.
+    #[derive(Debug)]
+    struct PausingPicker {
+        armed: Arc<std::sync::atomic::AtomicBool>,
+        entered: tokio::sync::mpsc::UnboundedSender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SvidPicker for PausingPicker {
+        fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                let _sent = self.entered.send(());
+                // Returns early when the test drops its sender.
+                let _released = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+            PreferService.pick_svid(svids)
+        }
+    }
+
+    /// The test's side of a [`PausingPicker`].
+    struct PickerPause {
+        armed: Arc<std::sync::atomic::AtomicBool>,
+        entered: tokio::sync::mpsc::UnboundedReceiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    impl PickerPause {
+        fn new() -> (Self, Box<dyn SvidPicker>) {
+            let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (entered_tx, entered) = tokio::sync::mpsc::unbounded_channel();
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let picker = PausingPicker {
+                armed: Arc::clone(&armed),
+                entered: entered_tx,
+                release: std::sync::Mutex::new(release_rx),
+            };
+            (
+                Self {
+                    armed,
+                    entered,
+                    release,
+                },
+                Box::new(picker),
+            )
+        }
+
+        fn arm(&self) {
+            self.armed.store(true, Ordering::SeqCst);
+        }
+
+        /// Waits until the armed picker call has started.
+        async fn entered(&mut self) {
+            watchdog(self.entered.recv()).await.unwrap();
+        }
+
+        fn release(&self) {
+            self.release.send(()).unwrap();
+        }
+    }
+
+    /// Starts a source with a [`PausingPicker`] on `responses`, serves the next response
+    /// with the picker armed, and returns once the picker is paused in that response.
+    async fn paused_in_next_response(responses: Vec<X509svidResponse>) -> (Stepped, PickerPause) {
+        let (mut pause, picker) = PickerPause::new();
+        let stepped = Stepped::start(responses, Some(picker)).await;
+        pause.arm();
+        stepped.permits.add_permits(1);
+        pause.entered().await;
+        (stepped, pause)
+    }
+
+    // The picker blocks the worker running the supervisor; the test runs on another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn empty_key_drop_is_published_before_the_picker_runs() {
+        let initial = two_identities();
+        let (mut stepped, pause) =
+            paused_in_next_response(vec![initial.clone(), emptied(&initial, SERVICE, "key")]).await;
+        let mut updates = stepped.source.updated();
+
+        let state = stepped.source.state();
+        assert!(matches!(state.svid(), Err(X509SourceError::NoSuitableSvid)));
+        assert!(matches!(
+            stepped.source.svid(),
+            Err(X509SourceError::NoSuitableSvid)
+        ));
+        assert_eq!(held_svids(&stepped.source), [PEER]);
+        assert_eq!(state.revision(), 1);
+        assert_eq!(updates.last(), 1);
+
+        pause.release();
+        assert_eq!(watchdog(updates.changed()).await.unwrap(), 2);
+        assert_eq!(stepped.source.svid().unwrap().spiffe_id().to_string(), PEER);
+        assert_eq!(stepped.source.state().revision(), 2);
+        assert_eq!(
+            stepped.next_ended().await,
+            [
+                MetricsErrorKind::UpdateRejected,
+                MetricsErrorKind::StreamEnded
+            ]
+        );
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn empty_key_and_bundle_drop_is_published_before_the_picker_runs() {
+        let initial = two_identities();
+        let mut rejected = emptied(&initial, SERVICE, "key");
+        rejected.svids.first_mut().unwrap().bundle = Vec::new().into();
+        let (mut stepped, pause) = paused_in_next_response(vec![initial, rejected]).await;
+
+        assert!(matches!(
+            stepped.source.svid(),
+            Err(X509SourceError::NoSuitableSvid)
+        ));
+        assert_eq!(held_svids(&stepped.source), [PEER]);
+        assert_eq!(authorities(&stepped.source, "example.org"), Some(0));
+        assert_eq!(authorities(&stepped.source, FOREIGN), Some(1));
         assert_eq!(stepped.source.state().revision(), 1);
+
+        pause.release();
+        stepped.next_ended().await;
+        assert_eq!(stepped.source.svid().unwrap().spiffe_id().to_string(), PEER);
+        assert_eq!(stepped.source.state().revision(), 2);
+        assert_eq!(authorities(&stepped.source, "example.org"), Some(0));
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kept_selection_is_published_once_while_the_picker_runs() {
+        // The selected SVID stays, so it stays selected while the picker runs, and the
+        // picker's identical selection publishes nothing more.
+        let initial = two_identities();
+        let mut rejected = emptied(&initial, PEER, "key");
+        rejected.svids.first_mut().unwrap().bundle = Vec::new().into();
+        let (mut stepped, pause) = paused_in_next_response(vec![initial, rejected]).await;
+
+        assert_eq!(
+            stepped.source.svid().unwrap().spiffe_id().to_string(),
+            SERVICE
+        );
+        assert_eq!(held_svids(&stepped.source), [SERVICE]);
+        assert_eq!(authorities(&stepped.source, FOREIGN), Some(0));
+        assert_eq!(stepped.source.state().revision(), 1);
+
+        pause.release();
+        stepped.next_ended().await;
+        assert_eq!(stepped.source.state().revision(), 1);
+        assert_eq!(stepped.source.updated().last(), 1);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn empty_bundle_alone_does_not_run_the_picker() {
+        let initial = two_identities();
+        let (mut pause, picker) = PickerPause::new();
+        let mut stepped = Stepped::start(
+            vec![initial.clone(), emptied(&initial, PEER, "bundle")],
+            Some(picker),
+        )
+        .await;
+        pause.arm();
+
+        stepped.next().await;
+        assert!(
+            pause.entered.try_recv().is_err(),
+            "no SVID left to reselect"
+        );
+        assert_eq!(stepped.source.state().revision(), 1);
+        assert_eq!(authorities(&stepped.source, FOREIGN), Some(0));
+        assert_eq!(
+            stepped.source.svid().unwrap().spiffe_id().to_string(),
+            SERVICE
+        );
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    /// `initial` with `example.org = [cert1]` and federated `other.org = [cert2]`.
+    fn with_federation() -> X509svidResponse {
+        let mut response =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        response.federated_bundles.insert(
+            FOREIGN.into(),
+            include_bytes!("../../tests/testdata/bundle/x509/cert2.der")
+                .to_vec()
+                .into(),
+        );
+        response
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn accepted_federation_removal_is_published_before_the_picker_runs() {
+        let updated =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let (mut stepped, pause) = paused_in_next_response(vec![with_federation(), updated]).await;
+        let selected = stepped.source.svid().unwrap();
+
+        assert_eq!(authorities(&stepped.source, FOREIGN), None);
+        assert_eq!(stepped.source.svid().unwrap(), selected);
+        assert_eq!(stepped.source.state().revision(), 1);
+
+        pause.release();
+        assert_eq!(stepped.next_ended().await, [MetricsErrorKind::StreamEnded]);
+        assert_eq!(stepped.source.state().revision(), 1);
+        assert_eq!(authorities(&stepped.source, FOREIGN), None);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn accepted_authority_removal_is_published_before_the_picker_runs() {
+        let both = [
+            &include_bytes!("../../tests/testdata/bundle/x509/cert1.der")[..],
+            &include_bytes!("../../tests/testdata/bundle/x509/cert2.der")[..],
+        ]
+        .concat();
+        let initial = x509_svid_response(&both);
+        let updated =
+            x509_svid_response(include_bytes!("../../tests/testdata/bundle/x509/cert1.der"));
+        let (mut stepped, pause) = paused_in_next_response(vec![initial, updated]).await;
+
+        assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+        assert_eq!(
+            stepped.source.svid().unwrap().spiffe_id().to_string(),
+            SERVICE
+        );
+        assert_eq!(stepped.source.state().revision(), 1);
+
+        pause.release();
+        stepped.next_ended().await;
+        assert_eq!(stepped.source.state().revision(), 1);
+        assert_eq!(authorities(&stepped.source, "example.org"), Some(1));
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    /// `initial` with a new certificate and key for `spiffe_id`, the SVIDs in reverse order.
+    fn rotated(initial: &X509svidResponse, spiffe_id: &str) -> X509svidResponse {
+        let mut rotated = initial.clone();
+        let (leaf, key) = generated_svid(spiffe_id);
+        let entry = rotated
+            .svids
+            .iter_mut()
+            .find(|entry| entry.spiffe_id == spiffe_id)
+            .unwrap();
+        entry.x509_svid = leaf.into();
+        entry.x509_svid_key = key.into();
+        rotated.svids.reverse();
+        rotated
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn accepted_update_keeps_a_held_selection_while_the_picker_runs() {
+        let initial = two_identities();
+        let rotated = rotated(&initial, PEER);
+        let (mut stepped, pause) = paused_in_next_response(vec![initial, rotated]).await;
+        let selected = stepped.source.svid().unwrap();
+
+        // `example.org/service` is still held, so it stays selected.
+        assert_eq!(stepped.source.svid().unwrap(), selected);
+        assert_eq!(held_svids(&stepped.source), [PEER, SERVICE]);
+        assert_eq!(stepped.source.state().revision(), 1);
+
+        pause.release();
+        stepped.next_ended().await;
+        assert_eq!(stepped.source.state().revision(), 1);
+        assert_eq!(stepped.source.updated().last(), 1);
+        assert_eq!(stepped.source.svid().unwrap(), selected);
+        stepped.source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn accepted_rotation_of_the_selected_svid_selects_nothing_until_the_picker_returns() {
+        let initial = two_identities();
+        let rotated = rotated(&initial, SERVICE);
+        let (mut stepped, pause) = paused_in_next_response(vec![initial, rotated]).await;
+        let held = stepped.source.svid();
+        assert!(
+            matches!(held, Err(X509SourceError::NoSuitableSvid)),
+            "the replaced SVID is still selected: {:?}",
+            held.map(|svid| svid.spiffe_id().to_string())
+        );
+        assert_eq!(held_svids(&stepped.source), [PEER, SERVICE]);
+        assert_eq!(stepped.source.state().revision(), 1);
+
+        pause.release();
+        stepped.next_ended().await;
+        assert_eq!(stepped.source.state().revision(), 2);
+        assert_eq!(stepped.source.updated().last(), 2);
+        let svid = stepped.source.svid().unwrap();
+        assert_eq!(svid.spiffe_id().to_string(), SERVICE);
+        assert_eq!(
+            Some(svid),
+            stepped
+                .source
+                .state()
+                .context()
+                .unwrap()
+                .svids()
+                .last()
+                .cloned()
+        );
         stepped.source.shutdown().await.unwrap();
     }
 
