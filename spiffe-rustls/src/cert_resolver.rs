@@ -142,6 +142,10 @@ impl ServerCertResolverBuilder {
 
     /// Builds the resolver and a material and refresh status subscription.
     ///
+    /// The status holds a handle to the source: while it is alive, dropping the
+    /// resolver and every other source handle doesn't stop the source. See
+    /// [`TlsStatus`](crate::TlsStatus#lifetime).
+    ///
     /// # Errors
     ///
     /// Returns the same errors as [`Self::build`].
@@ -248,6 +252,10 @@ impl ClientCertResolverBuilder {
     }
 
     /// Builds the resolver and a material and refresh status subscription.
+    ///
+    /// The status holds a handle to the source: while it is alive, dropping the
+    /// resolver and every other source handle doesn't stop the source. See
+    /// [`TlsStatus`](crate::TlsStatus#lifetime).
     ///
     /// # Errors
     ///
