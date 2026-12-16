@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `JwtSource::shutdown()` and `shutdown_with_timeout()` drop the source's cached JWT-SVID client, so its connection to the Workload API closes while other handles to the source are still alive; a fetch in progress keeps its client until it returns. Before, the connection stayed open until the last handle dropped, and a fetch that was creating a client when shutdown started cached it afterwards; that fetch now returns `JwtSourceError::Closed`. With a custom `client_factory`, the source only drops its references to the clients it got, and keeps the factory, and anything it captures, until the last handle drops.
+
 ## [0.20.0] - 2026-12-22
 
 Upgrading from 0.19: see the [migration guide](../docs/migration-spiffe-0.20.md).

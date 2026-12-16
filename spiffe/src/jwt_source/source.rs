@@ -218,6 +218,18 @@ impl JwtSourceUpdates {
 /// Use [`JwtSource::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`JwtSource::shutdown_with_timeout`] for an explicit one.
 ///
+/// Shutdown releases the Workload API clients the source holds, even while other
+/// handles to it are alive: the supervisor's bundle stream client, and the cached
+/// client for JWT-SVID fetches. When the source creates its clients itself, without a
+/// custom client factory, their connections to the agent close. A fetch in progress
+/// keeps its client until it returns. The source's remaining state, such as its last
+/// bundles, is freed when the last handle drops.
+///
+/// Clients from a custom
+/// [`client_factory`](crate::JwtSourceBuilder::client_factory) stay the caller's: the
+/// source only drops its own references to them. The source keeps the factory itself,
+/// and anything the factory captures, until the last handle drops.
+///
 /// # Runtime
 ///
 /// Build and use the source under Tokio with the I/O and time drivers enabled
@@ -307,6 +319,9 @@ pub(super) struct Inner {
     // Protected by Mutex to prevent concurrent creation.
     cached_client: ArcSwap<Option<Arc<WorkloadApiClient>>>,
     client_creation_mutex: Mutex<()>,
+    // Orders storing a client against shutdown releasing it. Held only for the closed
+    // check and the store, never across an await.
+    client_slot: std::sync::Mutex<()>,
 
     // Supervisor configuration and dependencies.
     reconnect: ReconnectConfig,
@@ -389,14 +404,56 @@ impl Inner {
 
     /// Internal helper that actually creates and stores the client.
     /// Must be called while holding `client_creation_mutex`.
+    ///
+    /// Returns `Closed` when the source closed while the factory ran, whether the
+    /// factory succeeded or failed; a created client is dropped without being cached.
     async fn recreate_client_inner(&self) -> Result<Arc<WorkloadApiClient>, JwtSourceError> {
-        let client = (self.client.make_client)()
-            .await
-            .map_err(JwtSourceError::Source)?;
-        let client_arc = Arc::new(client);
-        self.cached_client
-            .store(Arc::new(Some(Arc::clone(&client_arc))));
-        Ok(client_arc)
+        if self.is_closing() {
+            return Err(JwtSourceError::Closed);
+        }
+        let client = match (self.client.make_client)().await {
+            Ok(client) => Arc::new(client),
+            Err(_) if self.is_closing() => return Err(JwtSourceError::Closed),
+            Err(e) => return Err(JwtSourceError::Source(e)),
+        };
+        // Clients are dropped after the slot lock is released: a client's destructor
+        // runs caller code, which may call back into the source.
+        let displaced = {
+            let _slot = self.lock_client_slot();
+            (!self.is_closing())
+                .then(|| self.cached_client.swap(Arc::new(Some(Arc::clone(&client)))))
+        };
+        match displaced {
+            Some(displaced) => {
+                drop(displaced);
+                Ok(client)
+            }
+            None => Err(JwtSourceError::Closed),
+        }
+    }
+
+    /// Drops the source's reference to its cached JWT-SVID client.
+    ///
+    /// Call after marking the source closed: a client creation that finishes later sees
+    /// the closure under the same lock and does not cache its client. The client is
+    /// dropped after the lock is released.
+    fn release_client(&self) {
+        let released = {
+            let _slot = self.lock_client_slot();
+            self.cached_client.swap(Arc::new(None))
+        };
+        drop(released);
+    }
+
+    fn lock_client_slot(&self) -> std::sync::MutexGuard<'_, ()> {
+        // The guarded data is `()`, so a poisoned lock carries no broken state.
+        self.client_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.cancel.is_cancelled()
     }
 }
 
@@ -409,6 +466,7 @@ impl Debug for Inner {
                 &"<ArcSwap<Option<Arc<WorkloadApiClient>>>>",
             )
             .field("client_creation_mutex", &"<Mutex<()>>")
+            .field("client_slot", &"<Mutex<()>>")
             .field("reconnect", &self.reconnect)
             .field("limits", &self.limits)
             .field("make_client", &"<ClientFactory>")
@@ -884,6 +942,14 @@ impl JwtSource {
     /// directly owned futures. It does not join dependency-owned transport workers
     /// or caller-owned JWT fetches.
     ///
+    /// The first poll also drops the source's cached JWT-SVID client, without waiting
+    /// for fetches in progress: each keeps its client until it returns. A fetch that is
+    /// creating a client when shutdown starts returns [`JwtSourceError::Closed`], also
+    /// when the factory fails, and drops any client it created. Once shutdown returns,
+    /// the source holds no client it got from its factory, even while other handles to
+    /// it are alive. It keeps the factory, and anything the factory captures, until the
+    /// last handle drops.
+    ///
     /// # Errors
     ///
     /// Returns [`JwtSourceError::ShutdownTimeout`] after joining if the configured
@@ -916,6 +982,7 @@ impl JwtSource {
     async fn join_supervisor(&self, timeout: Option<Duration>) -> bool {
         self.inner.closed.store(true, Ordering::Release);
         self.inner.cancel.cancel();
+        self.inner.release_client();
         // Production builds install the task synchronously before returning a source.
         // Test-only sources may intentionally have no supervisor.
         let Some(task) = self.inner.supervisor.get() else {
@@ -934,6 +1001,8 @@ impl JwtSource {
     }
 
     /// Requests cancellation, then aborts and joins after a graceful deadline.
+    ///
+    /// Releases the same clients as [`JwtSource::shutdown`].
     ///
     /// Each caller has its own `timeout`. When its grace period expires, it
     /// requests abort and continues waiting for actual supervisor completion.
@@ -1035,6 +1104,7 @@ impl JwtSource {
             }),
             cached_client: ArcSwap::from(Arc::new(None)),
             client_creation_mutex: Mutex::new(()),
+            client_slot: std::sync::Mutex::new(()),
             reconnect,
             client,
             limits,
@@ -1192,6 +1262,7 @@ impl JwtSource {
             }),
             cached_client: ArcSwap::from(Arc::new(None)),
             client_creation_mutex: Mutex::new(()),
+            client_slot: std::sync::Mutex::new(()),
             reconnect,
             client: ClientConfig {
                 make_client,
@@ -3220,3 +3291,7 @@ mod startup_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "shutdown_release_tests.rs"]
+mod shutdown_release_tests;

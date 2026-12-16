@@ -258,6 +258,85 @@ pub(crate) fn serve_duplex(steps: Vec<Step>) -> (Server, super::lifecycle_test_s
     (server, factory)
 }
 
+#[cfg(feature = "jwt-source")]
+/// A loopback TCP connection to the fake agent, counted while it is open.
+pub(crate) struct CountedTcp {
+    io: tokio::net::TcpStream,
+    open: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "jwt-source")]
+impl Drop for CountedTcp {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "jwt-source")]
+impl tonic::transport::server::Connected for CountedTcp {
+    type ConnectInfo = ();
+    fn connect_info(&self) -> Self::ConnectInfo {}
+}
+
+#[cfg(feature = "jwt-source")]
+impl tokio::io::AsyncRead for CountedTcp {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+#[cfg(feature = "jwt-source")]
+impl tokio::io::AsyncWrite for CountedTcp {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(feature = "jwt-source")]
+/// Serves `steps` on IPv4 loopback and counts the agent's open connections.
+///
+/// The count drops when the server releases a connection, which follows the client closing
+/// it, so poll it rather than reading it once.
+pub(crate) async fn counted_server(
+    steps: Vec<Step>,
+) -> (Server, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+    let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&open);
+    let incoming = futures::stream::unfold(listener, move |listener| {
+        let open = Arc::clone(&counter);
+        async move {
+            let io = listener.accept().await.map(|(io, _)| {
+                open.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                CountedTcp { io, open }
+            });
+            Some((io, listener))
+        }
+    });
+    (serve_incoming(endpoint, incoming, steps), open)
+}
+
 /// Serializes unavailable endpoints, the only listeners on IPv6 loopback.
 static UNAVAILABLE_TCP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
