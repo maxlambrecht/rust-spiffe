@@ -266,6 +266,10 @@ impl WorkloadApiClient {
 
     /// Validates a JWT-SVID token for the given audience and returns the parsed [`JwtSvid`].
     ///
+    /// A token over the encoded [input-size limits](crate::svid::jwt#input-size-limits)
+    /// is rejected without calling the Workload API. Any other token is sent,
+    /// even if it is malformed.
+    ///
     /// The Workload API endpoint verifies the token's signature against the
     /// workload's JWT bundles. Its answer is then checked, not trusted: after a
     /// successful RPC, the response must carry the required fields, and the
@@ -287,6 +291,8 @@ impl WorkloadApiClient {
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if:
+    /// - the token is over a size limit ([`JwtSvidError::InvalidJwtFormat`], or
+    ///   [`JwtSvidError::InvalidBase64`] for the header or claims segment),
     /// - the Workload API rejects the token or the RPC fails,
     /// - the response omits its `spiffe_id` or required claims, or a required
     ///   claim is malformed ([`WorkloadApiError::MissingRequiredField`],
@@ -305,6 +311,8 @@ impl WorkloadApiClient {
     /// Token errors are wrapped in [`WorkloadApiError::JwtSvid`]. No error
     /// includes the token.
     ///
+    /// [`JwtSvidError::InvalidJwtFormat`]: crate::JwtSvidError::InvalidJwtFormat
+    /// [`JwtSvidError::InvalidBase64`]: crate::JwtSvidError::InvalidBase64
     /// [`JwtSvidError::InvalidAudience`]: crate::JwtSvidError::InvalidAudience
     /// [`JwtSvidError::Expired`]: crate::JwtSvidError::Expired
     /// [`JwtSvidError::NotYetValid`]: crate::JwtSvidError::NotYetValid
@@ -315,6 +323,8 @@ impl WorkloadApiClient {
         audience: &str,
         jwt_token: &str,
     ) -> Result<JwtSvid, WorkloadApiError> {
+        // Size only: a malformed token within the limits is still for the agent to reject.
+        JwtSvid::check_encoded_size(jwt_token)?;
         let response = self.validate_jwt(audience, jwt_token).await?;
         Self::validate_jwt_response(&response)?;
         let (jwt_svid, not_before) = JwtSvid::parse_insecure_with_not_before(jwt_token)?;

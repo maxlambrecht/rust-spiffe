@@ -51,9 +51,9 @@
 //! verification bundle. The header and claims each retain their 64 KiB decoded
 //! limit and 87,381-byte encoded precheck.
 //!
-//! `WorkloadApiClient::validate_jwt_token` sends the token to the agent first
-//! and parses it locally, under these limits, only after the agent accepts it.
-//! It does not apply them before the request.
+//! `WorkloadApiClient::validate_jwt_token` applies the encoded limits before it
+//! sends the token to the agent, and parses the token locally only after the
+//! agent accepts it.
 //!
 //! ## `kid` compatibility constraint
 //!
@@ -1456,22 +1456,32 @@ impl JwtSvid {
 mod verification_tests;
 
 impl JwtSvid {
+    /// Checks `token` against the encoded input-size limits, without decoding it.
+    ///
+    /// `Ok` says nothing about the format: a token without exactly three segments
+    /// is only checked against the limit for the whole token.
+    pub(crate) fn check_encoded_size(token: &str) -> Result<(), JwtSvidError> {
+        if token.len() > MAX_ENCODED_JWT_SIZE {
+            return Err(JwtSvidError::InvalidJwtFormat);
+        }
+        let Some((header, claims, signature)) = split_segments(token) else {
+            return Ok(());
+        };
+        if signature.len() > MAX_ENCODED_JWT_SIGNATURE_SIZE {
+            return Err(JwtSvidError::InvalidJwtFormat);
+        }
+        check_encoded_segment_size(header)?;
+        check_encoded_segment_size(claims)
+    }
+
     // Retain the bounded decoded claims for the verification-only nbf parser.
     fn parse_with_header(
         token: &str,
         parse_header: impl FnOnce(&[u8]) -> Result<Header, JwtSvidError>,
     ) -> Result<(Self, Vec<u8>), JwtSvidError> {
-        if token.len() > MAX_ENCODED_JWT_SIZE {
-            return Err(JwtSvidError::InvalidJwtFormat);
-        }
-
-        let mut it = token.split('.');
-        let header_b64 = it.next().ok_or(JwtSvidError::InvalidJwtFormat)?;
-        let claims_b64 = it.next().ok_or(JwtSvidError::InvalidJwtFormat)?;
-        let sig_b64 = it.next().ok_or(JwtSvidError::InvalidJwtFormat)?;
-        if sig_b64.len() > MAX_ENCODED_JWT_SIGNATURE_SIZE || it.next().is_some() {
-            return Err(JwtSvidError::InvalidJwtFormat);
-        }
+        Self::check_encoded_size(token)?;
+        let (header_b64, claims_b64, _) =
+            split_segments(token).ok_or(JwtSvidError::InvalidJwtFormat)?;
 
         let header_json = decode_b64url_to_vec(header_b64)?;
         let claims_json = decode_b64url_to_vec(claims_b64)?;
@@ -1603,17 +1613,31 @@ const MAX_ENCODED_JWT_SIGNATURE_SIZE: usize = (8_192usize / 8 * 4).div_ceil(3);
 const MAX_ENCODED_JWT_SIZE: usize =
     2 * MAX_ENCODED_JWT_JSON_SEGMENT_SIZE + MAX_ENCODED_JWT_SIGNATURE_SIZE + 2; // Two dots.
 
+/// Splits a compact token into its header, claims and signature segments, or
+/// returns `None` if it doesn't have exactly three.
+fn split_segments(token: &str) -> Option<(&str, &str, &str)> {
+    let mut it = token.split('.');
+    let segments = (it.next()?, it.next()?, it.next()?);
+    it.next().is_none().then_some(segments)
+}
+
+/// Rejects a segment too long to decode within `MAX_JWT_SEGMENT_SIZE`.
+const fn check_encoded_segment_size(segment: &str) -> Result<(), JwtSvidError> {
+    // Base64url encoding expands data by ~33%, so the encoded size gives us an upper bound.
+    if segment.len() > MAX_ENCODED_JWT_JSON_SEGMENT_SIZE {
+        return Err(JwtSvidError::InvalidBase64);
+    }
+    Ok(())
+}
+
 /// Decode base64url (no padding) into bytes.
 ///
 /// Applies size limits to prevent excessive memory allocation from malicious input.
 fn decode_b64url_to_vec(input: &str) -> Result<Vec<u8>, JwtSvidError> {
     use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-    // Base64url encoding expands data by ~33%, so the encoded size gives us an upper bound.
     // Reject obviously oversized inputs before attempting to decode.
-    if input.len() > MAX_ENCODED_JWT_JSON_SEGMENT_SIZE {
-        return Err(JwtSvidError::InvalidBase64);
-    }
+    check_encoded_segment_size(input)?;
 
     let mut buf = vec![0u8; input.len()];
 
