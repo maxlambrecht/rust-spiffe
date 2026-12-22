@@ -311,6 +311,12 @@ impl JwtSourceBuilder {
     /// must tolerate abandonment and yield during asynchronous work; invoking the
     /// callback or polling its future must not block synchronously. Tasks spawned
     /// by a custom factory remain that factory's responsibility.
+    ///
+    /// The source drops the clients it gets from the factory when it no longer needs
+    /// them, and on [`JwtSource::shutdown`]; it never closes them. A fetch in progress
+    /// keeps its client until it returns. A factory that returns clones of a client the
+    /// caller keeps leaves that client usable after shutdown. The source keeps the
+    /// factory, and anything it captures, until the last handle to the source drops.
     #[must_use]
     pub fn client_factory(mut self, factory: ClientFactory) -> Self {
         self.make_client = Some(factory);
