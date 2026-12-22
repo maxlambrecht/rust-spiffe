@@ -95,6 +95,9 @@ mod tests {
         let mut unscored = Vec::new();
 
         for case in manifest.get("cases").and_then(Value::as_array).unwrap() {
+            if case.get("retired").is_some() {
+                continue;
+            }
             let id = text(case, "id");
             assert!(ids.insert(id), "duplicate case {id}");
             let operation = text(case, "operation");
@@ -131,9 +134,11 @@ mod tests {
         }
 
         println!(
-            "spiffe-conformance v0.2.0 spiffe-id, operations parse_id and parse_trust_domain: \
-             {passed} of {} scored cases passed; {} unscored ({}); 0 unsupported",
+            "spiffe-conformance v0.3.0 spiffe-id, operations parse_id and parse_trust_domain: \
+             {passed} of {} scored cases passed (0 known failures, {} unexpected failures); \
+             {} unscored ({}); 0 unsupported",
             passed + failures.len(),
+            failures.len(),
             unscored.len(),
             unscored.join(", "),
         );
