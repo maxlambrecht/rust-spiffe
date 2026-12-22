@@ -43,18 +43,23 @@ struct MaterialState {
     material: std::result::Result<Arc<MaterialSnapshot>, Arc<Error>>,
 }
 
+type StateSender = watch::Sender<Arc<MaterialState>>;
+
 /// Converts source revisions and publishes the results, for the watcher task and for
 /// acquisitions that find the source ahead of the applied revision.
 #[derive(Debug)]
 struct Publisher {
     // `None` once the watcher has terminated: nothing is converted or published after.
-    // Held while converting, so one revision is converted once, and publications
-    // only move forward. Nothing logs while it is held: a log subscriber may call
-    // `TlsStatus::current`, so conversion diagnostics are emitted after it is
-    // released. The key provider runs while it is held and may call into this
-    // publisher on the same thread, so a converting thread never waits for it (see
-    // `Converting`).
-    tx: Mutex<Option<watch::Sender<Arc<MaterialState>>>>,
+    // Held while converting and storing, so one revision is converted once, and
+    // publications only move forward. No caller code runs while it is held, since it
+    // may drop the last watcher or call `TlsStatus::current`: subscribers are woken,
+    // superseded material is dropped and conversion diagnostics are emitted after it is
+    // released. The exceptions are the key provider, and the drop of a key it loaded
+    // when the conversion then fails. Both may call into this publisher on the same
+    // thread, so a converting thread never waits for it (see `Converting`).
+    // The sender is shared only with a publication that is still to notify: the channel
+    // closes once the watcher has terminated and that notification is done.
+    tx: Mutex<Option<Arc<StateSender>>>,
     live: AtomicBool,
     crypto: Arc<CryptoProvider>,
 }
@@ -67,7 +72,7 @@ thread_local! {
 /// until dropped, also on unwind. An acquisition on that thread, from the key
 /// provider or a log subscriber, reports an unconverted revision as pending instead
 /// of converting, and `terminate` leaves closing the channel to the conversion.
-/// Neither waits for a publisher lock while this thread holds one.
+/// Neither waits for the lock this thread already holds.
 struct Converting(*const Publisher);
 
 impl Converting {
@@ -92,8 +97,28 @@ impl Drop for Converting {
     }
 }
 
+/// What is left to do for a stored state once the publisher lock is released, because
+/// it runs caller code: wake the subscribers, and drop the superseded state, whose
+/// signing key may come from the caller's key provider.
+///
+/// The field order matters: `tx` drops first, also when a waker panics. If the watcher
+/// has terminated and this is the last pending notification, the channel closes before
+/// the superseded state drops.
+struct Unnotified {
+    tx: Arc<StateSender>,
+    _superseded: Arc<MaterialState>,
+}
+
+impl Unnotified {
+    /// Marks the channel changed and wakes the subscribers, which then read the stored
+    /// state or a newer one.
+    fn notify(self) {
+        self.tx.send_modify(|_| {});
+    }
+}
+
 impl Publisher {
-    fn lock(&self) -> MutexGuard<'_, Option<watch::Sender<Arc<MaterialState>>>> {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<StateSender>>> {
         // A panic while converting leaves the sender and the published state intact.
         self.tx.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -107,54 +132,70 @@ impl Publisher {
         material: SourceMaterial,
     ) -> Option<Arc<MaterialState>> {
         let mut diagnostics = Diagnostics::default();
-        let (published, terminated) = {
-            let mut guard = self.lock();
-            // Not live with a sender only after a `terminate` during a conversion
-            // that panicked.
-            let tx = guard
-                .as_ref()
-                .filter(|_| self.live.load(Ordering::Acquire))?;
-            let applied = Arc::clone(&tx.borrow());
-            if applied.source_revision >= source_revision {
-                return Some(applied);
-            }
-            let material = {
-                let _converting = Converting::enter(self);
-                build_material(
-                    material,
-                    source_revision + 1,
-                    &self.crypto,
-                    &mut diagnostics,
-                )
-            }
-            .map(Arc::new)
-            .map_err(Arc::new);
-            let published = Arc::new(MaterialState {
-                source_revision,
-                material,
-            });
-            // Only wakes waiting tasks; it runs no caller code.
-            tx.send_replace(Arc::clone(&published));
-            // A `terminate` during the conversion left the channel to close here.
-            let terminated = if self.live.load(Ordering::Acquire) {
-                None
-            } else {
-                guard.take()
-            };
-            (published, terminated)
+        let (applied, unnotified) = self.store(source_revision, material, &mut diagnostics)?;
+        let Some(unnotified) = unnotified else {
+            return Some(applied);
         };
-        if let Some(tx) = terminated {
-            tx.send_modify(|_| {});
-        }
+        unnotified.notify();
         diagnostics.emit();
-        if let Err(cause) = &published.material {
+        if let Err(cause) = &applied.material {
             error!("TLS material blocked at source revision {source_revision}: {cause}");
         }
-        Some(published)
+        Some(applied)
+    }
+
+    /// The part of [`Self::publish`] that holds the lock. A state stored here is visible
+    /// at once to anyone who reads it, including a subscriber woken by another
+    /// publication. The caller's notification advances the version that
+    /// [`TlsStatus::changed`] waits for.
+    fn store(
+        &self,
+        source_revision: u64,
+        material: SourceMaterial,
+        diagnostics: &mut Diagnostics,
+    ) -> Option<(Arc<MaterialState>, Option<Unnotified>)> {
+        let mut guard = self.lock();
+        // Not live with a sender only after a `terminate` during a conversion
+        // that panicked.
+        let tx = guard
+            .as_ref()
+            .filter(|_| self.live.load(Ordering::Acquire))?;
+        let applied = Arc::clone(&tx.borrow());
+        if applied.source_revision >= source_revision {
+            return Some((applied, None));
+        }
+        let material = {
+            let _converting = Converting::enter(self);
+            build_material(material, source_revision + 1, &self.crypto, diagnostics)
+        }
+        .map(Arc::new)
+        .map_err(Arc::new);
+        let stored = Arc::new(MaterialState {
+            source_revision,
+            material,
+        });
+        // `false` wakes nobody. `applied` keeps the superseded state alive.
+        tx.send_if_modified(|state| {
+            *state = Arc::clone(&stored);
+            false
+        });
+        let tx = if self.live.load(Ordering::Acquire) {
+            Arc::clone(tx)
+        } else {
+            // A `terminate` during the conversion left the channel to close here. One
+            // notification covers both.
+            guard.take()?
+        };
+        let unnotified = Unnotified {
+            tx,
+            _superseded: applied,
+        };
+        Some((stored, Some(unnotified)))
     }
 
     /// Ends refresh: later acquisitions neither convert nor publish. Notifies
-    /// subscribers, then closes the channel.
+    /// subscribers, then closes the channel, unless a publication is still notifying:
+    /// then the channel closes when that is done.
     fn terminate(&self) {
         if Converting::holds(self) {
             // This thread holds the lock: `publish` closes the channel once the
@@ -472,7 +513,7 @@ impl MaterialWatcher {
             material: Ok(initial),
         }));
         let publisher = Arc::new(Publisher {
-            tx: Mutex::new(Some(tx)),
+            tx: Mutex::new(Some(Arc::new(tx))),
             live: AtomicBool::new(true),
             crypto,
         });
@@ -1778,14 +1819,14 @@ mod tests {
         }
     }
 
-    /// Runs `acquire` on its own thread, so a deadlock fails the test instead of
+    /// Runs `run` on its own thread, so a deadlock fails the test instead of
     /// hanging it, and returns its result with `runtime`.
     fn without_deadlock<T: Send + 'static>(
         runtime: tokio::runtime::Runtime,
-        acquire: impl FnOnce() -> T + Send + 'static,
+        run: impl FnOnce() -> T + Send + 'static,
     ) -> (T, tokio::runtime::Runtime) {
         let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || done.send(acquire()).unwrap());
+        std::thread::spawn(move || done.send(run()).unwrap());
         let Ok(result) = finished.recv_timeout(std::time::Duration::from_secs(10)) else {
             #[expect(
                 clippy::mem_forget,
@@ -1793,7 +1834,7 @@ mod tests {
                           the lock the deadlocked thread holds"
             )]
             std::mem::forget(runtime);
-            panic!("the acquisition deadlocked");
+            panic!("deadlocked");
         };
         (result, runtime)
     }
@@ -1942,6 +1983,375 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Drops the watcher it holds when woken, as a task that owns the last TLS
+    /// configuration and ends on a status change does, then reports it.
+    struct WatcherDroppingWaker {
+        watcher: Mutex<Option<MaterialWatcher>>,
+        dropped: std::sync::mpsc::Sender<()>,
+    }
+    impl std::task::Wake for WatcherDroppingWaker {
+        fn wake(self: Arc<Self>) {
+            let watcher = self.watcher.lock().unwrap().take();
+            if let Some(watcher) = watcher {
+                drop(watcher);
+                self.dropped.send(()).unwrap();
+            }
+        }
+    }
+
+    /// Polls `future` once with `waker`.
+    fn poll_with<F: std::future::Future>(
+        future: std::pin::Pin<&mut F>,
+        waker: &std::task::Waker,
+    ) -> std::task::Poll<F::Output> {
+        future.poll(&mut std::task::Context::from_waker(waker))
+    }
+
+    /// One worker thread, which runs the watcher task.
+    fn driven_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    /// The watcher task never runs on it.
+    fn undriven_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    fn spawn_on(
+        runtime: &tokio::runtime::Runtime,
+        src: &Arc<FakeSource>,
+        crypto: Arc<CryptoProvider>,
+    ) -> MaterialWatcher {
+        let _entered = runtime.enter();
+        MaterialWatcher::spawn_watching(Arc::clone(src), TerminalSourcePolicy::FailClosed, crypto)
+            .unwrap()
+    }
+
+    /// Asserts that `status`, not notified yet, reports revision 1 and the end of
+    /// refresh in one notification, then the closed channel.
+    fn assert_revision_1_then_closed(runtime: &tokio::runtime::Runtime, mut status: TlsStatus) {
+        let mut changed = || {
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), status.changed()).await
+                })
+                .expect("a notification or the closed channel")
+        };
+        changed().unwrap();
+        let closed = changed();
+        assert!(matches!(closed, Err(Error::SourceClosed)), "got {closed:?}");
+        let current = status.current();
+        assert_eq!(current.applied_revision(), 1);
+        assert!(!current.is_refreshing());
+    }
+
+    #[test]
+    fn a_status_waker_can_drop_the_last_watcher_when_the_watcher_task_publishes() {
+        ensure_provider();
+        let runtime = driven_runtime();
+        let src = Arc::new(make_fake_source());
+        let watcher = spawn_on(&runtime, &src, crate::crypto::test_provider());
+        let status = watcher.status();
+        let mut waiting = status.clone();
+        let (dropped, watcher_dropped) = std::sync::mpsc::channel();
+        let waker = std::task::Waker::from(Arc::new(WatcherDroppingWaker {
+            watcher: Mutex::new(Some(watcher)),
+            dropped,
+        }));
+        let mut changed = Box::pin(waiting.changed());
+        assert!(poll_with(changed.as_mut(), &waker).is_pending());
+
+        let ((), runtime) = without_deadlock(runtime, move || {
+            src.notify_update();
+            watcher_dropped.recv().unwrap();
+        });
+        assert_revision_1_then_closed(&runtime, status);
+    }
+
+    #[test]
+    fn a_status_waker_can_drop_the_last_watcher_when_an_acquisition_publishes() {
+        ensure_provider();
+        // The watcher never runs, so the status read below converts revision 1.
+        let runtime = undriven_runtime();
+        let src = Arc::new(make_fake_source());
+        let watcher = spawn_on(&runtime, &src, crate::crypto::test_provider());
+        let status = watcher.status();
+        let mut waiting = status.clone();
+        let (dropped, watcher_dropped) = std::sync::mpsc::channel();
+        let waker = std::task::Waker::from(Arc::new(WatcherDroppingWaker {
+            watcher: Mutex::new(Some(watcher)),
+            dropped,
+        }));
+        let mut changed = Box::pin(waiting.changed());
+        assert!(poll_with(changed.as_mut(), &waker).is_pending());
+        src.notify_update();
+
+        let reading = status.clone();
+        let (converted, runtime) = without_deadlock(runtime, move || reading.current());
+        watcher_dropped.try_recv().unwrap();
+        assert_eq!(converted.applied_revision(), 1);
+        assert!(converted.is_available());
+        assert_revision_1_then_closed(&runtime, status);
+    }
+
+    /// Loads keys that run `on_drop`, once set, when the first of them is dropped.
+    struct KeysWithDrop {
+        on_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl KeysWithDrop {
+        const fn new() -> Self {
+            Self {
+                on_drop: Mutex::new(None),
+            }
+        }
+
+        fn on_drop(&self, run: impl FnOnce() + Send + 'static) {
+            *self.on_drop.lock().unwrap() = Some(Box::new(run));
+        }
+    }
+    impl std::fmt::Debug for KeysWithDrop {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("KeysWithDrop").finish_non_exhaustive()
+        }
+    }
+    #[derive(Debug)]
+    struct KeyWithDrop {
+        key: Arc<dyn rustls::sign::SigningKey>,
+        keys: &'static KeysWithDrop,
+    }
+    impl Drop for KeyWithDrop {
+        fn drop(&mut self) {
+            let on_drop = self
+                .keys
+                .on_drop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(run) = on_drop {
+                run();
+            }
+        }
+    }
+    impl rustls::sign::SigningKey for KeyWithDrop {
+        fn choose_scheme(
+            &self,
+            offered: &[rustls::SignatureScheme],
+        ) -> Option<Box<dyn rustls::sign::Signer>> {
+            self.key.choose_scheme(offered)
+        }
+        fn public_key(&self) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
+            self.key.public_key()
+        }
+        fn algorithm(&self) -> rustls::SignatureAlgorithm {
+            self.key.algorithm()
+        }
+    }
+    impl rustls::crypto::KeyProvider for &'static KeysWithDrop {
+        fn load_private_key(
+            &self,
+            key_der: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> std::result::Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            let key = crate::crypto::test_provider()
+                .key_provider
+                .load_private_key(key_der)?;
+            Ok(Arc::new(KeyWithDrop { key, keys: self }))
+        }
+    }
+
+    #[test]
+    fn dropping_a_superseded_key_can_drop_the_last_watcher() {
+        static HELD: KeysWithDrop = KeysWithDrop::new();
+        static KEYS: &KeysWithDrop = &HELD;
+        ensure_provider();
+        let provider = Arc::new(CryptoProvider {
+            key_provider: &KEYS,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        });
+        let runtime = driven_runtime();
+        let src = Arc::new(make_fake_source());
+        let watcher = spawn_on(&runtime, &src, provider);
+        let status = watcher.status();
+        let (dropped, watcher_dropped) = std::sync::mpsc::channel();
+        HELD.on_drop(move || {
+            drop(watcher);
+            let _sent = dropped.send(());
+        });
+
+        // The watcher task publishes revision 1 and drops the key of revision 0.
+        let ((), runtime) = without_deadlock(runtime, move || {
+            src.notify_update();
+            watcher_dropped.recv().unwrap();
+        });
+        assert_revision_1_then_closed(&runtime, status);
+    }
+
+    /// Counts its wakeups.
+    #[derive(Default)]
+    struct CountingWaker {
+        wakeups: std::sync::atomic::AtomicUsize,
+    }
+    impl std::task::Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.wakeups.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Stores `src`'s current revision as `Publisher::publish` does, and stops before
+    /// the notification.
+    fn store_without_notifying(status: &TlsStatus, src: &FakeSource) -> Unnotified {
+        let source = src.observe();
+        let (stored, unnotified) = status
+            .publisher
+            .store(
+                source.revision,
+                source.material,
+                &mut Diagnostics::default(),
+            )
+            .unwrap();
+        assert_eq!(stored.source_revision, source.revision);
+        unnotified.unwrap()
+    }
+
+    #[test]
+    fn a_termination_between_a_store_and_its_notification_loses_no_wakeup() {
+        use std::task::Poll;
+        ensure_provider();
+        let runtime = undriven_runtime();
+        let src = Arc::new(make_fake_source());
+        let watcher = spawn_on(&runtime, &src, crate::crypto::test_provider());
+        let status = watcher.status();
+        let mut waiting = status.clone();
+        let counter = Arc::new(CountingWaker::default());
+        let waker = std::task::Waker::from(Arc::clone(&counter));
+        let mut changed = Box::pin(waiting.changed());
+        assert!(poll_with(changed.as_mut(), &waker).is_pending());
+
+        src.notify_update();
+        let unnotified = store_without_notifying(&status, &src);
+        assert_eq!(counter.wakeups.load(Ordering::SeqCst), 0);
+        drop(watcher);
+
+        assert_eq!(counter.wakeups.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            poll_with(changed.as_mut(), &waker),
+            Poll::Ready(Ok(()))
+        ));
+        drop(changed);
+        let current = status.current();
+        assert_eq!(current.applied_revision(), 1);
+        assert!(!current.is_refreshing());
+
+        // The late notification wakes the subscriber again, then closes the channel.
+        let mut changed = Box::pin(waiting.changed());
+        assert!(poll_with(changed.as_mut(), &waker).is_pending());
+        unnotified.notify();
+        assert_eq!(counter.wakeups.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            poll_with(changed.as_mut(), &waker),
+            Poll::Ready(Ok(()))
+        ));
+        drop(changed);
+        let mut changed = Box::pin(waiting.changed());
+        assert!(matches!(
+            poll_with(changed.as_mut(), &waker),
+            Poll::Ready(Err(Error::SourceClosed))
+        ));
+    }
+
+    struct PanickingWaker;
+    impl std::task::Wake for PanickingWaker {
+        fn wake(self: Arc<Self>) {
+            panic!("the waker panics");
+        }
+    }
+
+    #[test]
+    fn a_panicking_waker_closes_the_channel_before_the_superseded_key_drops() {
+        static HELD: KeysWithDrop = KeysWithDrop::new();
+        static KEYS: &KeysWithDrop = &HELD;
+        ensure_provider();
+        let provider = Arc::new(CryptoProvider {
+            key_provider: &KEYS,
+            ..Arc::unwrap_or_clone(crate::crypto::test_provider())
+        });
+        let runtime = undriven_runtime();
+        let src = Arc::new(make_fake_source());
+        let watcher = spawn_on(&runtime, &src, provider);
+        let status = watcher.status();
+        let mut waiting = status.clone();
+        src.notify_update();
+        let unnotified = store_without_notifying(&status, &src);
+        // The termination leaves the last sender to the late notification.
+        drop(watcher);
+        let mut acknowledged = Box::pin(waiting.changed());
+        assert!(matches!(
+            poll_with(acknowledged.as_mut(), std::task::Waker::noop()),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        drop(acknowledged);
+        let waker = std::task::Waker::from(Arc::new(PanickingWaker));
+        let mut changed = Box::pin(waiting.changed());
+        assert!(poll_with(changed.as_mut(), &waker).is_pending());
+        let (report, closed_at_drop) = std::sync::mpsc::channel();
+        HELD.on_drop(move || {
+            let _sent = report.send(status.rx.has_changed().is_err());
+        });
+
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unnotified.notify()))
+            .expect_err("the waker panicked");
+        assert!(
+            closed_at_drop.try_recv().unwrap(),
+            "the superseded key dropped while the channel was open"
+        );
+    }
+
+    #[test]
+    fn publications_notified_in_either_order_lose_no_wakeup() {
+        use std::task::Poll;
+        ensure_provider();
+        for newest_first in [false, true] {
+            let runtime = undriven_runtime();
+            let src = Arc::new(make_fake_source());
+            let watcher = spawn_on(&runtime, &src, crate::crypto::test_provider());
+            let status = watcher.status();
+            let mut waiting = status.clone();
+            let counter = Arc::new(CountingWaker::default());
+            let waker = std::task::Waker::from(Arc::clone(&counter));
+
+            src.notify_update();
+            let first = store_without_notifying(&status, &src);
+            src.notify_update();
+            let second = store_without_notifying(&status, &src);
+            let notifications = if newest_first {
+                [second, first]
+            } else {
+                [first, second]
+            };
+            for (earlier, unnotified) in notifications.into_iter().enumerate() {
+                let mut changed = Box::pin(waiting.changed());
+                assert!(poll_with(changed.as_mut(), &waker).is_pending());
+                unnotified.notify();
+                assert_eq!(counter.wakeups.load(Ordering::SeqCst), earlier + 1);
+                assert!(matches!(
+                    poll_with(changed.as_mut(), &waker),
+                    Poll::Ready(Ok(()))
+                ));
+                assert_eq!(status.rx.borrow().source_revision, 2);
+            }
+            // The watcher is alive, so the channel stays open.
+            let mut changed = Box::pin(waiting.changed());
+            assert!(poll_with(changed.as_mut(), &waker).is_pending());
+            assert!(status.current().is_available());
+        }
     }
 
     /// Records every event and, at the first one, reads the TLS status on the
