@@ -2087,22 +2087,12 @@ mod probes {
         }
     }
     struct PickerPause {
-        calls: watch::Receiver<usize>,
         armed: Arc<std::sync::atomic::AtomicBool>,
         entered: mpsc::UnboundedReceiver<()>,
         release: std::sync::mpsc::Sender<()>,
     }
     impl PickerPause {
-        /// Arms the picker once the source has processed its initial responses: the
-        /// initial sync's and the same response again on the first update stream.
-        async fn arm(&mut self) {
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                self.calls.wait_for(|calls| *calls >= 2),
-            )
-            .await
-            .expect("the source picks for both initial responses")
-            .unwrap();
+        fn arm(&self) {
             self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         async fn entered(&mut self) {
@@ -2115,6 +2105,9 @@ mod probes {
             self.release.send(()).unwrap();
         }
     }
+    /// Returns once the source has picked for both initial responses: the initial sync's
+    /// and the same response again on the first update stream. An update published before
+    /// the second would replace it, so the picker would run once less.
     async fn pausing_source(
         initial: X509svidResponse,
         pick: fn(&[Arc<spiffe::X509Svid>]) -> Option<usize>,
@@ -2126,7 +2119,7 @@ mod probes {
         tokio::task::JoinHandle<()>,
     ) {
         let (endpoint, tx, _events, server) = serve::<X509svidRequest, _>(initial, false).await;
-        let (calls_tx, calls) = watch::channel(0);
+        let (calls_tx, mut calls) = watch::channel(0);
         let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (entered_tx, entered) = mpsc::unbounded_channel();
         let (release, release_rx) = std::sync::mpsc::channel();
@@ -2145,8 +2138,11 @@ mod probes {
             .build()
             .await
             .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), calls.wait_for(|calls| *calls >= 2))
+            .await
+            .expect("the source picks for both initial responses")
+            .unwrap();
         let pause = PickerPause {
-            calls,
             armed,
             entered,
             release,
@@ -2187,7 +2183,7 @@ mod probes {
         })
         .await;
         let mut configs = Configs::new(&source, spiffe_rustls::TerminalSourcePolicy::RetainFinal);
-        pause.arm().await;
+        pause.arm();
         let _previous = tx.send_replace(Ok(update));
         pause.entered().await;
         during(&configs);
@@ -2339,7 +2335,7 @@ mod probes {
         assert!(source.state().withdrawal().is_some());
 
         // The agent reauthorizes all three, and the picker is paused in that response.
-        pause.arm().await;
+        pause.arm();
         let _previous = tx.send_replace(Ok(initial));
         pause.entered().await;
         // Nothing but B, or no SVID, while the picker runs.
