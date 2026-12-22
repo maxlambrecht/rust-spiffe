@@ -143,7 +143,8 @@ pub mod spiffe_workload_api_client {
         dead_code,
         missing_docs,
         clippy::wildcard_imports,
-        clippy::let_unit_value
+        clippy::let_unit_value,
+        clippy::double_must_use
     )]
     use tonic::codegen::http::Uri;
     use tonic::codegen::*;

@@ -1161,7 +1161,10 @@ mod tests {
     fn configs_for_watcher(
         watcher: &MaterialWatcher,
     ) -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
-        let mut client = rustls::ClientConfig::builder()
+        let provider = crate::crypto::test_provider();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(
                 crate::verifier::SpiffeServerCertVerifier::for_test(
@@ -1174,7 +1177,9 @@ mod tests {
                 crate::client::resolve_client::SpiffeClientCertResolver::new(watcher.clone()),
             ));
         client.resumption = rustls::client::Resumption::disabled();
-        let mut server = rustls::ServerConfig::builder()
+        let mut server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_client_cert_verifier(Arc::new(
                 crate::verifier::SpiffeClientCertVerifier::for_test(
                     Arc::new(watcher.clone()),

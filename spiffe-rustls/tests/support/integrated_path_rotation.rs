@@ -51,15 +51,18 @@ fn check_path(configs: &Configs, issuers: &[&[u8]], accepted: bool) {
     let private_key = include_bytes!("../fixtures/issuer_key_usage/leaf.pkcs8");
     for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
         let peer_client = Arc::new(
-            rustls::ClientConfig::builder_with_protocol_versions(&[version])
+            rustls::ClientConfig::builder_with_provider(default_provider())
+                .with_protocol_versions(&[version]).unwrap()
                 .with_root_certificates(roots())
                 .with_client_auth_cert(chain.clone(), key(private_key)).unwrap(),
         );
         let peer_server = Arc::new(
-            rustls::ServerConfig::builder_with_protocol_versions(&[version])
+            rustls::ServerConfig::builder_with_provider(default_provider())
+                .with_protocol_versions(&[version]).unwrap()
                 .with_client_cert_verifier(
-                    rustls::server::WebPkiClientVerifier::builder(Arc::new(roots()))
-                        .build().unwrap(),
+                    rustls::server::WebPkiClientVerifier::builder_with_provider(
+                        Arc::new(roots()), default_provider(),
+                    ).build().unwrap(),
                 )
                 .with_single_cert(chain.clone(), key(private_key)).unwrap(),
         );

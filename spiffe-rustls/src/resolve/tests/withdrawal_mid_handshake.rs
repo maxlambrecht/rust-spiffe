@@ -272,13 +272,17 @@ fn verifying_client(
             crate::TrustDomainPolicy::default(),
         )
     });
-    let mut client = rustls::ClientConfig::builder_with_protocol_versions(&[version])
+    let mut client = rustls::ClientConfig::builder_with_provider(crate::crypto::test_provider())
+        .with_protocol_versions(&[version])
+        .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::<ChangingVerifier<_>>::clone(&verifier))
         .with_no_client_auth();
     crate::disable_client_resumption(&mut client);
     let (chain, key) = peer.identity();
-    let server = rustls::ServerConfig::builder_with_protocol_versions(&[version])
+    let server = rustls::ServerConfig::builder_with_provider(crate::crypto::test_provider())
+        .with_protocol_versions(&[version])
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .unwrap();
@@ -305,7 +309,9 @@ fn verifying_server(
         )
     });
     let (chain, key) = Peer::Local.identity();
-    let mut server = rustls::ServerConfig::builder_with_protocol_versions(&[version])
+    let mut server = rustls::ServerConfig::builder_with_provider(crate::crypto::test_provider())
+        .with_protocol_versions(&[version])
+        .unwrap()
         .with_client_cert_verifier(Arc::<ChangingVerifier<_>>::clone(&verifier))
         .with_single_cert(chain, key)
         .unwrap();
@@ -313,7 +319,9 @@ fn verifying_server(
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(LOCAL_CA)).unwrap();
     let (chain, key) = peer.identity();
-    let client = rustls::ClientConfig::builder_with_protocol_versions(&[version])
+    let client = rustls::ClientConfig::builder_with_provider(crate::crypto::test_provider())
+        .with_protocol_versions(&[version])
+        .unwrap()
         .with_root_certificates(roots)
         .with_client_auth_cert(chain, key)
         .unwrap();
