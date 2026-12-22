@@ -4,8 +4,10 @@
 use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
@@ -13,8 +15,12 @@ use tokio_rustls::TlsConnector;
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Example 1: Authorization by exact SPIFFE IDs
     // Only accept connections to servers with these specific SPIFFE IDs.
@@ -41,11 +47,15 @@ async fn main() -> anyhow::Result<()> {
         .build()?;
     let connector = TlsConnector::from(Arc::new(client_cfg));
 
-    let tcp = TcpStream::connect("127.0.0.1:8443").await?;
-
     // rustls requires a ServerName even though we authenticate via SPIFFE ID.
     let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
-    let mut tls = connector.connect(server_name, tcp).await?;
+
+    // Bounds the TCP connection and the handshake.
+    let mut tls = timeout(Duration::from_secs(10), async {
+        let tcp = TcpStream::connect("127.0.0.1:8443").await?;
+        connector.connect(server_name, tcp).await
+    })
+    .await??;
 
     tls.write_all(b"ping\n").await?;
 

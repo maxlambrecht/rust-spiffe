@@ -23,7 +23,7 @@ tonic-rustls = "0.3.0"
 tonic-prost = "0.14"
 prost = "0.14"
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
 env_logger = "0.11.8"
 
 # Recipes without a TLS crate for tonic or axum: the TLS handshake runs in

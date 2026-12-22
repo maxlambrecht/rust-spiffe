@@ -13,6 +13,7 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use spiffe_rustls_tokio::TlsConnector;
 use std::sync::Arc;
+use std::time::Duration;
 use tonic::transport::{Endpoint, Uri};
 use tonic::Request;
 
@@ -39,8 +40,12 @@ use helloworld::HelloRequest;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Choose the crypto provider; see grpc_client_mtls.rs.
     let provider = Arc::new(ring_provider());
@@ -75,7 +80,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The scheme is `http` because the connector, not tonic, runs TLS. With one
     // of tonic's own TLS features enabled, an `https` URI makes tonic expect a
     // TLS configuration of its own.
+    //
+    // `connect_timeout` applies to the connector, so it bounds each TCP connection
+    // and handshake.
     let channel = Endpoint::from_static("http://127.0.0.1:50051")
+        .connect_timeout(Duration::from_secs(10))
         .connect_with_connector(connect)
         .await?;
 

@@ -7,6 +7,7 @@
 use spiffe::{TrustDomain, X509Source};
 use spiffe_rustls::{authorizer, mtls_server, peer_spiffe_id, TrustDomainPolicy};
 use std::sync::Arc;
+use std::time::Duration;
 use tonic::{Request, Response, Status};
 use tonic_rustls::server::{TcpConnectInfo, TlsConnectInfo};
 use tonic_rustls::Server;
@@ -61,8 +62,12 @@ impl Greeter for MyGreeter {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Choose the crypto provider. tonic-rustls enables rustls's `ring`, and a
     // workspace build can also enable `aws-lc-rs`; with both compiled in,
@@ -108,6 +113,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("  - Accept clients from trust domains: example.org");
     eprintln!("  - Trust domain policy: only (example.org)");
 
+    // tonic-rustls 0.3 has no handshake timeout, and stops serving on an accept
+    // error such as too many open files. grpc_server_mtls_incoming.rs avoids both.
     let mut server = Server::builder().tls_config(server_cfg)?;
 
     server

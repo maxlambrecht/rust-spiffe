@@ -27,7 +27,7 @@ the [integration recipes](../docs/spiffe-rustls-integrations.md).
 spiffe = { version = "0.20", features = ["x509-source"] }
 spiffe-rustls = "0.12"
 spiffe-rustls-tokio = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
 # For `ServerName`, which `connect` and `connect_addr` take.
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 ```
@@ -46,6 +46,7 @@ use spiffe_rustls_tokio::TlsAcceptor;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout};
 
 // `X509Source::new()` waits for the agent with no timeout, as go-spiffe does.
 // This fails after 30 seconds instead.
@@ -59,19 +60,31 @@ let acceptor = TlsAcceptor::new(Arc::new(config));
 
 let listener = TcpListener::bind("127.0.0.1:8443").await?;
 loop {
-    let (tcp, _) = listener.accept().await?;
+    let tcp = match listener.accept().await {
+        Ok((tcp, _)) => tcp,
+        Err(err) => {
+            eprintln!("accept failed: {err}");
+            // Some errors persist, such as too many open files: don't spin.
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+    };
     let acceptor = acceptor.clone();
     tokio::spawn(async move {
-        // A client that fails verification or authorization is rejected here.
-        let Ok((stream, peer)) = acceptor.accept(tcp).await else { return };
-        if let Ok(id) = peer.require_spiffe_id() {
-            println!("accepted {id}");
-        }
+        // A client that fails verification or authorization, or doesn't finish
+        // the handshake in 10 seconds, is rejected here.
+        let handshake = timeout(Duration::from_secs(10), acceptor.accept(tcp));
+        let Ok(Ok((stream, peer))) = handshake.await else { return };
+        let Ok(id) = peer.require_spiffe_id() else { return };
+        println!("accepted {id}");
         // Read and write `stream`.
         drop(stream);
     });
 }
 ```
+
+The handshake timeout doesn't limit how many connections are open. Cap those too, for
+example with a `tokio::sync::Semaphore`.
 
 A client that accepts only the server `spiffe://example.org/api`:
 
@@ -81,15 +94,22 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client};
 use spiffe_rustls_tokio::TlsConnector;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::timeout;
 
-let source = X509Source::new().await?;
+let source = X509Source::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
 
 let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?).build()?;
 let connector = TlsConnector::new(Arc::new(config));
 
 // Sent as SNI only: the server is authenticated by its SPIFFE ID, not by this name.
 let server_name = ServerName::try_from("127.0.0.1")?;
-let (stream, peer) = connector.connect_addr(server_name, "127.0.0.1:8443").await?;
+let connect = connector.connect_addr(server_name, "127.0.0.1:8443");
+// Bounds the TCP connection and the handshake.
+let (stream, peer) = timeout(Duration::from_secs(10), connect).await??;
 println!("connected to {}", peer.require_spiffe_id()?);
 ```
 

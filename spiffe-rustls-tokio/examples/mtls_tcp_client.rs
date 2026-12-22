@@ -5,15 +5,21 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use spiffe_rustls_tokio::TlsConnector;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::time::timeout;
 
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Example 1: Authorization by exact SPIFFE IDs
     // Only accept connections to servers with these specific SPIFFE IDs.
@@ -47,15 +53,14 @@ async fn main() -> anyhow::Result<()> {
     // Certificate validation is based on SPIFFE ID, not hostname.
     let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
 
-    // Use connect_addr convenience method that combines TCP connect + TLS handshake
-    match connector.connect_addr(server_name, "127.0.0.1:8443").await {
+    // Use connect_addr convenience method that combines TCP connect + TLS handshake,
+    // and bound both.
+    let connect = connector.connect_addr(server_name, "127.0.0.1:8443");
+    match timeout(Duration::from_secs(10), connect).await? {
         Ok((mut tls, peer_identity)) => {
-            // Extract and display peer SPIFFE ID
-            if let Some(spiffe_id) = peer_identity.spiffe_id() {
-                println!("Connected to server (SPIFFE ID: {spiffe_id})");
-            } else {
-                println!("Connected to server (no SPIFFE ID)");
-            }
+            // Stop before any read or write if the peer has no SPIFFE ID.
+            let spiffe_id = peer_identity.require_spiffe_id()?;
+            println!("Connected to server (SPIFFE ID: {spiffe_id})");
 
             tls.write_all(b"ping\n").await?;
 

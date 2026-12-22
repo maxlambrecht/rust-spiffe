@@ -102,6 +102,7 @@ source: `spiffe::x509_source::MetricsRecorder` and `spiffe::jwt_source::MetricsR
 use spiffe::x509_source::{MetricsErrorKind, MetricsRecorder};
 use spiffe::X509Source;
 use std::sync::Arc;
+use std::time::Duration;
 
 struct SourceMetrics; // Holds your metrics library's counters.
 
@@ -120,6 +121,7 @@ impl MetricsRecorder for SourceMetrics {
 
 let source = X509Source::builder()
     .metrics(Arc::new(SourceMetrics))
+    .initial_sync_timeout(Duration::from_secs(30))
     .build()
     .await?;
 ```
