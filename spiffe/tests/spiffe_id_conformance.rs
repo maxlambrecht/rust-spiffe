@@ -134,7 +134,7 @@ mod tests {
         }
 
         println!(
-            "spiffe-conformance v0.3.0 spiffe-id, operations parse_id and parse_trust_domain: \
+            "spiffe-conformance v0.4.0 spiffe-id, operations parse_id and parse_trust_domain: \
              {passed} of {} scored cases passed (0 known failures, {} unexpected failures); \
              {} unscored ({}); 0 unsupported",
             passed + failures.len(),

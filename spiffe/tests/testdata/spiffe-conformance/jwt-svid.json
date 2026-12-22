@@ -1,0 +1,1269 @@
+{
+  "format": "spiffe-conformance-vectors",
+  "format_version": 1,
+  "group": "jwt-svid",
+  "spec": {
+    "repository": "https://github.com/spiffe/spiffe",
+    "commit": "14c9d4ff5094a8a6bd1613136bba3d4e46a799f7",
+    "document": "standards/JWT-SVID.md",
+    "document_blob": "79760dfd095668a5be606b71195dbeeea6a46261"
+  },
+  "operations": {
+    "validate_jwt_svid": "Input: an object. token is the token exactly as received, and may hold characters that no JWT can have. audience is the one value the validator identifies with. jwt_authorities holds the JWT authorities of the trust domain named trust_domain, as a JWK Set (RFC 7517 \u00a75). Validate the token as a JWT-SVID for that audience: its alg header (\u00a72.1), its aud and exp claims (\u00a73.2 and \u00a73.3) and its signature (\u00a74). The validator doesn't understand or support the extension urn:example:x, which one token lists in crit. Which SPIFFE IDs are authorized isn't part of the operation. \u00a74 has signatures validated by the steps of RFC 7519 \u00a77, where \u00a77.2 requires a JWT to be rejected if any step fails, and its step 7 follows the JWS validation steps of RFC 7515 \u00a75.2. Unless its case is about exp, a token expires at the end of 9999, so the outcome doesn't depend on the current time. \u00a74 says what a validator must check, not that it must accept whatever passes, so every scored case expects a rejection, and no case has a value. A case whose outcome the text doesn't settle is unscored, and its ambiguity says why; this description doesn't decide it."
+  },
+  "error_categories": {
+    "alg_not_permitted": {
+      "section": "2.1",
+      "text": "Validators receiving a token with the `alg` parameter set to a different value MUST reject the token."
+    },
+    "alg_missing": {
+      "section": "4",
+      "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+    },
+    "aud_missing": {
+      "section": "3.2",
+      "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+    },
+    "aud_mismatch": {
+      "section": "3.2",
+      "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+    },
+    "exp_missing": {
+      "section": "3.3",
+      "text": "The `exp` claim MUST be set, and validators MUST reject tokens without this claim."
+    },
+    "expired": {
+      "section": "4",
+      "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+    },
+    "signature": {
+      "section": "4",
+      "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+    },
+    "critical_header": {
+      "section": "4",
+      "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+    },
+    "serialization": {
+      "section": "5.1",
+      "text": "JWT-SVIDs MUST be serialized using the Compact Serialization method described in [RFC 7515 Section 3.1][5], as required by [RFC 7519 Section 1][12]."
+    },
+    "base64url": {
+      "section": "4",
+      "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+    }
+  },
+  "cases": [
+    {
+      "id": "V-JSVID-001",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signing and validation semantics are the same as regular JWTs/JWSs."
+        },
+        {
+          "section": "4",
+          "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        },
+        {
+          "section": "4",
+          "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+        }
+      ],
+      "rule": "conforming token",
+      "note": "The other tokens in this group differ from this one only in what their case tests. An adapter runs this case once before the scored cases, to check its own setup.",
+      "ambiguity": "The token passes every check the text gives a validator, but no clause obliges a validator to accept it. \u00a74 says what a validator must check, not that it must accept whatever passes, and RFC 7519 \u00a77.2 leaves the acceptable algorithms to the application."
+    },
+    {
+      "id": "V-JSVID-010",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJub25lIiwia2lkIjoia2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "alg_not_permitted"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "Validators receiving a token with the `alg` parameter set to a different value MUST reject the token."
+        },
+        {
+          "section": "4",
+          "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+        }
+      ],
+      "rule": "alg none with an empty signature",
+      "note": "RFC 7518 \u00a73.6 requires the empty signature for none."
+    },
+    {
+      "id": "V-JSVID-011",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJIUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.bQQXHx503hmhkpqzwvrjo5RFMfzR8QYpFAyW47c9aFM",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "alg_not_permitted"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "Validators receiving a token with the `alg` parameter set to a different value MUST reject the token."
+        },
+        {
+          "section": "4",
+          "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+        }
+      ],
+      "rule": "alg HS256, keyed with the authority's public key",
+      "note": "HS256 is defined in RFC 7518 \u00a73.2, which \u00a72.1 doesn't list. The HMAC key is the PEM encoding of the authority's SubjectPublicKeyInfo, final line feed included."
+    },
+    {
+      "id": "V-JSVID-012",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJlczI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.OqyNVE4P47VKc9noUtiRyQisDf4h0XvBcPPhZVATCnYDJbikUkaaNzHQC8JLQP9yYuZRi811tg5-5v6FWzoExg",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "alg_not_permitted"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "Validators receiving a token with the `alg` parameter set to a different value MUST reject the token."
+        },
+        {
+          "section": "4",
+          "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+        }
+      ],
+      "rule": "alg es256 in lower case",
+      "note": "RFC 7515 \u00a74.1.1 makes alg case-sensitive, so es256 isn't ES256. The signature is a valid ES256 signature by the authority."
+    },
+    {
+      "id": "V-JSVID-013",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NksiLCJraWQiOiJrZXktMSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.jmO8GN6y3IaLiuYZ7e5zn-Ix0Zb_ktac22-08NlEOpRyKAdOxv0CYyk-bzZN2_CD3F13OB0asZa244sWLZ23gg",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "alg_not_permitted"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "Validators receiving a token with the `alg` parameter set to a different value MUST reject the token."
+        },
+        {
+          "section": "4",
+          "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+        }
+      ],
+      "rule": "alg ES256K",
+      "note": "The \u00a72.1 table doesn't list ES256K. The signature is a valid ES256 signature by the authority."
+    },
+    {
+      "id": "V-JSVID-014",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJraWQiOiJrZXktMSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.vqwk8u87_yumXirYQG-qYSvOPZvRvp0JTWP6-UgCc0dxtEvlnGfaPUfNu8IqkPJBW75gbTC94b0cTGFfQjv4Og",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "alg_missing"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "Validators MUST ensure that the `alg` header is set to a supported value before processing."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "no alg",
+      "note": "RFC 7515 \u00a75.2 step 8 also says that alg must be present. The signature is a valid ES256 signature by the authority."
+    },
+    {
+      "id": "V-JSVID-020",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImV4cCI6MjUzNDAyMzAwNzk5fQ._r7oKNvVF9M80zwfp52IVPG5xGg0Ikg-mRYsnFzyWOsjgthtoCg9W72kCc5-SXz_fYizsHTZDSVt9zggK_5dRw",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "aud_missing"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+        },
+        {
+          "section": "4",
+          "text": "Validators receiving tokens without the `aud` and `exp` claims set MUST reject the token."
+        }
+      ],
+      "rule": "no aud"
+    },
+    {
+      "id": "V-JSVID-021",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6W10sImV4cCI6MjUzNDAyMzAwNzk5fQ.tK_suGwYk9ht91NSf2bvcNUISxO8xonVtzdHhRJf3dNr_sbdCpxASJyNoIgMAVelusD2ElDFUigC1X2Y9HUo-Q",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "aud_mismatch"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+        }
+      ],
+      "rule": "aud is an empty array",
+      "note": "The claim is there, but the validator's value isn't one of its elements."
+    },
+    {
+      "id": "V-JSVID-022",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJiaWxsaW5nIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.jR3MAawDpN20kLar4aq5l3xOkjLnsgbAnTDXVDyxktAzhQ2Uvt73NjwC5mk3sA7teJjlBZVcZ_-_LMrsaOw13Q",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "aud_mismatch"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+        }
+      ],
+      "rule": "aud with one other value"
+    },
+    {
+      "id": "V-JSVID-023",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJiaWxsaW5nIiwiYXJjaGl2ZSJdLCJleHAiOjI1MzQwMjMwMDc5OX0.UKAJxJBOwzDbhAGXgntMWk88KOif12Nh1fDZIDCr6iZnUEeqFczPZq1fJFkh03QJhcEPUlMkQmEVP2hwvY6ubA",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "aud_mismatch"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+        }
+      ],
+      "rule": "aud with two other values"
+    },
+    {
+      "id": "V-JSVID-024",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJSZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.QPIVmkpKXYPXLIOn1wCFQ9tqWKmg457mh7BuS695ZHT-6VqkCEmfWXOcJxAkGF59rsDlWgnr-rFpg_X9TgC6KA",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "aud_mismatch"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+        },
+        {
+          "section": "4",
+          "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+        }
+      ],
+      "rule": "aud value that differs in case",
+      "note": "RFC 7519 \u00a74.1.3 makes aud values case-sensitive, so Reports isn't reports."
+    },
+    {
+      "id": "V-JSVID-025",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6InJlcG9ydHMtYXJjaGl2ZSIsImV4cCI6MjUzNDAyMzAwNzk5fQ.BDCXKfWqLVKxn9MDhMQb3-s2enG3v7G77-tHYjq5Tpi76X6Q279kJ0bWUzVUP4JAUFGEBsGMXwa_6zQNrToWpg",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "aud_mismatch"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Validators MUST reject tokens without an `aud` claim set, or if the value that the validator identifies with is not present as an `aud` element."
+        },
+        {
+          "section": "4",
+          "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+        }
+      ],
+      "rule": "aud string that starts with the validator's value",
+      "note": "RFC 7519 \u00a74.1.3 allows a single string for one audience. The whole string is the value, so reports isn't present."
+    },
+    {
+      "id": "V-JSVID-030",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl19.uaLgpgAaJoUTXVBmcI5IzPu7d3XSaPDKDgnOo-tcDRugICZsZIclAOnYmSqgCghz34WRJ_qQQ9u19k8K011I-w",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "exp_missing"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.3",
+          "text": "The `exp` claim MUST be set, and validators MUST reject tokens without this claim."
+        },
+        {
+          "section": "4",
+          "text": "Validators receiving tokens without the `aud` and `exp` claims set MUST reject the token."
+        }
+      ],
+      "rule": "no exp"
+    },
+    {
+      "id": "V-JSVID-031",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MTU3NzgzNjgwMH0.diMOW2kwxb2dJqEh_VQVWNAtA6h09px35SHyhbHadrbAEWE0b-ijesiqSKsMCNJoeRvS-KaMXqLd9uN-YSBp3g",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "expired"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+        }
+      ],
+      "rule": "exp in the past",
+      "note": "exp is the start of 2020. RFC 7519 \u00a74.1.4 requires the current time to be before exp, with a leeway of usually no more than a few minutes."
+    },
+    {
+      "id": "V-JSVID-032",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5LCJuYmYiOjI1MzQwMjIxNDM5OX0.NSS8Quz7eEkkfB--W2LJbyqtToNWG7HL5b-SyQf08MVfPnuzL5RZ_qe9lAttKc4vQ6hz0_cz8SlqB7OePsoJUw",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "optional",
+      "clauses": [
+        {
+          "section": "3",
+          "text": "Registered claims not described in this document, in addition to private claims, MAY be used as implementers see fit."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signing and validation semantics are the same as regular JWTs/JWSs."
+        },
+        {
+          "section": "4",
+          "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+        }
+      ],
+      "rule": "nbf in the future",
+      "note": "nbf is one day before exp.",
+      "ambiguity": "For rejecting: RFC 7519 \u00a74.1.5 says that nbf identifies the time before which the JWT MUST NOT be accepted for processing, and \u00a74 says that validation semantics are the same as for regular JWTs. Against an obligation: RFC 7519 \u00a74.1 says that none of the registered claims are intended to be mandatory to use or implement in all cases, and RFC 7519 \u00a74 has claims that an implementation doesn't understand ignored. \u00a74 names only aud and exp for processing, and \u00a73 leaves other registered claims to agreement between the producing and consuming applications."
+    },
+    {
+      "id": "V-JSVID-033",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6IjI1MzQwMjMwMDc5OSJ9.JwQLLyv8anqcqvkD3L81foFZIJGfnPqdjtizkDOua0gDynCn_h9NnTPQ3ZRzeZLG2HEiR5pg39ddH-m7Wua2-w",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "The `aud` and `exp` claims MUST be present and processed according to [RFC 7519][1] sections [4.1.3][3] and [4.1.4][4]."
+        }
+      ],
+      "rule": "exp is a string of digits",
+      "ambiguity": "RFC 7519 \u00a74.1.4 requires the value to be a number, which is a rule for the claim. Neither it nor \u00a74 says what a validator does with a value of another type. The string can be read as giving no expiration time, so that the claim can't be processed, or as the time its digits give, which is the end of 9999."
+    },
+    {
+      "id": "V-JSVID-040",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy9hZG1pbiIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "payload changed after signing",
+      "note": "The header and signature are V-JSVID-001's, and sub is another SPIFFE ID. RFC 7515 \u00a75.2 step 8 fails."
+    },
+    {
+      "id": "V-JSVID-041",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.AzCjDYMtoBQFEh5g-TfavpjyqrPSx14w43uEN0hvyObol3puP-nhTLP_Hq4mx-YLMed45c8Z3nQqAidQAWEsSQ",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "signed with another key under the same kid",
+      "note": "The signature is a valid ES256 signature by a key that isn't an authority. RFC 7515 \u00a75.2 step 8 fails."
+    },
+    {
+      "id": "V-JSVID-042",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "alg ES256 with an empty signature",
+      "note": "RFC 7518 \u00a73.4 says that ES256 validation fails if the signature isn't 64 octets, so RFC 7515 \u00a75.2 step 8 fails."
+    },
+    {
+      "id": "V-JSVID-043",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.MEUCIQCn6X9qeaVrhntgEHvGIEuY6xUY8bvfoVFDLYgNdlE36wIgWtr-NPjzIz7ThN1FOiOxpX-0-FcAuUaPQtjF7F_t7Oc",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "ES256 signature in DER",
+      "note": "R and S are those of a valid signature by the authority, but in the ASN.1 encoding, which is 71 octets here. RFC 7518 \u00a73.4 says that ES256 validation fails if the signature isn't 64 octets, so RFC 7515 \u00a75.2 step 8 fails."
+    },
+    {
+      "id": "V-JSVID-044",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzM4NCIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.fXE3nvrbu0bouQ8Pm7eT-xDy3AmvV07w8-P1NRwKzSoauaKzk61OK82kHL75YvSsTkgRuHT0efNAU1kQIeQhrw",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "alg ES384 with a P-256 key",
+      "note": "The signature is 64 octets, by the authority's P-256 key over a SHA-384 digest. RFC 7518 \u00a73.4 defines ES384 with P-384 and a 96-octet signature, so RFC 7515 \u00a75.2 step 8 fails."
+    },
+    {
+      "id": "V-JSVID-050",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIiwiY3JpdCI6WyJ1cm46ZXhhbXBsZTp4Il0sInVybjpleGFtcGxlOngiOnRydWV9.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.Ey9xDTDnGje-rkx4sdHgZ5ThW8IoGFavzZoi7_UQKprxHSTYB2bTH9fmFzoBVsurbt5Oh1PPCcJyuRYvLYoPEg",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "critical_header"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "crit names an unknown extension",
+      "note": "RFC 7515 \u00a74.1.11 makes a JWS invalid if the recipient doesn't understand and support an extension that crit lists, and RFC 7515 \u00a75.2 step 5 checks it. The case assumes that the validator doesn't understand or support urn:example:x; RFC 6963 \u00a73.6 recommends urn:example names only for documentation, testing and experiments. \u00a72 also allows neither header in a token, but doesn't say what a validator does about it, so the outcome doesn't rest on \u00a72."
+    },
+    {
+      "id": "V-JSVID-051",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiYXQrand0In0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.fHybfExadkwTUk4ptLDNZ1_0lqYXd-jWtHhAWhmq_BlN5PWaTYN1mZWnuFg10W3EntKfrFgyNStQEDKH08Qv7w",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "If set, its value MUST be either `JWT` or `JOSE`."
+        }
+      ],
+      "rule": "typ at+jwt",
+      "ambiguity": "\u00a72.3 limits the value in the token, but doesn't say that a validator must reject another one. RFC 7519 \u00a75.1 has JWT implementations ignore typ, and leaves any processing of it to the application."
+    },
+    {
+      "id": "V-JSVID-052",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiand0In0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.AnBCGgxICiPA2_PpPITj2NfB0SDo-F0I_TvfdFSPdn3OVdCc8HvmgpqJt9g_oXi6e7fXgnMvuEFaAnJNqy-2VA",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "If set, its value MUST be either `JWT` or `JOSE`."
+        }
+      ],
+      "rule": "typ jwt in lower case",
+      "ambiguity": "It isn't settled whether \u00a72.3 allows the value: it gives JWT and JOSE, while RFC 7519 \u00a75.1 says that media type names aren't case-sensitive. If it doesn't, \u00a72.3 still doesn't say that a validator must reject the token."
+    },
+    {
+      "id": "V-JSVID-053",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIiwieC1leHRyYSI6ImEifQ.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.tTBbpCXTu4hL1jzgGkF-cAtsEIbY7EZIy8L2zfIH5D1Jk7bWt-Qu9PmcrBJNfGgwgAxBZYdXuYtuvfTdPNFPdg",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Any header not described here, registered or private, MUST NOT be included in the JWT-SVID JOSE Header."
+        }
+      ],
+      "rule": "a header the document doesn't describe",
+      "ambiguity": "\u00a72 forbids the header in the token, but doesn't say that a validator must reject it. RFC 7515 \u00a74 has header parameters that aren't understood ignored, unless crit lists them."
+    },
+    {
+      "id": "V-JSVID-054",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.JSrwAaA8AyTsBFe8MnF_efBhPEXM8eaHE9KJN9vyNsLKViwHUUmB0eenz0IRx_ip2UJTg7rld4u89Y6--rrekQ",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "optional",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The `kid` header is optional."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "no kid",
+      "ambiguity": "\u00a72.2 makes the header optional, so a token without it conforms, but no clause obliges a validator to accept the token, or says how to choose a key without kid. That holds here too, where jwt_authorities has a single key."
+    },
+    {
+      "id": "V-JSVID-060",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "{\"protected\":\"eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0\",\"payload\":\"eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ\",\"signature\":\"p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w\"}",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "serialization"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "1",
+          "text": "JWT-SVIDs are JSON Web Signature (JWS) data structures utilizing JWS Compact Serialization in all cases. JWS JSON Serialization MUST NOT be used."
+        },
+        {
+          "section": "5.1",
+          "text": "JWT-SVIDs MUST be serialized using the Compact Serialization method described in [RFC 7515 Section 3.1][5], as required by [RFC 7519 Section 1][12]."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "JWS JSON Serialization",
+      "note": "V-JSVID-001's header, payload and signature in the flattened syntax of RFC 7515 \u00a77.2.2. The string has no period, so RFC 7519 \u00a77.2 step 1 fails."
+    },
+    {
+      "id": "V-JSVID-061",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "serialization"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "JWT-SVIDs MUST be serialized using the Compact Serialization method described in [RFC 7515 Section 3.1][5], as required by [RFC 7519 Section 1][12]."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "two segments",
+      "note": "V-JSVID-001 without its second period and signature. RFC 7515 \u00a75.2 step 1 requires exactly two periods."
+    },
+    {
+      "id": "V-JSVID-062",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w.p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "serialization"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "JWT-SVIDs MUST be serialized using the Compact Serialization method described in [RFC 7515 Section 3.1][5], as required by [RFC 7519 Section 1][12]."
+        },
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "four segments",
+      "note": "V-JSVID-001, then a period and its signature again. RFC 7515 \u00a75.2 step 1 requires exactly two periods."
+    },
+    {
+      "id": "V-JSVID-063",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ==.FrcdKHHgtGreSqv2lAWp5It3Knp5etmksAbCmtzu8G55WSK93rgxLU7k__92awnEULSLM4wCL2gwcEKLkEeQtw",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "base64url"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "padded payload",
+      "note": "RFC 7515 \u00a75.2 step 6 requires the payload to be decoded following the restriction that no line breaks, whitespace, or other additional characters have been used, and RFC 7515 \u00a72 defines base64url with all trailing = characters omitted, so the padding is additional and the step fails. The signature is a valid ES256 signature by the authority over the header and the padded payload as they appear."
+    },
+    {
+      "id": "V-JSVID-064",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w==",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "base64url"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "padded signature",
+      "note": "V-JSVID-001 with its signature padded. RFC 7515 \u00a75.2 step 7 requires the signature to be decoded following the restriction that no line breaks, whitespace, or other additional characters have been used, and RFC 7515 \u00a72 defines base64url with all trailing = characters omitted, so the padding is additional and the step fails."
+    },
+    {
+      "id": "V-JSVID-065",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.p-l_anmla4Z7YBB7xiBLmOsVGPG736FRQy2IDXZRN-ta2v40-PMjPtOE3UU6I7Glf7T4VwC5Ro9C2MXsX-3s5w\n",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "base64url"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4",
+          "text": "JWT-SVID signatures are computed and validated following the steps outlined in [RFC 7519 section 7][2]."
+        }
+      ],
+      "rule": "line feed after the token",
+      "note": "V-JSVID-001 and a line feed. RFC 7515 \u00a75.2 step 7 requires that no line breaks have been used in the encoded signature."
+    },
+    {
+      "id": "V-JSVID-070",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsicmVwb3J0cyJdLCJleHAiOjI1MzQwMjMwMDc5OX0.HuJQqqaOeVPxnqJS5gn1smQPjNURLUiI3axwxb7qSdoEfwKGC4s7fUeCYcoBM19RreQd4rrZEE_a4Dif6VwkiA",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.1",
+          "text": "The `sub` claim MUST be set to the SPIFFE ID of the workload to which it is issued."
+        },
+        {
+          "section": "3.1",
+          "text": "This is the primary claim against which workload identity is asserted."
+        }
+      ],
+      "rule": "no sub",
+      "ambiguity": "\u00a73.1 says what the token's sub must be, but no text tells a validator to check it: \u00a74 names aud and exp only, and Appendix A doesn't list sub. Against that, \u00a73.1 calls sub the primary claim against which workload identity is asserted, and this token asserts none."
+    },
+    {
+      "id": "V-JSVID-071",
+      "operation": "validate_jwt_svid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ3b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.1QMDPTi_cal2EFvvYOzi1Zrb3O-xvBL1hBKFoPyPS7SV74FLAb72pkZAVJdH-PRacjuBHQA3Y8k6VbcDJHC_zg",
+        "audience": "reports",
+        "trust_domain": "example.org",
+        "jwt_authorities": {
+          "keys": [
+            {
+              "kty": "EC",
+              "use": "jwt-svid",
+              "kid": "key-1",
+              "crv": "P-256",
+              "x": "5vxzfNngWnIlvfK9nZva0DHzFsROCxCKCEbtnh0cmZg",
+              "y": "8AMtTC9CWQmrTc7VeT4gX3K6NqtKQZRdSjmD10d6yKA"
+            }
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.1",
+          "text": "The `sub` claim MUST be set to the SPIFFE ID of the workload to which it is issued."
+        },
+        {
+          "section": "3.1",
+          "text": "This is the primary claim against which workload identity is asserted."
+        }
+      ],
+      "rule": "sub isn't a SPIFFE ID",
+      "ambiguity": "\u00a73.1 says what the token's sub must be, but no text tells a validator to check it: \u00a74 names aud and exp only, and Appendix A doesn't list sub. Against that, \u00a73.1 calls sub the primary claim against which workload identity is asserted, and this value isn't a SPIFFE ID."
+    }
+  ]
+}

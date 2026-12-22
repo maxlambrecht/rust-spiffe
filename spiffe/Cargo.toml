@@ -13,6 +13,7 @@ categories = ["authentication", "network-programming"]
 keywords = ["spiffe", "spire", "identity", "x509", "jwt"]
 # The conformance tests and their vendored vectors stay out of the published crate.
 exclude = [
+    "tests/jwt_svid_conformance.rs",
     "tests/spiffe_id_conformance.rs",
     "tests/x509_svid_conformance.rs",
     "tests/testdata/spiffe-conformance/",
