@@ -77,7 +77,7 @@ loop {
         let Ok(Ok((stream, peer))) = handshake.await else { return };
         let Ok(id) = peer.require_spiffe_id() else { return };
         println!("accepted {id}");
-        // Read and write `stream`.
+        // Read and write `stream`, with a timeout: a silent client would hold it.
         drop(stream);
     });
 }
@@ -111,6 +111,7 @@ let connect = connector.connect_addr(server_name, "127.0.0.1:8443");
 // Bounds the TCP connection and the handshake.
 let (stream, peer) = timeout(Duration::from_secs(10), connect).await??;
 println!("connected to {}", peer.require_spiffe_id()?);
+// Read and write `stream`, with a timeout: a silent server would hold it.
 ```
 
 `connect_addr` opens the TCP connection and runs the handshake; it takes a `SocketAddr`,

@@ -48,9 +48,19 @@
 //! # #[cfg(feature = "jwt-source")]
 //! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! use spiffe::JwtSource;
+//! use std::time::Duration;
+//! use tokio::time::timeout;
 //!
-//! let source = JwtSource::new().await?;
-//! let svid = source.fetch_jwt_svid(&["https://api.example.org"]).await?;
+//! // `JwtSource::new()` waits for the agent with no timeout. This fails after 30
+//! // seconds instead.
+//! let source = JwtSource::builder()
+//!     .initial_sync_timeout(Duration::from_secs(30))
+//!     .build()
+//!     .await?;
+//!
+//! // Each fetch is a request to the agent, with no timeout of its own.
+//! let fetch = source.fetch_jwt_svid(&["https://api.example.org"]);
+//! let svid = timeout(Duration::from_secs(10), fetch).await??;
 //! let bearer_token: &str = svid.token();
 //! # let _ = bearer_token;
 //! # Ok(())

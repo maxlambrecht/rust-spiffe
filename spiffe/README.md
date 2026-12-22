@@ -33,10 +33,12 @@ spiffe = { version = "0.20", features = ["x509-source"] }
 
 # Only SpiffeId and TrustDomain
 # spiffe = "0.20"
+
+# The Workload API features need a Tokio runtime; the JWT-SVID example also uses `time`
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ```
 
-[Feature flags](#feature-flags) lists the rest. The Workload API features need a Tokio
-runtime.
+[Feature flags](#feature-flags) lists the rest.
 
 ## Quick start
 
@@ -83,10 +85,19 @@ demand:
 
 ```rust
 use spiffe::JwtSource;
+use std::time::Duration;
+use tokio::time::timeout;
 
-let source = JwtSource::new().await?;
+// `JwtSource::new()` waits for the agent with no timeout. This fails after 30
+// seconds instead.
+let source = JwtSource::builder()
+    .initial_sync_timeout(Duration::from_secs(30))
+    .build()
+    .await?;
 
-let svid = source.fetch_jwt_svid(&["https://api.example.org"]).await?;
+// Each fetch is a request to the agent, with no timeout of its own.
+let fetch = source.fetch_jwt_svid(&["https://api.example.org"]);
+let svid = timeout(Duration::from_secs(10), fetch).await??;
 let bearer_token: &str = svid.token();
 ```
 
@@ -122,7 +133,7 @@ compares the three ways. Authorizing the returned SPIFFE ID is up to you.
 ## Workload API client
 
 `WorkloadApiClient` (features `workload-api`, `workload-api-x509` or `workload-api-jwt`) makes
-single requests and opens streams, without caching or reconnecting:
+single requests and opens streams, without caching, reconnecting or timeouts:
 
 ```rust
 use futures_util::StreamExt;

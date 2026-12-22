@@ -5,7 +5,7 @@
 ### Documentation
 
 - Document that `TlsStatus` holds a handle to the `X509Source` it was built from, so dropping the configuration and every other source handle doesn't stop the source while a status is kept. Drop the status along with the configuration, for example when a reload replaces it.
-- Correct the [integration recipes](../docs/spiffe-rustls-integrations.md) and the examples, which could wait forever: startup and handshakes now have timeouts, and their accept loops continue after an accept error. The `tonic-rustls` 0.3 server is the exception: it has no handshake timeout and stops serving on errors such as too many open files.
+- Correct the crate-level example, the [integration recipes](../docs/spiffe-rustls-integrations.md) and the example programs, which could wait forever: startup, handshakes, the TCP programs' reads and writes and the gRPC clients' RPCs now have timeouts, and the accept loops continue after an accept error. The axum and gRPC servers still keep a connection whose client goes silent after the handshake. With `tonic-rustls` 0.3, the server has no handshake timeout and stops serving on errors such as too many open files, and each client RPC needs its own `tokio::time::timeout`: see [the recipe](../docs/spiffe-rustls-integrations.md#with-tonic-rustls).
 
 ## [0.12.0] - 2026-12-22
 

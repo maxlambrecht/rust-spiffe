@@ -14,8 +14,14 @@
 //! use spiffe_rustls::{authorizer, mtls_client};
 //! use spiffe_rustls_tokio::TlsConnector;
 //! use std::sync::Arc;
+//! use std::time::Duration;
 //!
-//! let source = X509Source::new().await?;
+//! // `X509Source::new()` waits for the agent with no timeout. This fails after 30
+//! // seconds instead.
+//! let source = X509Source::builder()
+//!     .initial_sync_timeout(Duration::from_secs(30))
+//!     .build()
+//!     .await?;
 //! // Accept only this server's SPIFFE ID.
 //! let client_config = mtls_client(
 //!     source,

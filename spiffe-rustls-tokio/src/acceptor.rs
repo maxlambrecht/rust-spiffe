@@ -20,10 +20,16 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 /// # use spiffe_rustls::{authorizer, mtls_server};
 /// # use spiffe_rustls_tokio::TlsAcceptor;
 /// # use std::sync::Arc;
+/// # use std::time::Duration;
 /// # use tokio::net::TcpListener;
+/// # use tokio::time::{sleep, timeout};
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = X509Source::new().await?;
+/// // Bounds startup; `X509Source::new()` waits with no timeout.
+/// let source = X509Source::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
 /// // Accept clients from the trust domain `example.org`.
 /// let server_config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 ///     .build()?;
@@ -32,18 +38,28 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 /// let listener = TcpListener::bind("127.0.0.1:8443").await?;
 ///
 /// loop {
-///     let (stream, _) = listener.accept().await?;
+///     let stream = match listener.accept().await {
+///         Ok((stream, _)) => stream,
+///         Err(e) => {
+///             eprintln!("accept failed: {e}");
+///             // Some errors persist, such as too many open files: don't spin.
+///             sleep(Duration::from_millis(100)).await;
+///             continue;
+///         }
+///     };
 ///     let acceptor = acceptor.clone();
 ///
 ///     tokio::spawn(async move {
-///         match acceptor.accept(stream).await {
-///             Ok((tls_stream, peer_identity)) => {
+///         // `accept` sets no handshake timeout of its own.
+///         match timeout(Duration::from_secs(10), acceptor.accept(stream)).await {
+///             Ok(Ok((tls_stream, peer_identity))) => {
 ///                 if let Some(spiffe_id) = peer_identity.spiffe_id() {
 ///                     println!("Connected peer: {}", spiffe_id);
 ///                 }
-///                 // Use tls_stream...
+///                 // Use tls_stream, with a timeout on its reads and writes...
 ///             }
-///             Err(e) => eprintln!("TLS connection failed: {}", e),
+///             Ok(Err(e)) => eprintln!("TLS connection failed: {}", e),
+///             Err(_) => eprintln!("TLS handshake timed out"),
 ///         }
 ///     });
 /// }

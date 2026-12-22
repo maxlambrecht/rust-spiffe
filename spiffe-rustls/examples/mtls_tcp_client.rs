@@ -57,16 +57,19 @@ async fn main() -> anyhow::Result<()> {
     })
     .await??;
 
-    tls.write_all(b"ping\n").await?;
-
+    // Bounds the exchange: a server that goes silent would hold the read forever.
     let mut buf = [0u8; 1024];
-    let n = tls.read(&mut buf).await?;
+    let n = timeout(Duration::from_secs(10), async {
+        tls.write_all(b"ping\n").await?;
+        let n = tls.read(&mut buf).await?;
+        let _unused: std::io::Result<()> = tls.shutdown().await;
+        Ok::<_, std::io::Error>(n)
+    })
+    .await??;
     #[expect(clippy::indexing_slicing, reason = "Read contract")]
     let msg = String::from_utf8_lossy(&buf[..n]);
     let msg = msg.trim_end();
     println!("client received: {msg}");
-
-    let _unused: std::io::Result<()> = tls.shutdown().await;
 
     // Waits up to the builder's shutdown_timeout (30 s by default), then requests
     // an abort and keeps waiting for the background task to finish.

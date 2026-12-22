@@ -4,7 +4,7 @@
 
 ### Documentation
 
-- Correct the [README quick start](README.md#quick-start) and the TCP examples, which could wait forever: startup and handshakes now have timeouts, and the accept loops continue after an accept error. The quick-start server and the TCP examples also stop before using a connection whose peer has no SPIFFE ID.
+- Correct the [README quick start](README.md#quick-start), the API documentation examples and the TCP examples, which could wait forever: startup and handshakes now have timeouts, as do the TCP examples' reads and writes, and the accept loops continue after an accept error. The quick-start server and the TCP examples also stop before using a connection whose peer has no SPIFFE ID.
 
 ## [0.8.0] - 2026-12-22
 

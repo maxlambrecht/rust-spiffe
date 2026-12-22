@@ -22,10 +22,15 @@ use tokio_rustls::TlsConnector as TokioTlsConnector;
 /// # use spiffe_rustls::{authorizer, mtls_client};
 /// # use spiffe_rustls_tokio::TlsConnector;
 /// # use std::sync::Arc;
-/// # use tokio::net::TcpStream;
+/// # use std::time::Duration;
+/// # use tokio::time::timeout;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = X509Source::new().await?;
+/// // Bounds startup; `X509Source::new()` waits with no timeout.
+/// let source = X509Source::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
 /// // Accept only this server's SPIFFE ID.
 /// let client_config = mtls_client(
 ///     source,
@@ -34,16 +39,17 @@ use tokio_rustls::TlsConnector as TokioTlsConnector;
 /// .build()?;
 ///
 /// let connector = TlsConnector::new(Arc::new(client_config));
-/// let stream = TcpStream::connect("127.0.0.1:8443").await?;
 ///
 /// // Sent as SNI only; the server is authenticated by its SPIFFE ID.
 /// let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
-/// match connector.connect(server_name, stream).await {
+/// // Bounds the TCP connection and the handshake.
+/// let connect = connector.connect_addr(server_name, "127.0.0.1:8443");
+/// match timeout(Duration::from_secs(10), connect).await? {
 ///     Ok((tls_stream, peer_identity)) => {
 ///         if let Some(spiffe_id) = peer_identity.spiffe_id() {
 ///             println!("Connected to server: {}", spiffe_id);
 ///         }
-///         // Use tls_stream...
+///         // Use tls_stream, with a timeout on its reads and writes...
 ///     }
 ///     Err(e) => eprintln!("TLS connection failed: {}", e),
 /// }

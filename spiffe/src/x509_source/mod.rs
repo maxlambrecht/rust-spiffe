@@ -93,8 +93,13 @@
 //! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! use spiffe::{TrustDomain, X509Source};
 //! use spiffe::BundleSource;
+//! use std::time::Duration;
 //!
-//! let source = X509Source::new().await?;
+//! // Bounds startup; `X509Source::new()` waits with no timeout.
+//! let source = X509Source::builder()
+//!     .initial_sync_timeout(Duration::from_secs(30))
+//!     .build()
+//!     .await?;
 //!
 //! // Selected SVID (default or picker).
 //! let svid = source.svid()?;
