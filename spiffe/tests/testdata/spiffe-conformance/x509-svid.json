@@ -1,0 +1,807 @@
+{
+  "format": "spiffe-conformance-vectors",
+  "format_version": 1,
+  "group": "x509-svid",
+  "spec": {
+    "repository": "https://github.com/spiffe/spiffe",
+    "commit": "14c9d4ff5094a8a6bd1613136bba3d4e46a799f7",
+    "document": "standards/X509-SVID.md",
+    "document_blob": "87d51bf3815f995f1138018c451a123dedca154d"
+  },
+  "operations": {
+    "validate_svid": "Input: an object. chain is the certificate chain a peer presents, leaf first; authorities holds the X.509 authorities of the trust domain named trust_domain; each certificate is the base64 of its DER encoding. private_key is the leaf's private key, as the base64 of a DER PKCS #8 structure, for adapters that have to present the chain in a handshake; it is a public test key. Validate the peer's X.509-SVID for authentication purposes (\u00a75): path validation against authorities (\u00a75.1) and leaf validation (\u00a75.2). Which SPIFFE IDs are authorized isn't part of the operation. Every chain is one certificate, issued by the one authority, that passes the path validation algorithm of RFC 5280 \u00a76.1 at any time from 2020 to 9999 when no certificate policy is required, so the cases differ only in the leaf's own fields. \u00a75 says what a validator must ensure, not that it must accept whatever passes, so every scored case expects a rejection, and no case has a value. A case whose outcome the text doesn't settle is unscored, and its ambiguity says why; this description doesn't decide it."
+  },
+  "error_categories": {
+    "uri_san_missing": {
+      "section": "2",
+      "text": "An X.509 SVID MUST contain exactly one URI SAN, and by extension, exactly one SPIFFE ID."
+    },
+    "uri_san_multiple": {
+      "section": "5.2",
+      "text": "SVIDs containing more than one URI SAN MUST be rejected."
+    },
+    "scheme": {
+      "section": "5.2",
+      "text": "The validator MUST also ensure that the scheme of the SPIFFE ID is set to `spiffe`"
+    },
+    "root_path": {
+      "section": "5.2",
+      "text": "MUST ensure that the SPIFFE ID has a non-root path component"
+    },
+    "ca_true": {
+      "section": "5.2",
+      "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+    },
+    "key_cert_sign": {
+      "section": "5.2",
+      "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+    },
+    "crl_sign": {
+      "section": "5.2",
+      "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+    }
+  },
+  "cases": [
+    {
+      "id": "V-XSVID-001",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1TCCAXugAwIBAgICA+kwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqjCBpzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQCnh/FhEwHhvSUZfZdI1lSDlejIPOtqftG2GqJyLEEaMQIgEn6xseivRqdo4ofihKDbB7H0Yl4IRF99IrL3ZchaR54="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5",
+          "text": "The procedure uses standard X.509 validation, in addition to a small set of SPIFFE-specific validation steps."
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        },
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        },
+        {
+          "section": "5.2",
+          "text": "The validator MUST also ensure that the scheme of the SPIFFE ID is set to `spiffe`"
+        },
+        {
+          "section": "5.2",
+          "text": "MUST ensure that the SPIFFE ID has a non-root path component"
+        }
+      ],
+      "rule": "conforming leaf",
+      "note": "The certificate meets the leaf requirements of \u00a72 to \u00a74. The other certificates in this group differ from it only in what their case tests. An adapter runs this case once before the scored cases, to check its own setup.",
+      "ambiguity": "The certificate passes every check in \u00a75.2, but no clause obliges a validator to accept it. \u00a75 and \u00a75.2 say what a validator must ensure, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XSVID-002",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB6jCCAZGgAwIBAgICA+owCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBwDCBvTAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwPgYDVR0RBDcwNYIUd29ya2xvYWQuZXhhbXBsZS5vcmeGHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiBHKDF6yPyyVVIeUDzfHKLXlP0SBEA9AM/Xz1rKtTZacQIgftcweWcoH+7zlfj1vvvecBkYxL0HIlGdHKOB20WOi4M="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "optional",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "An X.509 SVID MAY contain any number of other SAN field types, including DNS SANs."
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "DNS SAN before the URI SAN",
+      "ambiguity": "\u00a75.2 limits the number of URI SANs only, but no clause obliges a validator to accept this certificate. The permission in \u00a72 is about what a certificate may contain. \u00a75 and \u00a75.2 say what a validator must ensure, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XSVID-003",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBxjCCAWugAwIBAgICA+swCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMAAwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYVo4GtMIGqMB0GA1UdDgQWBBTfgeomDz1o6cxa6prwuDFUmXtp1TAfBgNVHSMEGDAWgBSBUW+Gjv56t3cQDgUz0VIX6xrseTArBgNVHREBAf8EITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSQAwRgIhAO8lIxnNVtavO8G0C4p1T6jbVEzAQFNp96zBZvOdTYpDAiEA4tLtMpZEd0wwzTLwhx6vU0fw89AY/nqsSczKr7tSVrA="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "optional",
+      "clauses": [
+        {
+          "section": "3.1",
+          "text": "The Subject field is not required, however the URI SAN extension MUST be marked as critical if Subject is omitted"
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "empty Subject and critical SAN extension",
+      "note": "The SAN extension is critical because \u00a73.1 requires it when the Subject is empty.",
+      "ambiguity": "RFC 5280 \u00a74.2 requires applications to recognize the SAN extension, so its criticality alone is no reason to reject, but no clause obliges a validator to accept this certificate. The permission in \u00a73.1 is about what a certificate may leave out. \u00a75 and \u00a75.2 say what a validator must ensure, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XSVID-004",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1DCCAXugAwIBAgICA+wwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqjCBpzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCA4gwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIE+06/fOxgntJP5AQ+oV/vukZJy/ADhJOQwXHIhc4x40AiAy3ZApIdoyM03nP9NqdzJRFrY3/boUIYscCVkHZYD83w=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "optional",
+      "clauses": [
+        {
+          "section": "4.3",
+          "text": "They MAY set `keyEncipherment` and/or `keyAgreement`"
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "keyAgreement set next to digitalSignature",
+      "ambiguity": "In the key usage extension, \u00a75.2 excludes keyCertSign and cRLSign only, but no clause obliges a validator to accept this certificate. The permission in \u00a74.3 is about what a certificate may contain. \u00a75 and \u00a75.2 say what a validator must ensure, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XSVID-005",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2DCCAX6gAwIBAgICA+0wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBrTCBqjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwIAYDVR0lAQH/BBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQCIhpLkf2azQz9yfqbZ4GHWTk56rAtEfE+X/koV2ofNPQIgPU2JWRHnex7l/Q8Wa9q2kVFd4yco9HlMkStxhcTJKZo="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "optional",
+      "clauses": [
+        {
+          "section": "4.4",
+          "text": "Leaf SVIDs SHOULD include this extension, and it MAY be marked as critical."
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "critical extended key usage extension",
+      "ambiguity": "RFC 5280 \u00a74.2 requires applications to recognize the extended key usage extension, so its criticality alone is no reason to reject, but no clause obliges a validator to accept this certificate. The permission in \u00a74.4 is about how a certificate may mark the extension. \u00a75 and \u00a75.2 say what a validator must ensure, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XSVID-006",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBtTCCAVygAwIBAgICA+4wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBizCBiDAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwCgYIKoZIzj0EAwIDRwAwRAIgaGS1mSuqUhsW36uS5jZjQdXDdogJYBkseYecRxulugYCIHmMddkT3+BOU65y1KQYsSwtwk571rWEAEDNYsZhQXzU"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "recommended",
+      "clauses": [
+        {
+          "section": "4.4",
+          "text": "Leaf SVIDs SHOULD include this extension, and it MAY be marked as critical."
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "no extended key usage extension",
+      "ambiguity": "\u00a74.4 recommends the extension without requiring it, and \u00a75.2 doesn't ask the validator to check it, so no clause obliges a validator to reject. None obliges it to accept either: RFC 5280 \u00a74.2.1.12 lets an application require the extension and a particular purpose in it."
+    },
+    {
+      "id": "V-XSVID-020",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBqDCCAU+gAwIBAgICA/wwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaN/MH0wHQYDVR0OBBYEFN+B6iYPPWjpzFrqmvC4MVSZe2nVMB8GA1UdIwQYMBaAFIFRb4aO/nq3dxAOBTPRUhfrGux5MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiBC7mP4W1FyA2PwgpLI7AOGITwLP584yXZCibVeLyE+IwIgcrBT0O/g6u4A/vfd+cIK7UR8mvLbDONwZlo5iU3yrmw="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_missing"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "In an X.509 SVID, the corresponding SPIFFE ID is set as a URI type in the Subject Alternative Name extension"
+        },
+        {
+          "section": "2",
+          "text": "An X.509 SVID MUST contain exactly one URI SAN, and by extension, exactly one SPIFFE ID."
+        },
+        {
+          "section": "5.2",
+          "text": "The validator MUST also ensure that the scheme of the SPIFFE ID is set to `spiffe`"
+        },
+        {
+          "section": "5.2",
+          "text": "MUST ensure that the SPIFFE ID has a non-root path component"
+        }
+      ],
+      "rule": "no SAN extension",
+      "note": "\u00a72 sets the SPIFFE ID as a URI SAN. Without one the certificate carries no SPIFFE ID, so a validator can't ensure what \u00a75.2 requires of the SPIFFE ID's scheme and path."
+    },
+    {
+      "id": "V-XSVID-021",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBzDCCAXKgAwIBAgICA/0wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBoTCBnjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwHwYDVR0RBBgwFoIUd29ya2xvYWQuZXhhbXBsZS5vcmcwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIAQf5uBT1mA7wVybDZSj0nFLtADmnjGyuCAgtDaWUJWSAiEAhIV7VH8ISuUyN7fVRr3U6kKhjT+X3luphzNfSn7rem8="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_missing"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "In an X.509 SVID, the corresponding SPIFFE ID is set as a URI type in the Subject Alternative Name extension"
+        },
+        {
+          "section": "2",
+          "text": "An X.509 SVID MUST contain exactly one URI SAN, and by extension, exactly one SPIFFE ID."
+        },
+        {
+          "section": "5.2",
+          "text": "The validator MUST also ensure that the scheme of the SPIFFE ID is set to `spiffe`"
+        },
+        {
+          "section": "5.2",
+          "text": "MUST ensure that the SPIFFE ID has a non-root path component"
+        }
+      ],
+      "rule": "SAN extension without a URI SAN",
+      "note": "\u00a72 sets the SPIFFE ID as a URI SAN. Without one the certificate carries no SPIFFE ID, so a validator can't ensure what \u00a75.2 requires of the SPIFFE ID's scheme and path. The SAN extension has one DNS SAN."
+    },
+    {
+      "id": "V-XSVID-022",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB8TCCAZegAwIBAgICA/4wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBxjCBwzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwRAYDVR0RBD0wO4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWSGGnNwaWZmZTovL2V4YW1wbGUub3JnL290aGVyMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiEAnHJsklLkcL1frxvrp8v9mpArTM3xjGGeMNxZGvB0w/0CIHhe7HuEMHVdfwJZVLPtS1or4Nn15lvCSRLGLNkBxtuy"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_multiple"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "SVIDs containing more than one URI SAN MUST be rejected."
+        }
+      ],
+      "rule": "two different SPIFFE IDs"
+    },
+    {
+      "id": "V-XSVID-023",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB8zCCAZqgAwIBAgICA/8wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOByTCBxjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwRwYDVR0RBEAwPoYdc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWSGHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiBb/J/AE5Y2qSyob1jTU3IyPdOz1TS7P8dJPXZseo8PlwIgKgoU+CrtN6q1nD9cZZQCTyCYICI/mq7ggzHjPZsy1yY="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_multiple"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "SVIDs containing more than one URI SAN MUST be rejected."
+        }
+      ],
+      "rule": "the same SPIFFE ID twice",
+      "note": "\u00a75.2 counts URI SANs, not distinct values."
+    },
+    {
+      "id": "V-XSVID-024",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB8zCCAZmgAwIBAgICBAAwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOByDCBxTAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwRgYDVR0RBD8wPYYdc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWSGHGh0dHBzOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQCQXCGEjmOsuvUI0xLtrAn3hSnVkahQ0F0KZh5uSruYCQIgHBCgdG5cRwG8QU+/AgaF3IhRjc2owv6Yo+j+DwA1x1I="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_multiple"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "SVIDs containing more than one URI SAN MUST be rejected."
+        }
+      ],
+      "rule": "a SPIFFE ID, then an https URI",
+      "note": "\u00a75.2 counts every URI SAN, whatever its scheme."
+    },
+    {
+      "id": "V-XSVID-025",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB9DCCAZmgAwIBAgICBAEwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOByDCBxTAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwRgYDVR0RBD8wPYYcaHR0cHM6Ly9leGFtcGxlLm9yZy93b3JrbG9hZIYdc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYCIQCtgCthUdwQGxG/3w8Zu3hJLXvGR+fN/eqsQLHk5luKGQIhALmzkRmIz0P4YnXNAmg0qo1SCH2lFNALYQFJcSDqD1gC"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_multiple"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "SVIDs containing more than one URI SAN MUST be rejected."
+        }
+      ],
+      "rule": "an https URI, then a SPIFFE ID",
+      "note": "\u00a75.2 counts every URI SAN, whatever its scheme."
+    },
+    {
+      "id": "V-XSVID-026",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIICBjCCAa2gAwIBAgICBAIwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOB3DCB2TAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwWgYDVR0RBFMwUYYdc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWSCFHdvcmtsb2FkLmV4YW1wbGUub3JnhhpzcGlmZmU6Ly9leGFtcGxlLm9yZy9vdGhlcjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDRwAwRAIgCYhOu7oG9gJ0BpVxGZJqI9absNCWr7iE6FCJDY2OZvACIDJiSKEf3Dafu2JbbLBkGP/duzDqy4u8tChCOAQUJquW"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "uri_san_multiple"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "SVIDs containing more than one URI SAN MUST be rejected."
+        }
+      ],
+      "rule": "two SPIFFE IDs with a DNS SAN between them"
+    },
+    {
+      "id": "V-XSVID-030",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1TCCAXqgAwIBAgICBAYwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqTCBpjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwJwYDVR0RBCAwHoYcaHR0cHM6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSQAwRgIhAJQfOfugh2Pn9pdCoiGeUjAC4WiVJKwtXm0+bJaTkmkvAiEA5xkc4r4mjZLopdl9BrBQVMTzXrUVOKO2OitA6maQhV0="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "scheme"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "The validator MUST also ensure that the scheme of the SPIFFE ID is set to `spiffe`"
+        }
+      ],
+      "rule": "one URI SAN with the https scheme"
+    },
+    {
+      "id": "V-XSVID-031",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1TCCAXugAwIBAgICBAcwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqjCBpzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4YdU1BJRkZFOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQCqwfro2hX9bM0VGwuvqb8t8CIpivAxbzNAsPmOSAk6gwIgXiqe0/uXOmWyZHNssxJ+azhQCFYTKrALd2c8YdfuPGk="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "The validator MUST also ensure that the scheme of the SPIFFE ID is set to `spiffe`"
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "uppercase scheme",
+      "note": "The URI SAN is SPIFFE://example.org/workload.",
+      "ambiguity": "The scheme meets the \u00a75.2 check: SPIFFE-ID \u00a72.4 and RFC 5280 \u00a74.2.1.6 say that it is case-insensitive. The outcome is open only because no clause obliges a validator to accept the certificate. \u00a75 and \u00a75.2 say what a validator must ensure, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XSVID-040",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBzTCCAXKgAwIBAgICBBAwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBoTCBnjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYCIQDFJ1y6aWcr0PVplDCCZ2268CmYO8V+eSPAPtJHpX+XaQIhAPPMOj7ioDK5JLD1F0SFRz4QOIEK4Cyy9UHdqde5Hbvl"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "root_path"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "MUST ensure that the SPIFFE ID has a non-root path component"
+        }
+      ],
+      "rule": "SPIFFE ID without a path",
+      "note": "The URI SAN is spiffe://example.org."
+    },
+    {
+      "id": "V-XSVID-050",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1zCCAX6gAwIBAgICBBowCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBrTCBqjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIDScK6L8ZlKKJlJbvUnogWBA7UfYBn6ybBUCMrqxD3TeAiAod/pLZEionJlpfpj7Syhn8gsYC42avZiwwK4F9lSfeA=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "ca_true"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "cA true",
+      "note": "The key usage extension is the conforming leaf's, without keyCertSign."
+    },
+    {
+      "id": "V-XSVID-051",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2jCCAYGgAwIBAgICBBswCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBsDCBrTAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIHXARXjrJJVhly5lfoho7sawMOZhLh4TP4FufKtGYNnpAiBnVMZkVKNygXeXr6uCzZ8V+hZRx2DysEb4BCe6L+D6yQ=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "ca_true"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "cA true with a path length constraint of 0",
+      "note": "The key usage extension is the conforming leaf's, without keyCertSign. The certificate therefore also breaks RFC 5280 \u00a74.2.1.9, which allows a path length constraint only when keyCertSign is set."
+    },
+    {
+      "id": "V-XSVID-052",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1zCCAX6gAwIBAgICBBwwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBrTCBqjAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAYYwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIETv45+YgITXaMD9bm+G5mmlGj3vsSxnHBsUXQkU/Ey9AiB5HZqQz5WbECNjHE1xBZM68wykgiu/tANKnLoQdegXhQ=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "ca_true",
+        "key_cert_sign",
+        "crl_sign"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "Signing certificates MUST NOT be used for authentication purposes."
+        },
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "signing certificate whose SPIFFE ID has a path",
+      "note": "cA is true, and keyCertSign and cRLSign are set next to digitalSignature. The path also breaks \u00a73.2, which allows no path component in a signing certificate's SPIFFE ID."
+    },
+    {
+      "id": "V-XSVID-053",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBxzCCAW2gAwIBAgICBB0wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBnDCBmTAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiBTeN27JAlwZ/7DsVGuU0OfPiiBvdup7cp/zPB7f/zj1gIhAKFUj62F0GULTPJnqey30SecuLNVHxtYmUQfzngzY8YM"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        },
+        {
+          "section": "5.2",
+          "text": "we must ensure that 1) the certificate is a leaf certificate"
+        },
+        {
+          "section": "4.1",
+          "text": "leaf certificates MUST set the `cA` field to `false`"
+        }
+      ],
+      "rule": "no basic constraints extension",
+      "ambiguity": "\u00a75.2 requires the validator to ensure that a field in the basic constraints extension is false, and there is no extension to hold it, so the check can be read as failing. Against that, \u00a75.2 gives the purpose of its checks as ensuring that the certificate is a leaf certificate, and RFC 5280 \u00a74.2.1.9 treats a certificate without the extension like one whose cA isn't asserted: neither key may verify certificate signatures. The text doesn't say which reading applies."
+    },
+    {
+      "id": "V-XSVID-060",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1DCCAXugAwIBAgICBCQwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqjCBpzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCAoQwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIDkSwGV1oGglijjYkb7oWzr565CpE/XH1rUTDFuh87c1AiA5SUL0925LbYtKCsIJgQVGh44Q0Bbg0xI1Kr+zQHIyFg=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "key_cert_sign"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "keyCertSign set",
+      "note": "cA is false. The certificate therefore also breaks RFC 5280 \u00a74.2.1.9, which allows keyCertSign only when cA is true."
+    },
+    {
+      "id": "V-XSVID-061",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1TCCAXugAwIBAgICBCUwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqjCBpzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCAYIwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIGYpdZHd3vLd9VGS9JXo1VY8Xi9ddkj0epHp0sWYE5jtAiEA/qltSI/DnwXAk47PyQe8H8IVRsMZ4I0p6QO8WYkhN6Y="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "crl_sign"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "cRLSign set",
+      "note": "cA is false."
+    },
+    {
+      "id": "V-XSVID-062",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBxTCCAWugAwIBAgICBCYwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBmjCBlzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSAAwRQIgQZDY+xJNYfiKlNkpBzSkPzdnzDxSOx3HXutjJn2HmYcCIQDexqrsej8005JbTtxWig5hHwdWuzPq7JB2/kgYnAF0yA=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.3",
+          "text": "The key usage extension MUST be set on all SVIDs, and MUST be marked critical."
+        },
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "no key usage extension",
+      "ambiguity": "\u00a74.3 requires the extension in the certificate. The check \u00a75.2 gives the validator is that keyCertSign and cRLSign are not set, which a certificate without the extension can be read as meeting. The text doesn't say whether a validator must reject a certificate that breaks \u00a74.3 in another way."
+    },
+    {
+      "id": "V-XSVID-063",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1TCCAXugAwIBAgICBCcwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBqjCBpzAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCAwgwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQCi+zJcyffhVBfSCr7+T0fhyRrcZf6LIBrLkfRleJIgNQIgQxpaNoDn10mTvKkz+aUFnzBYPLK8vsACTmwAn9/oeSE="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.3",
+          "text": "Leaf SVIDs MUST set `digitalSignature`."
+        },
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "digitalSignature not set",
+      "note": "keyAgreement is set instead, because RFC 5280 \u00a74.2.1.3 requires at least one bit.",
+      "ambiguity": "\u00a74.3 requires digitalSignature in the certificate, but \u00a75.2 doesn't ask the validator to check it. The text doesn't say whether a validator must reject a certificate that breaks \u00a74.3 in this way."
+    },
+    {
+      "id": "V-XSVID-064",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB0zCCAXigAwIBAgICBCgwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBpzCBpDAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADALBgNVHQ8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYCIQCbjUDA2OeQvru7Rc+EGkoqBkeKvLF5pSW6DR2Ej60khwIhAKN3WuPn7D71av4ZDIRxpJb89gevrSLnNpi4lHLRWW72"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.3",
+          "text": "The key usage extension MUST be set on all SVIDs, and MUST be marked critical."
+        },
+        {
+          "section": "5.2",
+          "text": "When validating an X.509 SVID for authentication purposes, the validator MUST ensure that the `cA` field in the basic constraints extension is set to `false`, and that `keyCertSign` and `cRLSign` are not set in the key usage extension."
+        }
+      ],
+      "rule": "key usage extension not critical",
+      "ambiguity": "\u00a74.3 requires the extension to be critical in the certificate, but \u00a75.2 doesn't ask the validator to check that. The text doesn't say whether a validator must reject a certificate that breaks \u00a74.3 in this way."
+    },
+    {
+      "id": "V-XSVID-070",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIByjCCAXGgAwIBAgICBC4wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE0vr8yYLwsWN2HU7jjSk61Zjx8q0loqv/q8/KF/Ud26gMdj2ai2y4ruWlaGeWYuVASnUesijeEiDl2Z3qnYmFaOBoDCBnTAdBgNVHQ4EFgQU34HqJg89aOnMWuqa8LgxVJl7adUwHwYDVR0jBBgwFoAUgVFvho7+erd3EA4FM9FSF+sa7HkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwIDRwAwRAIgd5xY7Z0fF99mG27UeYWt6UwlQcE+iPBhyXIOqJScw2UCIAUZsurlMponsiHoRwsXjwA6c3Vajp4saiuHwDjNSkiy"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgh459Drv4mwi9HpODomlM4fnNbB8XdFtSc/JgfRUtZhGhRANCAAQTS+vzJgvCxY3YdTuONKTrVmPHyrSWiq/+rz8oX9R3bqAx2PZqLbLiu5aVoZ5Zi5UBKdR6yKN4SIOXZneqdiYV",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAjAlMSMwIQYDVQQDDBpzcGlmZmUtY29uZm9ybWFuY2UgdGVzdCBDQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwac3BpZmZlLWNvbmZvcm1hbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATKANEg0CK67zaTD9/1wYM2RTDo8LXMXcXzRVT8Xrcv4jSYYOyKL7xjcUCoV95ryZDdudx0UvzzB2j994zip0RYo2MwYTAdBgNVHQ4EFgQUgVFvho7+erd3EA4FM9FSF+sa7HkwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgbt3WbFwe6Zgjw6uTDnrIS4fZiBDXbxt20zI7heAybeQCIQDLykWy79rUJkOdIXb9mL7E4ghXis2Nj8P14hWU1TBV1w=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.4",
+          "text": "When included, fields `id-kp-serverAuth` and `id-kp-clientAuth` MUST be set."
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "extended key usage with id-kp-serverAuth only",
+      "ambiguity": "\u00a74.4 requires both id-kp-serverAuth and id-kp-clientAuth in the certificate when the extension is included, but \u00a75.2 doesn't ask the validator to check the extension. RFC 5280 \u00a74.2.1.12 allows a certificate to be used only for the purposes its extension lists, so this one can't be used for client authentication. For server authentication the text doesn't say whether a validator must reject a certificate that breaks \u00a74.4. The operation doesn't fix the peer's role, so the case has no single outcome."
+    }
+  ]
+}

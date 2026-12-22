@@ -1,1 +1,2 @@
 spiffe/tests/testdata/spiffe-conformance/spiffe-id.json -text
+spiffe/tests/testdata/spiffe-conformance/x509-svid.json -text
