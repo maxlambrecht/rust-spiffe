@@ -19,6 +19,7 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 use spiffe_rustls_tokio::{PeerIdentity, TlsAcceptor};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
@@ -38,8 +39,12 @@ async fn hello(Extension(peer): Extension<PeerIdentity>) -> Result<String, Statu
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Choose the crypto provider; see grpc_server_mtls.rs.
     let provider = Arc::new(ring_provider());
@@ -61,17 +66,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        let (tcp, client_addr) = tokio::select! {
-            accepted = listener.accept() => accepted?,
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
             _ = &mut shutdown => break,
+        };
+        let (tcp, client_addr) = match accepted {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                eprintln!("accept failed: {e}");
+                // Some errors persist, such as too many open files: don't spin.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
         let acceptor = acceptor.clone();
         let app = app.clone();
         drop(tokio::spawn(async move {
-            let (stream, peer) = match acceptor.accept(tcp).await {
-                Ok(accepted) => accepted,
-                Err(e) => {
+            let handshake = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp));
+            let (stream, peer) = match handshake.await {
+                Ok(Ok(accepted)) => accepted,
+                Ok(Err(e)) => {
                     eprintln!("TLS handshake with {client_addr} failed: {e}");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("TLS handshake with {client_addr} timed out");
                     return;
                 }
             };

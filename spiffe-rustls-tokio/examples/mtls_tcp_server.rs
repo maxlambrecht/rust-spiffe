@@ -5,16 +5,22 @@ use spiffe::{TrustDomain, X509Source};
 use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 use spiffe_rustls_tokio::TlsAcceptor;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Example 1: Authorization by trust domain
     // Accept clients from any SPIFFE ID in the specified trust domains.
@@ -55,22 +61,30 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("  - Accept clients from trust domains: example.org");
     eprintln!("  - Trust domain policy: only (example.org)");
 
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
             res = listener.accept() => {
-                let (tcp, peer) = res?;
+                let (tcp, peer) = match res {
+                    Ok(accepted) => accepted,
+                    Err(e) => {
+                        eprintln!("accept failed: {e}");
+                        // Some errors persist, such as too many open files: don't spin.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let acceptor = acceptor.clone();
 
                 tokio::spawn(async move {
                     // Use spiffe-rustls-tokio::TlsAcceptor which returns (TlsStream, PeerIdentity)
-                    match acceptor.accept(tcp).await {
-                        Ok((mut tls, peer_identity)) => {
-                            // Extract and display peer SPIFFE ID
-                            if let Some(spiffe_id) = peer_identity.spiffe_id() {
-                                println!("TLS handshake OK from {peer} (SPIFFE ID: {spiffe_id})");
-                            } else {
-                                println!("TLS handshake OK from {peer} (no SPIFFE ID)");
-                            }
+                    let handshake = timeout(Duration::from_secs(10), acceptor.accept(tcp));
+                    match handshake.await {
+                        Ok(Ok((mut tls, peer_identity))) => {
+                            // Stop before any read or write if the peer has no SPIFFE ID.
+                            let Ok(spiffe_id) = peer_identity.require_spiffe_id() else { return };
+                            println!("TLS handshake OK from {peer} (SPIFFE ID: {spiffe_id})");
 
                             let mut buf = [0u8; 1024];
                             match tls.read(&mut buf).await {
@@ -90,12 +104,13 @@ async fn main() -> anyhow::Result<()> {
                                 Err(e) => eprintln!("server read error: {e}"),
                             }
                         }
-                        Err(e) => eprintln!("TLS connection failed from {peer}: {e}"),
+                        Ok(Err(e)) => eprintln!("TLS connection failed from {peer}: {e}"),
+                        Err(_) => eprintln!("TLS handshake with {peer} timed out"),
                     }
                 });
             }
 
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut shutdown => {
                 println!("shutdown requested");
                 break;
             }

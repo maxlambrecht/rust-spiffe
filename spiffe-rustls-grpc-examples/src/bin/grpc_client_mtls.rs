@@ -7,6 +7,7 @@
 use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use std::sync::Arc;
+use std::time::Duration;
 use tonic::transport::Uri;
 use tonic::Request;
 use tonic_rustls::channel::Channel;
@@ -35,8 +36,12 @@ use helloworld::HelloRequest;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Choose the crypto provider. tonic-rustls enables rustls's `ring`, and a
     // workspace build can also enable `aws-lc-rs`; with both compiled in,
@@ -76,10 +81,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // name, and the SPIFFE verifier doesn't match it against the certificate.
     let uri: Uri = "https://127.0.0.1:50051".parse()?;
 
-    let channel: Channel = Endpoint::from(uri)
-        .tls_config(client_cfg)?
-        .connect()
-        .await?;
+    // tonic-rustls's `connect_timeout` covers only TCP, so bound the whole call.
+    let connect = Endpoint::from(uri).tls_config(client_cfg)?;
+    let channel: Channel =
+        tokio::time::timeout(Duration::from_secs(10), connect.connect()).await??;
 
     let mut client = GreeterClient::new(channel);
 

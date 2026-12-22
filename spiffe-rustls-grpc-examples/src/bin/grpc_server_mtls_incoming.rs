@@ -15,6 +15,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -123,7 +124,7 @@ impl Greeter for MyGreeter {
 
 /// Accepts TCP connections and sends each completed TLS handshake to tonic,
 /// until tonic stops reading them. Handshakes run in their own tasks, so a
-/// slow client does not hold up others.
+/// slow client does not hold up others, and each has 10 seconds to finish.
 #[expect(clippy::print_stderr, reason = "example")]
 async fn accept_loop(
     listener: TcpListener,
@@ -135,18 +136,22 @@ async fn accept_loop(
             Ok(accepted) => accepted,
             Err(e) => {
                 eprintln!("accept failed: {e}");
+                // Some errors persist, such as too many open files: don't spin.
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
         };
         let acceptor = acceptor.clone();
         let connections = connections.clone();
         drop(tokio::spawn(async move {
-            match acceptor.accept(tcp).await {
-                Ok((stream, peer)) => {
+            let handshake = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp));
+            match handshake.await {
+                Ok(Ok((stream, peer))) => {
                     // The server has stopped if the receiver is gone.
                     let _closed = connections.send(SpiffeConnection { stream, peer }).await;
                 }
-                Err(e) => eprintln!("TLS handshake with {addr} failed: {e}"),
+                Ok(Err(e)) => eprintln!("TLS handshake with {addr} failed: {e}"),
+                Err(_) => eprintln!("TLS handshake with {addr} timed out"),
             }
         }));
     }
@@ -157,8 +162,12 @@ async fn accept_loop(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
 
-    // Env-driven, zero-config Workload API connection (SPIFFE_ENDPOINT_SOCKET).
-    let source = X509Source::new().await?;
+    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
+    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    let source = X509Source::builder()
+        .initial_sync_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
 
     // Choose the crypto provider; see grpc_server_mtls.rs.
     let provider = Arc::new(ring_provider());

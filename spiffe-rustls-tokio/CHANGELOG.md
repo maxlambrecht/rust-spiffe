@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+
+- Correct the [README quick start](README.md#quick-start) and the TCP examples, which could wait forever: startup and handshakes now have timeouts, and the accept loops continue after an accept error. The quick-start server and the TCP examples also stop before using a connection whose peer has no SPIFFE ID.
+
 ## [0.8.0] - 2026-12-22
 
 Upgrading from 0.7: see the [`spiffe-rustls` 0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md#9-spiffe-rustls-tokio-08).
