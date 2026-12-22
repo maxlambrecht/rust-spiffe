@@ -1,0 +1,1202 @@
+{
+  "format": "spiffe-conformance-vectors",
+  "format_version": 1,
+  "group": "spiffe-id",
+  "spec": {
+    "repository": "https://github.com/spiffe/spiffe",
+    "commit": "14c9d4ff5094a8a6bd1613136bba3d4e46a799f7",
+    "document": "standards/SPIFFE-ID.md",
+    "document_blob": "f83e554d011a9fdebf451c5bfaa6275fb9ed4e19"
+  },
+  "operations": {
+    "parse_id": "Input: a string. Accept if it is a valid SPIFFE ID (\u00a72 to \u00a72.4). The scheme, authority, path, query and fragment components are delimited as in RFC 3986 \u00a73, which \u00a72 incorporates. No case is longer than 2048 bytes, the length \u00a72.3 requires implementations to support; the text doesn't settle whether a longer ID must be rejected. In accept cases, value: trust_domain is the authority component and path is the path component, with its leading '/', or '' when the ID has no path, both exactly as they appear in the input. value doesn't cover the scheme. A case whose outcome or returned form the text doesn't settle is unscored, and its ambiguity says why; this description doesn't decide it.",
+    "parse_trust_domain": "Input: a string. Accept if the whole input is a valid trust domain name (\u00a72.1, \u00a72.3): the authority component of a SPIFFE ID on its own, with its userinfo, host and port split as in RFC 3986 \u00a73.2. \u00a72.3 states a 255-byte maximum for a trust domain name; the text doesn't settle whether a longer name must be rejected, and no case tests one. In accept cases, value: trust_domain is the input exactly as given. A case whose outcome or returned form the text doesn't settle is unscored, and its ambiguity says why; this description doesn't decide it. The specification defines no standalone trust domain operation; this one tests the trust domain name rules on their own."
+  },
+  "error_categories": {
+    "scheme": {
+      "section": "2",
+      "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+    },
+    "trust_domain_empty": {
+      "section": "2",
+      "text": "include a non-zero trust domain name"
+    },
+    "trust_domain_char": {
+      "section": "2.1",
+      "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+    },
+    "trust_domain_percent": {
+      "section": "2.1",
+      "text": "The `host` part of the authority MUST NOT contain percent-encoded characters."
+    },
+    "authority_userinfo": {
+      "section": "2.1",
+      "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+    },
+    "authority_port": {
+      "section": "2.1",
+      "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+    },
+    "query": {
+      "section": "2",
+      "text": "MUST NOT include a query or fragment component"
+    },
+    "fragment": {
+      "section": "2",
+      "text": "MUST NOT include a query or fragment component"
+    },
+    "path_percent": {
+      "section": "2.2",
+      "text": "The path component MUST NOT include percent-encoded characters."
+    },
+    "path_empty_segment": {
+      "section": "2.2",
+      "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+    },
+    "path_dot_segment": {
+      "section": "2.2",
+      "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+    },
+    "path_trailing_slash": {
+      "section": "2.2",
+      "text": "The path component MUST NOT include a trailing `/`."
+    },
+    "path_char": {
+      "section": "2.2",
+      "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+    }
+  },
+  "cases": [
+    {
+      "id": "V-SID-001",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/workload",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/workload"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "valid ID within the 2048 bytes implementations must support"
+    },
+    {
+      "id": "V-SID-002",
+      "operation": "parse_id",
+      "input": "spiffe://example.org",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": ""
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "a site-specific `hier-part` which includes an authority component and an optional path"
+        },
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "valid ID without a path",
+      "note": "This tests string parsing only. Whether an ID without a path is acceptable in a particular SVID role is for the SVID specifications to decide."
+    },
+    {
+      "id": "V-SID-003",
+      "operation": "parse_id",
+      "input": "spiffe://staging.example.com/payments/mysql",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "staging.example.com",
+        "path": "/payments/mysql"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        },
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "example ID from \u00a72.2"
+    },
+    {
+      "id": "V-SID-004",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/AZaz09-._/Ab/aB",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/AZaz09-._/Ab/aB"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        },
+        {
+          "section": "2.4",
+          "text": "The path is case-sensitive."
+        }
+      ],
+      "rule": "every path character class; the path's case is preserved"
+    },
+    {
+      "id": "V-SID-005",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/.../.a/a./..a",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/.../.a/a./..a"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        },
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "segments containing dots that aren't exactly '.' or '..'"
+    },
+    {
+      "id": "V-SID-006",
+      "operation": "parse_id",
+      "input": "spiffe://a-b_c.0-9/x",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "a-b_c.0-9",
+        "path": "/x"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "every trust domain character class"
+    },
+    {
+      "id": "V-SID-007",
+      "operation": "parse_id",
+      "input": "spiffe://192.168.0.1/x",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "192.168.0.1",
+        "path": "/x"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "this definition does not exclude IPv4 addresses in dotted-quad notation, but does exclude IPv6 addresses"
+        },
+        {
+          "section": "2.1",
+          "text": "Implementations MUST NOT process trust domain names differently whether or not they are valid IP addresses and/or valid DNS names."
+        }
+      ],
+      "rule": "IPv4 address in dotted-quad notation as the trust domain"
+    },
+    {
+      "id": "V-SID-008",
+      "operation": "parse_id",
+      "input": "spiffe://999.999.999.999/x",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "999.999.999.999",
+        "path": "/x"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "Implementations MUST NOT process trust domain names differently whether or not they are valid IP addresses and/or valid DNS names."
+        }
+      ],
+      "rule": "trust domain shaped like an IPv4 address but not one"
+    },
+    {
+      "id": "V-SID-009",
+      "operation": "parse_id",
+      "input": "spiffe://_a..b-/x",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "_a..b-",
+        "path": "/x"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "Implementations MUST NOT process trust domain names differently whether or not they are valid IP addresses and/or valid DNS names."
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "trust domain that isn't a valid DNS name"
+    },
+    {
+      "id": "V-SID-010",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "input_bytes": 2047,
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "2047-byte ID"
+    },
+    {
+      "id": "V-SID-011",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "input_bytes": 2048,
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "2048-byte ID with one long path segment"
+    },
+    {
+      "id": "V-SID-012",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/ccc",
+      "input_bytes": 2048,
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/bbbbbbb/ccc"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "2048-byte ID with many path segments"
+    },
+    {
+      "id": "V-SID-013",
+      "operation": "parse_id",
+      "input": "spiffe://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "input_bytes": 2048,
+      "expected": "accept",
+      "value": {
+        "trust_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "path": "/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        },
+        {
+          "section": "2.3",
+          "text": "therefore a maximum length of a trust domain name is 255 bytes"
+        }
+      ],
+      "rule": "2048-byte ID with a 255-byte trust domain",
+      "note": "\u00a72.3 states a 255-byte maximum for a trust domain name, and implementations must support IDs up to 2048 bytes. This ID has a 255-byte trust domain and is 2048 bytes long. Whether a longer trust domain name must be rejected isn't settled, and no case tests one."
+    },
+    {
+      "id": "V-SID-020",
+      "operation": "parse_id",
+      "input": "",
+      "expected": "reject",
+      "error_category": [
+        "scheme",
+        "trust_domain_empty"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        },
+        {
+          "section": "2",
+          "text": "include a non-zero trust domain name"
+        }
+      ],
+      "rule": "empty input"
+    },
+    {
+      "id": "V-SID-021",
+      "operation": "parse_id",
+      "input": "http://example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "scheme"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        }
+      ],
+      "rule": "scheme other than spiffe"
+    },
+    {
+      "id": "V-SID-022",
+      "operation": "parse_id",
+      "input": "spiffe:/example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_empty"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "include a non-zero trust domain name"
+        }
+      ],
+      "rule": "spiffe scheme without an authority",
+      "note": "Under RFC 3986 \u00a73, this URI has the scheme 'spiffe', no authority and the path '/example.org/x'."
+    },
+    {
+      "id": "V-SID-023",
+      "operation": "parse_id",
+      "input": "example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "scheme",
+        "trust_domain_empty"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        }
+      ],
+      "rule": "no scheme and no authority"
+    },
+    {
+      "id": "V-SID-024",
+      "operation": "parse_id",
+      "input": " spiffe://example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "scheme"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "is defined as an [RFC 3986](https://tools.ietf.org/html/rfc3986) compliant URI"
+        },
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        }
+      ],
+      "rule": "leading space",
+      "note": "RFC 3986 allows no space anywhere in a URI, and a scheme starts with a letter (RFC 3986 \u00a73.1), so the input has no valid scheme."
+    },
+    {
+      "id": "V-SID-025",
+      "operation": "parse_id",
+      "input": "\u017fpiffe://example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "scheme"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        }
+      ],
+      "rule": "non-ASCII letter in the scheme that uppercases to 'S' (U+017F)",
+      "note": "U+017F uppercases to 'S' but isn't ASCII. RFC 3986 \u00a73.1 schemes are ASCII, so the input is invalid under any reading of \u00a72.4."
+    },
+    {
+      "id": "V-SID-026",
+      "operation": "parse_id",
+      "input": "sp\u0130ffe://example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "scheme"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        }
+      ],
+      "rule": "U+0130 LATIN CAPITAL LETTER I WITH DOT ABOVE in the scheme",
+      "note": "U+0130 lowercases to 'i' followed by U+0307 but isn't ASCII. RFC 3986 \u00a73.1 schemes are ASCII, so the input is invalid under any reading of \u00a72.4."
+    },
+    {
+      "id": "V-SID-027",
+      "operation": "parse_id",
+      "input": "SpIfFe://example.org/x",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/x"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        },
+        {
+          "section": "2.4",
+          "text": "The scheme and trust domain name of the SPIFFE ID are case-insensitive."
+        },
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "mixed-case scheme",
+      "note": "The deciding clause is \u00a72.4, which declares the scheme case-insensitive. RFC 3986 \u00a73.1, which \u00a72 incorporates, adds that schemes are case-insensitive, that their canonical form is lowercase, and that implementations should accept uppercase letters as equivalent to lowercase. Unlike the host (\u00a72.1), the scheme has no separate lowercase requirement, so the ID is valid and within the 2048 bytes implementations must support. Only ASCII letters fold: non-ASCII letters that case-map to ASCII ones are rejected (V-SID-025, V-SID-026). value doesn't cover the scheme or how an implementation writes the ID back."
+    },
+    {
+      "id": "V-SID-030",
+      "operation": "parse_id",
+      "input": "spiffe://",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_empty"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "include a non-zero trust domain name"
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST NOT be empty."
+        }
+      ],
+      "rule": "empty authority without a path"
+    },
+    {
+      "id": "V-SID-031",
+      "operation": "parse_id",
+      "input": "spiffe:///x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_empty"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "include a non-zero trust domain name"
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST NOT be empty."
+        }
+      ],
+      "rule": "empty authority with a path"
+    },
+    {
+      "id": "V-SID-032",
+      "operation": "parse_id",
+      "input": "spiffe://exa mple.org/x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "space in the trust domain"
+    },
+    {
+      "id": "V-SID-033",
+      "operation": "parse_id",
+      "input": "spiffe://ex~ample.org/x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "'~' in the trust domain, which RFC 3986 allows in a host"
+    },
+    {
+      "id": "V-SID-034",
+      "operation": "parse_id",
+      "input": "spiffe://ex%61mple.org/x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_percent",
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST NOT contain percent-encoded characters."
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "percent-encoded character in the trust domain",
+      "note": "'%' is also outside the trust domain character set."
+    },
+    {
+      "id": "V-SID-035",
+      "operation": "parse_id",
+      "input": "spiffe://[::1]/x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "this definition does not exclude IPv4 addresses in dotted-quad notation, but does exclude IPv6 addresses"
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "IPv6 literal as the trust domain"
+    },
+    {
+      "id": "V-SID-036",
+      "operation": "parse_id",
+      "input": "spiffe://user@example.org/x",
+      "expected": "reject",
+      "error_category": [
+        "authority_userinfo"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+        }
+      ],
+      "rule": "non-empty userinfo"
+    },
+    {
+      "id": "V-SID-037",
+      "operation": "parse_id",
+      "input": "spiffe://example.org:8443/x",
+      "expected": "reject",
+      "error_category": [
+        "authority_port"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+        }
+      ],
+      "rule": "non-empty port"
+    },
+    {
+      "id": "V-SID-038",
+      "operation": "parse_id",
+      "input": "spiffe://\u212aexample.org/x",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "U+212A KELVIN SIGN in the trust domain",
+      "note": "U+212A lowercases to 'k' but isn't ASCII. The allowed characters are ASCII: \u00a72.1 lists them as [a-z0-9.-_], and \u00a72.3 notes that RFC 3986 permits only ASCII. So the input is invalid under any reading of \u00a72.4."
+    },
+    {
+      "id": "V-SID-040",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x?a=b",
+      "expected": "reject",
+      "error_category": [
+        "query"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "MUST NOT include a query or fragment component"
+        }
+      ],
+      "rule": "query component"
+    },
+    {
+      "id": "V-SID-041",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x?",
+      "expected": "reject",
+      "error_category": [
+        "query"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "MUST NOT include a query or fragment component"
+        }
+      ],
+      "rule": "empty query after '?'",
+      "note": "RFC 3986 \u00a73.3 and \u00a73.4: the path ends at the first '?', and the '?' delimiter starts a query component even when the query is empty."
+    },
+    {
+      "id": "V-SID-042",
+      "operation": "parse_id",
+      "input": "spiffe://example.org?a=b",
+      "expected": "reject",
+      "error_category": [
+        "query"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "MUST NOT include a query or fragment component"
+        }
+      ],
+      "rule": "query without a path",
+      "note": "RFC 3986 \u00a73.2: the authority ends at '?', so the path is empty and the query is 'a=b'."
+    },
+    {
+      "id": "V-SID-043",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x#frag",
+      "expected": "reject",
+      "error_category": [
+        "fragment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "MUST NOT include a query or fragment component"
+        }
+      ],
+      "rule": "fragment component"
+    },
+    {
+      "id": "V-SID-050",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/",
+      "expected": "reject",
+      "error_category": [
+        "path_trailing_slash",
+        "path_empty_segment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include a trailing `/`."
+        },
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        }
+      ],
+      "rule": "path of only '/'",
+      "note": "Under RFC 3986 \u00a73.3, a trailing '/' also ends the path with an empty segment."
+    },
+    {
+      "id": "V-SID-051",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x/",
+      "expected": "reject",
+      "error_category": [
+        "path_trailing_slash",
+        "path_empty_segment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include a trailing `/`."
+        },
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        }
+      ],
+      "rule": "trailing '/' after a segment"
+    },
+    {
+      "id": "V-SID-052",
+      "operation": "parse_id",
+      "input": "spiffe://example.org//x",
+      "expected": "reject",
+      "error_category": [
+        "path_empty_segment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        }
+      ],
+      "rule": "empty first path segment"
+    },
+    {
+      "id": "V-SID-053",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x//y",
+      "expected": "reject",
+      "error_category": [
+        "path_empty_segment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        }
+      ],
+      "rule": "empty path segment between two others"
+    },
+    {
+      "id": "V-SID-054",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/./x",
+      "expected": "reject",
+      "error_category": [
+        "path_dot_segment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        }
+      ],
+      "rule": "'.' path segment"
+    },
+    {
+      "id": "V-SID-055",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x/..",
+      "expected": "reject",
+      "error_category": [
+        "path_dot_segment"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include segments that are empty or are relative path modifiers (i.e. `.`, `..`)"
+        }
+      ],
+      "rule": "'..' path segment"
+    },
+    {
+      "id": "V-SID-060",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/%61",
+      "expected": "reject",
+      "error_category": [
+        "path_percent",
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include percent-encoded characters."
+        },
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "percent-encoded character in the path",
+      "note": "'%' is also outside the path segment character set."
+    },
+    {
+      "id": "V-SID-061",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/%2e",
+      "expected": "reject",
+      "error_category": [
+        "path_percent",
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "The path component MUST NOT include percent-encoded characters."
+        },
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "percent-encoded dot in the path"
+    },
+    {
+      "id": "V-SID-062",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x~y",
+      "expected": "reject",
+      "error_category": [
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "'~' in a path segment, which RFC 3986 allows in a path"
+    },
+    {
+      "id": "V-SID-063",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x:y",
+      "expected": "reject",
+      "error_category": [
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "':' in a path segment, which RFC 3986 allows in a path"
+    },
+    {
+      "id": "V-SID-064",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x y",
+      "expected": "reject",
+      "error_category": [
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "space in a path segment"
+    },
+    {
+      "id": "V-SID-065",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x\n",
+      "expected": "reject",
+      "error_category": [
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "trailing newline"
+    },
+    {
+      "id": "V-SID-066",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/caf\u00e9",
+      "expected": "reject",
+      "error_category": [
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "non-ASCII letter in a path segment",
+      "note": "'\u00e9' is a letter but isn't ASCII. The allowed characters are ASCII: \u00a72.2 lists them as [a-zA-Z0-9.-_], and \u00a72.3 notes that RFC 3986 permits only ASCII."
+    },
+    {
+      "id": "V-SID-080",
+      "operation": "parse_id",
+      "input": "SPIFFE://example.org/x",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org",
+        "path": "/x"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2",
+          "text": "Valid SPIFFE IDs MUST have the scheme set to `spiffe`"
+        },
+        {
+          "section": "2.4",
+          "text": "The scheme and trust domain name of the SPIFFE ID are case-insensitive."
+        },
+        {
+          "section": "2.3",
+          "text": "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes in length"
+        }
+      ],
+      "rule": "uppercase scheme",
+      "note": "The deciding clause is \u00a72.4, which declares the scheme case-insensitive. RFC 3986 \u00a73.1, which \u00a72 incorporates, adds that schemes are case-insensitive, that their canonical form is lowercase, and that implementations should accept uppercase letters as equivalent to lowercase. Unlike the host (\u00a72.1), the scheme has no separate lowercase requirement, so the ID is valid and within the 2048 bytes implementations must support. Only ASCII letters fold: non-ASCII letters that case-map to ASCII ones are rejected (V-SID-025, V-SID-026). value doesn't cover the scheme or how an implementation writes the ID back."
+    },
+    {
+      "id": "V-SID-081",
+      "operation": "parse_id",
+      "input": "spiffe://Example.org/x",
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST be lowercase."
+        },
+        {
+          "section": "2.4",
+          "text": "The scheme and trust domain name of the SPIFFE ID are case-insensitive."
+        }
+      ],
+      "rule": "uppercase trust domain name",
+      "ambiguity": "\u00a72.1 requires the host to be lowercase, and \u00a72.4 declares the trust domain name case-insensitive. The text settles neither whether an uppercase trust domain name is valid nor in which form an implementation returns it."
+    },
+    {
+      "id": "V-SID-082",
+      "operation": "parse_id",
+      "input": "spiffe://example.org:/x",
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+        }
+      ],
+      "rule": "empty port after ':'",
+      "ambiguity": "Read literally, an empty port after ':' meets the \u00a72.1 requirement that the port be empty, and RFC 3986 \u00a76.2.3 makes an empty port equivalent to no port, which would make the trust domain name 'example.org'. But \u00a72.1 defines the trust domain name as the whole authority, 'example.org:', and 'empty' may mean that there is no port at all: RFC 3986 \u00a73.2 notes that some schemes don't allow the port subcomponent. The text settles neither whether the input is valid nor which name it carries."
+    },
+    {
+      "id": "V-SID-083",
+      "operation": "parse_id",
+      "input": "spiffe://@example.org/x",
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+        }
+      ],
+      "rule": "empty userinfo before '@'",
+      "ambiguity": "Read literally, an empty userinfo before '@' meets the \u00a72.1 requirement that the userinfo be empty, and \u00a72.1 defines the trust domain name as the whole authority, which would make it '@example.org'. But, as in V-SID-082, 'empty' may mean that there is no userinfo at all, and RFC 3986 \u00a76.2.3 says normalization shouldn't remove a delimiter whose component is empty unless the scheme specification allows it; SPIFFE-ID says nothing about it. The text settles neither whether the input is valid nor which name it carries."
+    },
+    {
+      "id": "V-SID-100",
+      "operation": "parse_trust_domain",
+      "input": "example.org",
+      "expected": "accept",
+      "value": {
+        "trust_domain": "example.org"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The trust domain name is defined as the authority component of the URI with the following restrictions applied:"
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "valid trust domain name"
+    },
+    {
+      "id": "V-SID-101",
+      "operation": "parse_trust_domain",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "input_bytes": 255,
+      "expected": "accept",
+      "value": {
+        "trust_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The trust domain name is defined as the authority component of the URI with the following restrictions applied:"
+        },
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        },
+        {
+          "section": "2.3",
+          "text": "therefore a maximum length of a trust domain name is 255 bytes"
+        }
+      ],
+      "rule": "255-byte trust domain name",
+      "note": "\u00a72.3 states a 255-byte maximum for a trust domain name, and this name is exactly 255 bytes. As an ID, spiffe://<name> is 264 bytes, within the 2048 bytes implementations must support. Whether a longer trust domain name must be rejected isn't settled, and no case tests one."
+    },
+    {
+      "id": "V-SID-102",
+      "operation": "parse_trust_domain",
+      "input": "",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_empty"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST NOT be empty."
+        }
+      ],
+      "rule": "empty input"
+    },
+    {
+      "id": "V-SID-103",
+      "operation": "parse_trust_domain",
+      "input": "exa mple.org",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "space in the name"
+    },
+    {
+      "id": "V-SID-104",
+      "operation": "parse_trust_domain",
+      "input": "example.org:8443",
+      "expected": "reject",
+      "error_category": [
+        "authority_port"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The trust domain name is defined as the authority component of the URI with the following restrictions applied:"
+        },
+        {
+          "section": "2.1",
+          "text": "The `userinfo` and `port` parts of the authority component MUST be empty."
+        }
+      ],
+      "rule": "port after the host",
+      "note": "The trust domain name is an authority component (\u00a72.1), and RFC 3986 \u00a73.2 reads ':8443' as its port, which must be empty."
+    },
+    {
+      "id": "V-SID-105",
+      "operation": "parse_trust_domain",
+      "input": "\u212aexample.org",
+      "expected": "reject",
+      "error_category": [
+        "trust_domain_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST contain only letters, numbers, dots, dashes, and underscores ([a-z0-9.-_])."
+        }
+      ],
+      "rule": "U+212A KELVIN SIGN in the name",
+      "note": "U+212A lowercases to 'k' but isn't ASCII. The allowed characters are ASCII: \u00a72.1 lists them as [a-z0-9.-_], and \u00a72.3 notes that RFC 3986 permits only ASCII. So the input is invalid under any reading of \u00a72.4."
+    },
+    {
+      "id": "V-SID-110",
+      "operation": "parse_trust_domain",
+      "input": "Example.org",
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.1",
+          "text": "The `host` part of the authority MUST be lowercase."
+        },
+        {
+          "section": "2.4",
+          "text": "The scheme and trust domain name of the SPIFFE ID are case-insensitive."
+        }
+      ],
+      "rule": "uppercase trust domain name",
+      "ambiguity": "\u00a72.1 requires the host to be lowercase, and \u00a72.4 declares the trust domain name case-insensitive. The text settles neither whether an uppercase trust domain name is valid nor in which form an implementation returns it."
+    }
+  ]
+}
