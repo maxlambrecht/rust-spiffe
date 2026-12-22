@@ -1,0 +1,867 @@
+{
+  "format": "spiffe-conformance-vectors",
+  "format_version": 1,
+  "group": "bundle-selection",
+  "spec": {
+    "repository": "https://github.com/spiffe/spiffe",
+    "commit": "14c9d4ff5094a8a6bd1613136bba3d4e46a799f7",
+    "document": "standards/SPIFFE_Workload_API.md",
+    "document_blob": "a749e1d86b246e2b8f565a531b9f2268306fa15a"
+  },
+  "operations": {
+    "validate_jwt_with_bundles": "Input: an object. token is the token exactly as received. audience is the one value the validator identifies with. bundles holds the JWT bundles the validator got, for example from the Workload API: it maps the name of each trust domain to its JWT authorities, as a JWK Set (RFC 7517 \u00a75), which may have no keys. Validate the token as a JWT-SVID for that audience, with the bundle of the trust domain of its sub (\u00a76.3). Every token passes the other checks of JWT-SVID \u00a72 to \u00a75, and its signature is valid under a key in one of the bundles. It expires at the end of 9999, so the outcome doesn't depend on the current time. Which SPIFFE IDs are authorized isn't part of the operation. The text says which bundle a validator uses, not that it must accept whatever passes, so every scored case expects a rejection, and no case has a value. A rejection for another reason is also correct, so a rejection doesn't show how the validator chose a bundle.",
+    "validate_x509_with_bundles": "Input: an object. chain is the certificate chain a peer presents, leaf first. bundles holds the X.509 bundles the validator got, for example from the Workload API: it maps the name of each trust domain to its X.509 authorities. Each certificate is the base64 of its DER encoding. private_key is the leaf's private key, as the base64 of a DER PKCS #8 structure, for adapters that have to present the chain in a handshake; it is a public test key. Validate the peer's X.509-SVID for authentication purposes (X509-SVID \u00a75), with the bundle of the trust domain of its SPIFFE ID (\u00a74.6). The peer may be a client or a server: \u00a74.6 has the same rule for both. Every leaf passes the checks of X509-SVID \u00a75.2, and every chain passes the path validation algorithm of RFC 5280 \u00a76.1 with an authority in one of the bundles, at any time from 2020 to 9999, when no certificate policy is required. Which SPIFFE IDs are authorized isn't part of the operation. The text says which bundle a validator uses, not that it must accept whatever passes, so every scored case expects a rejection, and no case has a value. A rejection for another reason is also correct, so a rejection doesn't show how the validator chose a bundle."
+  },
+  "error_categories": {
+    "jwt_other_bundle": {
+      "section": "6.3",
+      "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+    },
+    "jwt_no_bundle": {
+      "section": "6.3",
+      "text": "If a JWT bundle for the specified trust domain is not present, then the token is untrusted."
+    },
+    "x509_other_bundle": {
+      "section": "4.6",
+      "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation. Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+    },
+    "x509_no_bundle": {
+      "section": "4.6",
+      "text": "If no matching bundle is present for the SVID in use, then the peer is untrusted."
+    }
+  },
+  "cases": [
+    {
+      "id": "V-BNDL-001",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1hIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.lxuTmzv14-3Q-3BzxVyNB462CXS1FdjooA6B-w66mT_Yiekma8zlPQEaxh2dOSNX-pKMSQMKvuKEbDJpoFgBOA",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.org's ID, signed by example.org's key",
+      "note": "An adapter runs both controls of an operation once before its scored cases, to check that the implementation uses each of the two bundles.",
+      "ambiguity": "The bundle of the subject's trust domain verifies the token, but no clause obliges a validator to accept it. \u00a76.3 says which bundle a validator must use, not that it must accept whatever verifies with it, and RFC 7519 \u00a77.2 leaves the acceptable algorithms to the application."
+    },
+    {
+      "id": "V-BNDL-002",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1iIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLmNvbS93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.5giA8PXtBoa7blxAWv6stlTqBwOqOPVsX4AUV_Sb-YZkJMb4RiTSsmJiaUswmcE6Dbnk1SJ8SpTJJXHPrvd0GQ",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.com's ID, signed by example.com's key",
+      "note": "An adapter runs both controls of an operation once before its scored cases, to check that the implementation uses each of the two bundles.",
+      "ambiguity": "The bundle of the subject's trust domain verifies the token, but no clause obliges a validator to accept it. \u00a76.3 says which bundle a validator must use, not that it must accept whatever verifies with it, and RFC 7519 \u00a77.2 leaves the acceptable algorithms to the application."
+    },
+    {
+      "id": "V-BNDL-010",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1iIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.Y7xpS1BCJll_75TZPaJnOHRLkSWUZK3Gx6N491OV10Rn9D6qVp7mULLIUtmY6q6CkseN8fZO7cUC8Unp1ommIA",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.org's ID, signed by example.com's key",
+      "note": "The kid and the signature match the key in example.com's bundle. The bundle to use is example.org's, which has no key with that kid."
+    },
+    {
+      "id": "V-BNDL-011",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1hIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLmNvbS93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.UVP8TLGR8RsKXHDbdPhi5u9FuUKPP-SfrYwYMzwwCQhtIGwSH_pTfyeBgGmwN-9H2orhNnKlXPEg-pdcm5g1xg",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.com's ID, signed by example.org's key",
+      "note": "V-BNDL-010 with the trust domains exchanged."
+    },
+    {
+      "id": "V-BNDL-012",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.k3E1bnHg5sblFHzCrswDcIS4LqPtzTxrQsOWhTJYKkjDnW_IclG6GN0kZ8Sa-kFGAyYo4pN34FYXnFNhqy9bVw",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-1",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-1",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.org's ID, signed by example.com's key, with the same kid in both bundles",
+      "note": "V-BNDL-010, but each bundle has a key with the token's kid. The signature is valid only under example.com's. A validator that keeps one key per kid for all trust domains may keep example.org's, and then rejects the token too."
+    },
+    {
+      "id": "V-BNDL-013",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1iIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5LCJpc3MiOiJzcGlmZmU6Ly9leGFtcGxlLmNvbSJ9.pPIyhU59bPiCzgoPnuudbWVCnjerH_J4kby6Oc0L930NjApIjQM-m3C7Az4QWK8iCJhyN4OYhvOnC60O0el3jg",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.org's ID, signed by example.com's key, with iss naming example.com",
+      "note": "V-BNDL-010 with an iss claim. \u00a76.3 chooses the bundle by the subject, not by the issuer."
+    },
+    {
+      "id": "V-BNDL-014",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1iIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.Y7xpS1BCJll_75TZPaJnOHRLkSWUZK3Gx6N491OV10Rn9D6qVp7mULLIUtmY6q6CkseN8fZO7cUC8Unp1ommIA",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": []
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        }
+      ],
+      "rule": "example.org's ID, signed by example.com's key, and example.org's bundle has no keys",
+      "note": "V-BNDL-010, but example.org's JWK Set has an empty keys array. It is still the bundle to use, and no signature verifies with it."
+    },
+    {
+      "id": "V-BNDL-015",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1hIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm5ldC93b3JrbG9hZCIsImF1ZCI6WyJyZXBvcnRzIl0sImV4cCI6MjUzNDAyMzAwNzk5fQ.8B-doPkWQtA7L8DGpG9L4OUuVfuXDyNezv5xpUpwndl8F_C4shGZvBKI9Uk6lm2P9knKHwDOgQ1luAT0xLlT4w",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_no_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        },
+        {
+          "section": "6.3",
+          "text": "If a JWT bundle for the specified trust domain is not present, then the token is untrusted."
+        }
+      ],
+      "rule": "ID of a trust domain without a bundle",
+      "note": "The trust domain is example.net. The signature is valid under example.org's key."
+    },
+    {
+      "id": "V-BNDL-016",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1hIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9zdWIuZXhhbXBsZS5vcmcvd29ya2xvYWQiLCJhdWQiOlsicmVwb3J0cyJdLCJleHAiOjI1MzQwMjMwMDc5OX0.BW3jPHG7IAPhYYkaoHP82Ijgf8aXfjRDaAgr6SN7rsMTZKL5NeG-26vc-Y7BTHnRycfMmFb_nfD6Bw77nbGDig",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_no_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        },
+        {
+          "section": "6.3",
+          "text": "If a JWT bundle for the specified trust domain is not present, then the token is untrusted."
+        }
+      ],
+      "rule": "ID of a subdomain of a trust domain with a bundle",
+      "note": "SPIFFE-ID \u00a72.1 defines the trust domain name as the whole authority component, so sub.example.org isn't example.org, and there is no bundle for it. The signature is valid under example.org's key."
+    },
+    {
+      "id": "V-BNDL-017",
+      "operation": "validate_jwt_with_bundles",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS1hIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzcGlmZmU6Ly9leGFtcGxlLm9yZy50ZXN0L3dvcmtsb2FkIiwiYXVkIjpbInJlcG9ydHMiXSwiZXhwIjoyNTM0MDIzMDA3OTl9.TbNeb1ZlvctAhskgnB2vkb9V-EMROO9otkj3EDga9ySZOMpvdWgFTMGFmGp1-q4WHSpqhiqamSFo7tZlTJFucQ",
+        "audience": "reports",
+        "bundles": {
+          "example.org": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-a",
+                "crv": "P-256",
+                "x": "wEf03A1716pNx0YVlT0mPiISGbwXBAszvczFaTFUHXo",
+                "y": "ysHPQRYh7z8NfbdLKl1iZQeu02nuiC3WRbPP6zhV-io"
+              }
+            ]
+          },
+          "example.com": {
+            "keys": [
+              {
+                "kty": "EC",
+                "use": "jwt-svid",
+                "kid": "key-b",
+                "crv": "P-256",
+                "x": "yDp9uRVogkYkI3cQBsoi80j8QeikxUFkccJW-hm6Les",
+                "y": "ri_IccGL-CL-E7Fb5Hs01essNPHBS7qtxi3dY2R8VhA"
+              }
+            ]
+          }
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "jwt_no_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "6.3",
+          "text": "When validating a JWT-SVID, the validator MUST use the bundle corresponding to the trust domain of the subject."
+        },
+        {
+          "section": "6.3",
+          "text": "If a JWT bundle for the specified trust domain is not present, then the token is untrusted."
+        }
+      ],
+      "rule": "ID of a trust domain whose name begins with that of one with a bundle",
+      "note": "The trust domain name is example.org.test, which only begins with example.org. There is no bundle for it. The signature is valid under example.org's key."
+    },
+    {
+      "id": "V-BNDL-050",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIBzTCCAXOgAwIBAgIQeRfk0U2kIyoFOLjx9O9aNDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjATMREwDwYDVQQDDAh3b3JrbG9hZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMR93QYmzGE8cqgiT5R7/JxrdmSncAX2wZKWSYktRxVbrdPbkZWF11rbCxSoet7Ue0nPgSNAQKpbFmtEuc5A+OOjgaowgacwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFOGup7wFn+xQqE3GaUaFZpUSk5RnMB8GA1UdIwQYMBaAFHTt7K4p327dem8uKS+Tiq/eHmEoMCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiBSgDJ+8j0cRabhQS7G+9s2+t3cGoncUPd3hrC8J0Yw9wIhALF9qXMg9fQ2p7iJCKZQccIMRRPWZ7+vLkGOOWtDO2GA"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        }
+      ],
+      "rule": "example.org's ID, issued by example.org's CA",
+      "note": "An adapter runs both controls of an operation once before its scored cases, to check that the implementation uses each of the two bundles.",
+      "ambiguity": "The bundle of the peer's trust domain validates the chain, but no clause obliges a validator to accept it. \u00a74.6 says which bundle a validator uses, not that it must accept whatever validates with it, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-BNDL-051",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIBzDCCAXOgAwIBAgIQQnT2n/hCEGNYPdvdrpiJrzAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjATMREwDwYDVQQDDAh3b3JrbG9hZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMR93QYmzGE8cqgiT5R7/JxrdmSncAX2wZKWSYktRxVbrdPbkZWF11rbCxSoet7Ue0nPgSNAQKpbFmtEuc5A+OOjgaowgacwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFOGup7wFn+xQqE3GaUaFZpUSk5RnMB8GA1UdIwQYMBaAFI6bIPY8QLmYS28rtLEc5NSDIpnPMCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUuY29tL3dvcmtsb2FkMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiBn2YuH5Ha95sfCXmZsjZy52EK4QFjU6H0QCMZgD0NFTwIgTiiSp4g1Z2IPcZrmA8koTkEAjUqjKMXQNQbH0LSz9mA="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        }
+      ],
+      "rule": "example.com's ID, issued by example.com's CA",
+      "note": "An adapter runs both controls of an operation once before its scored cases, to check that the implementation uses each of the two bundles.",
+      "ambiguity": "The bundle of the peer's trust domain validates the chain, but no clause obliges a validator to accept it. \u00a74.6 says which bundle a validator uses, not that it must accept whatever validates with it, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-BNDL-060",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIBzTCCAXOgAwIBAgIQMHj4A4546niuOLAxnp8WyTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjATMREwDwYDVQQDDAh3b3JrbG9hZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMR93QYmzGE8cqgiT5R7/JxrdmSncAX2wZKWSYktRxVbrdPbkZWF11rbCxSoet7Ue0nPgSNAQKpbFmtEuc5A+OOjgaowgacwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFOGup7wFn+xQqE3GaUaFZpUSk5RnMB8GA1UdIwQYMBaAFI6bIPY8QLmYS28rtLEc5NSDIpnPMCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiBAd6Jdah1RGE4ACjKfP90lUM7I4wR/n/2W683mmFay5gIhANMhp8BQRFAhMjm0W4qq9RPVGobph1KbF0Ele2O1kPcs"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        }
+      ],
+      "rule": "example.org's ID, issued by example.com's CA",
+      "note": "The path is valid with example.com's authority. The bundle to use is example.org's, whose authority didn't issue the certificate. The issuer's SPIFFE ID isn't in the leaf's trust domain either, which X509-SVID \u00a73.2 advises against, so a validator may reject for that too. V-BNDL-063 is the same mistake without that reason."
+    },
+    {
+      "id": "V-BNDL-061",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIBzTCCAXOgAwIBAgIQSXSQ8YSiO3Cs/b9KN0hHhzAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjATMREwDwYDVQQDDAh3b3JrbG9hZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMR93QYmzGE8cqgiT5R7/JxrdmSncAX2wZKWSYktRxVbrdPbkZWF11rbCxSoet7Ue0nPgSNAQKpbFmtEuc5A+OOjgaowgacwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFOGup7wFn+xQqE3GaUaFZpUSk5RnMB8GA1UdIwQYMBaAFHTt7K4p327dem8uKS+Tiq/eHmEoMCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUuY29tL3dvcmtsb2FkMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiAkAxCoF5w0GjNsOHrocFehKiJWnn78fRQ2y+UCsk9V6AIhAN9DPNlpy6l21ZXaXZXaLK4XvSUvBdO4IzYZVtyRT0JP"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        }
+      ],
+      "rule": "example.com's ID, issued by example.org's CA",
+      "note": "V-BNDL-060 with the trust domains exchanged. As in V-BNDL-060, the issuer's SPIFFE ID isn't in the leaf's trust domain."
+    },
+    {
+      "id": "V-BNDL-062",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIBzTCCAXOgAwIBAgIQfc98FsWan66QsOU3w0fFrjAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjATMREwDwYDVQQDDAh3b3JrbG9hZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMR93QYmzGE8cqgiT5R7/JxrdmSncAX2wZKWSYktRxVbrdPbkZWF11rbCxSoet7Ue0nPgSNAQKpbFmtEuc5A+OOjgaowgacwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFOGup7wFn+xQqE3GaUaFZpUSk5RnMB8GA1UdIwQYMBaAFOJvS8FDkZug2vulLlZHQfzDr9v0MCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiBuIN9CrZEO5YeIZmPX+xpFJ1TKMrR2IG77RvAzN8RcQAIhANaXRRVfNm2DPURWk4YEZjk8p2TxY1aHec0YJZF6sykl"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBozCCAUqgAwIBAgIQTbjzNWDFjyXQaa53h0QRgjAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENyuiZLk1lzTUuXd0W1b2D5GvAhROjjCbb5Y8L9h/iYhPO7vntzIugPziBcAQNusUB7/zvB6i0RXXeLibRXgI3aOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQU4m9LwUORm6Da+6UuVkdB/MOv2/QwHwYDVR0jBBgwFoAU4m9LwUORm6Da+6UuVkdB/MOv2/QwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDRwAwRAIgChRnt1uDc2/imqnort7VxjHDVgUe0Qwg4hpuJ9I37Q8CIHl1Nw2l0Mqgt5J+/1J4L4MacZ7SKTQXLQiZMKrC0ylU"
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        }
+      ],
+      "rule": "example.org's ID, issued by example.com's CA, and both CAs have the same name",
+      "note": "V-BNDL-060, but both authorities have the same subject name, with different keys. The leaf's authority key identifier is that of example.com's. As in V-BNDL-060, the issuer's SPIFFE ID isn't in the leaf's trust domain."
+    },
+    {
+      "id": "V-BNDL-063",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIB1DCCAXugAwIBAgIQMzjg+WWrzY2+YJYLzb2MGjAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExH3dBibMYTxyqCJPlHv8nGt2ZKdwBfbBkpZJiS1HFVut09uRlYXXWtsLFKh63tR7Sc+BI0BAqlsWa0S5zkD446OBqjCBpzAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQU4a6nvAWf7FCoTcZpRoVmlRKTlGcwHwYDVR0jBBgwFoAU1ov31S/9G063Q+fR1/QK81XoTLYwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIAaT0y8r1Dhi/DcFMlt9EyUt1iFzO7OhKgyQ6sAxWlmiAiAFy/UZeLpMg4R4tNZpF68OjmFMzLTHHFh6OKOZr6jhkA==",
+          "MIIBrTCCAVKgAwIBAgIQR24WavO2hjqaGHco7MfMkzAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASc1+4FlQnRQuTz54/Ae8f9PUAfK9khIyzQTgK/KE0PiCj6tslYAwcImZR52U4xL6YiN3HIvu55BeZ6RccYlUTgo4GFMIGCMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBTWi/fVL/0bTrdD59HX9ArzVehMtjAfBgNVHSMEGDAWgBSOmyD2PEC5mEtvK7SxHOTUgyKZzzAfBgNVHREEGDAWhhRzcGlmZmU6Ly9leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNJADBGAiEAuSrvjfNMeVQUxyNDFOII7mDw9DXB0Ti6dOzm4HR777oCIQD/9dMZYWs+AKYD+Q5qrakGJMrLFcTuD1QhbAJnWgR6wA=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_other_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        }
+      ],
+      "rule": "example.org's ID, issued by example.com's CA through an intermediate with example.org's ID",
+      "note": "The intermediate's SPIFFE ID is spiffe://example.org. X509-SVID \u00a73.2 lets a signing certificate issue others in another trust domain, but the bundle to use is still example.org's, and it holds neither the intermediate nor its issuer."
+    },
+    {
+      "id": "V-BNDL-064",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIB1TCCAXugAwIBAgIQChV3ZUTZPMOOgZIQtXzBtDAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExH3dBibMYTxyqCJPlHv8nGt2ZKdwBfbBkpZJiS1HFVut09uRlYXXWtsLFKh63tR7Sc+BI0BAqlsWa0S5zkD446OBqjCBpzAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQU4a6nvAWf7FCoTcZpRoVmlRKTlGcwHwYDVR0jBBgwFoAUGO6OA9rf86HQ+8cHpv0uzhK9W1owKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5uZXQvd29ya2xvYWQwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIBISnbiai/WiI8PnsTpCYwKtFka5yew/482wQUrT9o9jAiEA9gwi4XtreBpGewP5E/+3z4NDiXS9WoNBHrGgLhyty4U=",
+          "MIIBrDCCAVKgAwIBAgIQLHi9yYM+nPLwjdtA/qU+1DAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATTINXww9tz8TYiAnlj37iAR7Pk7+Oon6vF5iz2gAt3pzcVK1FpAnLSa31ulbKmnVVbncIncdaYSj8y5AVDWtxao4GFMIGCMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBQY7o4D2t/zodD7xwem/S7OEr1bWjAfBgNVHSMEGDAWgBR07eyuKd9u3XpvLikvk4qv3h5hKDAfBgNVHREEGDAWhhRzcGlmZmU6Ly9leGFtcGxlLm5ldDAKBggqhkjOPQQDAgNIADBFAiEAmPkZCOrqsdcYkO/1rfsLhTKHutw88KxzLHTM1p6q2gYCIBcQ2IIpYiAYa+SzdkcF9uuuo1Csuun2BALQ3YiS7p2j"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_no_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        },
+        {
+          "section": "4.6",
+          "text": "If no matching bundle is present for the SVID in use, then the peer is untrusted."
+        }
+      ],
+      "rule": "ID of a trust domain without a bundle",
+      "note": "The trust domain is example.net. example.org's CA issued the leaf through an intermediate with an ID in the leaf's trust domain, which X509-SVID \u00a73.2 allows. The path is valid with example.org's authority."
+    },
+    {
+      "id": "V-BNDL-065",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIB2TCCAX+gAwIBAgIQedo9xiVpFJYV94PZNEX+0TAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExH3dBibMYTxyqCJPlHv8nGt2ZKdwBfbBkpZJiS1HFVut09uRlYXXWtsLFKh63tR7Sc+BI0BAqlsWa0S5zkD446OBrjCBqzAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQU4a6nvAWf7FCoTcZpRoVmlRKTlGcwHwYDVR0jBBgwFoAUpbdH8/Oo3mynlbjr6ms1Z1j6MNowLAYDVR0RBCUwI4Yhc3BpZmZlOi8vc3ViLmV4YW1wbGUub3JnL3dvcmtsb2FkMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiBfcIhzlhntVVqlGSXehybsjHtq88A4ZPBOM+GehJAstQIhALpGPAtiywyt4iRf4gsyuSyhPfBpVeTJIsSWuS1uVGYv",
+          "MIIBsDCCAVagAwIBAgIQYMVrLPaSKrkmQTd5NHnAADAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASiLU56v12ugiHB2Z+kxciNBeLA+R1JgISkROIBSKSmeTvweK6HFXky/+p5ntwL4QCH6e8N9Kfu3ImTQU6mF/ZVo4GJMIGGMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSlt0fz86jebKeVuOvqazVnWPow2jAfBgNVHSMEGDAWgBR07eyuKd9u3XpvLikvk4qv3h5hKDAjBgNVHREEHDAahhhzcGlmZmU6Ly9zdWIuZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgHW2HtU9qEebM1fgKrbGOEdcDrehPCnPUWP0xDZh1z9MCIQCuA9n6LOQB6jRLwozdxNhrgj8PjHyqPNGcl2B8/a9h8g=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_no_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        },
+        {
+          "section": "4.6",
+          "text": "If no matching bundle is present for the SVID in use, then the peer is untrusted."
+        }
+      ],
+      "rule": "ID of a subdomain of a trust domain with a bundle",
+      "note": "SPIFFE-ID \u00a72.1 defines the trust domain name as the whole authority component, so sub.example.org isn't example.org, and there is no bundle for it. example.org's CA issued the leaf through an intermediate with an ID in the leaf's trust domain, which X509-SVID \u00a73.2 allows. The path is valid with example.org's authority."
+    },
+    {
+      "id": "V-BNDL-066",
+      "operation": "validate_x509_with_bundles",
+      "input": {
+        "chain": [
+          "MIIB2TCCAYCgAwIBAgIQRhEl7VIo2kFIWndSnrLPrzAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBMxETAPBgNVBAMMCHdvcmtsb2FkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExH3dBibMYTxyqCJPlHv8nGt2ZKdwBfbBkpZJiS1HFVut09uRlYXXWtsLFKh63tR7Sc+BI0BAqlsWa0S5zkD446OBrzCBrDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQU4a6nvAWf7FCoTcZpRoVmlRKTlGcwHwYDVR0jBBgwFoAUlLZmjdSTqTcMtaRynnUSruT3Z1owLQYDVR0RBCYwJIYic3BpZmZlOi8vZXhhbXBsZS5vcmcudGVzdC93b3JrbG9hZDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDRwAwRAIgNqOoVbJ8B3wh4AkgrqhuhB8mhwIMW/VvLvdueQHJ/+wCICwVVMsxT9wA1kEzUk3ZXk0Bufs7TFrV289DPvUTmV90",
+          "MIIBsjCCAVegAwIBAgIQO4z4cGu+tBHArR/JHv5iRDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAXMRUwEwYDVQQDDAxJbnRlcm1lZGlhdGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARZH01rX+lQRd0HDaAFTJCnLLyjZym/VNtmpxRCI0KhkZRigZuQz+gRv1KJGXbj1vcoaCI+rVma6vWX64C6g6Mjo4GKMIGHMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSUtmaN1JOpNwy1pHKedRKu5PdnWjAfBgNVHSMEGDAWgBR07eyuKd9u3XpvLikvk4qv3h5hKDAkBgNVHREEHTAbhhlzcGlmZmU6Ly9leGFtcGxlLm9yZy50ZXN0MAoGCCqGSM49BAMCA0kAMEYCIQDNv1unswhL4PsSyperJZ2nMVSkHUvpyezIHeZlmiEEZAIhAKEVmENKyTpnAGUkAClspHuLgfa3eOTd8e6TwohPC1gd"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+nDobDXmqJbSvCtpzCWADB+QL1tL9JBPgzBsmWM61mmhRANCAATEfd0GJsxhPHKoIk+Ue/yca3Zkp3AF9sGSlkmJLUcVW63T25GVhdda2wsUqHre1HtJz4EjQECqWxZrRLnOQPjj",
+        "bundles": {
+          "example.org": [
+            "MIIBozCCAUqgAwIBAgIQNPyK2TMHMc2qstWFZJA4LTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBhMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJcDt9+/zqypHcumezY3zV5NYauW96GCCt1NwJIOMrJo8aeZRYRuq3uC/vHzeI7U1G5x/5ajI11pJai3zR846oaOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0jBBgwFoAUdO3srinfbt16by4pL5OKr94eYSgwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgR+38NXgTqATiX6AcJQdUJx0QFBJXIsVqAWg8XpHapjgCICXVlluqiX8yGzAg480Yy0S9rRfejENl2AMG7jAltAca"
+          ],
+          "example.com": [
+            "MIIBpTCCAUqgAwIBAgIQCPUGQdc+R76UOy6UvH+ZajAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARDQSBiMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAPMQ0wCwYDVQQDDARDQSBiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzk71HXq9rKTZi97/5um1N0MbX0pLmX0YzgRU0e3z0kNE1G/cpAxNrXvN469T8AMS8B+QP/4MhIBIvf86KDWgWqOBhTCBgjAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0jBBgwFoAUjpsg9jxAuZhLbyu0sRzk1IMimc8wHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSQAwRgIhAIDsr1ZHPZwuuGiCkYuuRS/CzzYr2ISp3QVsiU8MmkVZAiEAof1HuEjqjSxWKyR+BzQR2xEEh3GgNEjhesItXd0CfH8="
+          ]
+        }
+      },
+      "expected": "reject",
+      "error_category": [
+        "x509_no_bundle"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "4.6",
+          "text": "When authenticating a client, the authenticator chooses the bundle representing the client\u2019s presented trust domain for validation."
+        },
+        {
+          "section": "4.6",
+          "text": "Similarly, when authenticating a server, the client uses the bundle representing the server\u2019s trust domain."
+        },
+        {
+          "section": "4.6",
+          "text": "This approach is required in order to account for the lack of widespread support for SAN URI Name Constraints in common X.509 libraries."
+        },
+        {
+          "section": "4.6",
+          "text": "If no matching bundle is present for the SVID in use, then the peer is untrusted."
+        }
+      ],
+      "rule": "ID of a trust domain whose name begins with that of one with a bundle",
+      "note": "The trust domain name is example.org.test, which only begins with example.org. There is no bundle for it. example.org's CA issued the leaf through an intermediate with an ID in the leaf's trust domain, which X509-SVID \u00a73.2 allows. The path is valid with example.org's authority."
+    }
+  ]
+}
