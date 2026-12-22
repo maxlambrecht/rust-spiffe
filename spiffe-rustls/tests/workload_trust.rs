@@ -57,6 +57,11 @@ mod probes {
         #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
         let _previous = crate::ring_provider().install_default();
     }
+    /// The process-default provider, which the configs under test also use.
+    fn default_provider() -> Arc<rustls::crypto::CryptoProvider> {
+        ensure_provider();
+        Arc::clone(rustls::crypto::CryptoProvider::get_default().unwrap())
+    }
     struct Metrics(mpsc::UnboundedSender<&'static str>);
     impl spiffe::x509_source::MetricsRecorder for Metrics {
         fn record_update(&self) {
@@ -301,7 +306,9 @@ mod probes {
         version: &'static rustls::SupportedProtocolVersion,
     ) -> Arc<rustls::ClientConfig> {
         Arc::new(
-            rustls::ClientConfig::builder_with_protocol_versions(&[version])
+            rustls::ClientConfig::builder_with_provider(default_provider())
+                .with_protocol_versions(&[version])
+                .unwrap()
                 .with_root_certificates(roots())
                 .with_client_auth_cert(vec![cert(leaf)], key(k))
                 .unwrap(),
@@ -315,11 +322,16 @@ mod probes {
         k: &[u8],
         version: &'static rustls::SupportedProtocolVersion,
     ) -> Arc<rustls::ServerConfig> {
-        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots()))
-            .build()
-            .unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots()),
+            default_provider(),
+        )
+        .build()
+        .unwrap();
         Arc::new(
-            rustls::ServerConfig::builder_with_protocol_versions(&[version])
+            rustls::ServerConfig::builder_with_provider(default_provider())
+                .with_protocol_versions(&[version])
+                .unwrap()
                 .with_client_cert_verifier(verifier)
                 .with_single_cert(vec![cert(leaf)], key(k))
                 .unwrap(),
@@ -520,7 +532,9 @@ mod probes {
     /// A plain rustls server presenting `A` that does not ask for a client certificate.
     fn one_way_peer_server() -> Arc<rustls::ServerConfig> {
         Arc::new(
-            rustls::ServerConfig::builder()
+            rustls::ServerConfig::builder_with_provider(default_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(vec![cert(A)], key(KA))
                 .unwrap(),
@@ -754,11 +768,16 @@ mod probes {
                 .build()
                 .unwrap();
             let peer = Arc::new(
-                rustls::ServerConfig::builder()
+                rustls::ServerConfig::builder_with_provider(default_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
                     .with_client_cert_verifier(
-                        rustls::server::WebPkiClientVerifier::builder(Arc::new(roots()))
-                            .build()
-                            .unwrap(),
+                        rustls::server::WebPkiClientVerifier::builder_with_provider(
+                            Arc::new(roots()),
+                            default_provider(),
+                        )
+                        .build()
+                        .unwrap(),
                     )
                     .with_single_cert(presented.iter().map(|der| cert(der)).collect(), key(KA))
                     .unwrap(),
@@ -786,7 +805,9 @@ mod probes {
                 .build()
                 .unwrap();
             let peer = Arc::new(
-                rustls::ClientConfig::builder()
+                rustls::ClientConfig::builder_with_provider(default_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
                     .with_root_certificates(roots())
                     .with_client_auth_cert(presented.iter().map(|der| cert(der)).collect(), key(KA))
                     .unwrap(),
@@ -1308,7 +1329,9 @@ mod probes {
         let one_way = Arc::new(one_way);
         // A plain client that trusts CA and does not present a certificate.
         let plain_client = Arc::new(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(default_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_root_certificates(roots())
                 .with_no_client_auth(),
         );
