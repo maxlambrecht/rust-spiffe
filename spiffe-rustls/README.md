@@ -4,7 +4,7 @@
 [![spiffe-rustls on docs.rs](https://docs.rs/spiffe-rustls/badge.svg)](https://docs.rs/spiffe-rustls)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88+-orange.svg)](https://www.rust-lang.org)
 
-SPIFFE-based mutual TLS integration for rustls.
+[SPIFFE](https://spiffe.io)-based mutual TLS integration for rustls.
 
 Upgrading from 0.11? See the [0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md).
 
