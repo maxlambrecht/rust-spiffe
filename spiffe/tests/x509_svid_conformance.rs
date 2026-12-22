@@ -186,7 +186,7 @@ mod tests {
         }
 
         println!(
-            "spiffe-conformance v0.3.0 x509-svid, operation {OPERATION}: {passed} of {} scored \
+            "spiffe-conformance v0.4.0 x509-svid, operation {OPERATION}: {passed} of {} scored \
              cases passed (0 known failures, {} unexpected failures); {} unscored ({}); \
              0 unsupported",
             passed + failures.len(),
