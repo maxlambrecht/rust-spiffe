@@ -204,6 +204,11 @@ A handshake that fails for one of these reasons reports a generic rustls error, 
 `build_with_status()` to see the cause. `status.current()` converts a new source revision
 first, as a handshake would; the `Debug` output of `TlsStatus` does not.
 
+The status holds a handle to the `X509Source`. While you keep it, for example for a health
+check, dropping the configuration and your other source handles doesn't stop the source;
+`source.shutdown()` still does. When a reload replaces the configuration, replace its status
+too.
+
 A material watcher, spawned on the Tokio runtime that is current when `build()` is called,
 converts each new source revision ahead of time. It only pre-warms: a handshake that finds a
 revision the watcher hasn't converted yet converts it itself, so handshakes don't wait for

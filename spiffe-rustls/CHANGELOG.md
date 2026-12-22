@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+
+- Document that `TlsStatus` holds a handle to the `X509Source` it was built from, so dropping the configuration and every other source handle doesn't stop the source while a status is kept. Drop the status along with the configuration, for example when a reload replaces it.
+
 ## [0.12.0] - 2026-12-22
 
 Upgrading from 0.11: see the [migration guide](../docs/migration-spiffe-rustls-0.12.md).

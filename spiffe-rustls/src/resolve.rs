@@ -179,6 +179,24 @@ impl Publisher {
 /// [`Self::current`] converts a source revision the watcher hasn't converted yet, as
 /// a handshake would. `Debug` shows the last converted revision and the source's
 /// current one without converting.
+///
+/// # Lifetime
+///
+/// Each clone holds a handle to the `X509Source` it was built from, so dropping the
+/// configuration, verifier or resolver and every other source handle doesn't stop the
+/// source: it stays subscribed to the Workload API while a status is kept. The handle
+/// doesn't keep the source running otherwise: [`X509Source::shutdown`], the source's
+/// runtime stopping or an agent outage still end or interrupt its stream. Dropping the
+/// last handle, status clones included, requests the source to stop without waiting
+/// for it.
+///
+/// The material watcher stops when its last owner is dropped: the configuration,
+/// verifier or resolver, or a retained clone of one of them, such as a
+/// `ServerConfig::cert_resolver`. A status kept after that reports
+/// [`TlsStatusSnapshot::is_refreshing`] as `false` and, under
+/// [`TerminalSourcePolicy::FailClosed`], unavailable, even while the source is still
+/// subscribed. Drop the status together with what it was built with, for example when
+/// a reload replaces a configuration.
 #[derive(Clone)]
 pub struct TlsStatus {
     rx: watch::Receiver<Arc<MaterialState>>,
@@ -876,6 +894,37 @@ mod tests {
             .await
             .expect("closed watcher channel");
         assert!(matches!(closed, Err(Error::SourceClosed)), "got {closed:?}");
+    }
+
+    /// Characterizes current behavior, not a guarantee (see `TlsStatus`): once the
+    /// watcher task is gone, a status is the only owner of the source, and dropping
+    /// it releases the source.
+    #[tokio::test]
+    async fn retained_status_currently_holds_the_source() {
+        ensure_provider();
+        let src = Arc::new(make_fake_source());
+        let source = Arc::downgrade(&src);
+        let watcher = MaterialWatcher::spawn_watching(
+            src,
+            TerminalSourcePolicy::FailClosed,
+            crate::crypto::test_provider(),
+        )
+        .unwrap();
+        let status = watcher.status();
+        drop(watcher);
+        // The aborted watcher task releases its handle when the runtime next polls it.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while source.strong_count() > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("watcher task destroyed");
+        assert_eq!(source.strong_count(), 1, "only the status holds the source");
+
+        drop(status);
+
+        assert_eq!(source.strong_count(), 0, "dropping the status releases it");
     }
 
     #[tokio::test]

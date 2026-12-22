@@ -317,6 +317,10 @@ impl ServerConfigBuilder {
 
     /// Builds a configuration and a material and refresh status subscription.
     ///
+    /// The status holds a handle to the source: while it is alive, dropping the
+    /// configuration and every other source handle doesn't stop the source. See
+    /// [`TlsStatus`](crate::TlsStatus#lifetime).
+    ///
     /// # Errors
     /// Returns the same initialization errors as [`Self::build`].
     pub fn build_with_status(self) -> Result<(ServerConfig, crate::TlsStatus)> {
@@ -433,6 +437,10 @@ impl TlsServerConfigBuilder {
     }
 
     /// Builds a configuration and a material and refresh status subscription.
+    ///
+    /// The status holds a handle to the source: while it is alive, dropping the
+    /// configuration and every other source handle doesn't stop the source. See
+    /// [`TlsStatus`](crate::TlsStatus#lifetime).
     ///
     /// # Errors
     ///
