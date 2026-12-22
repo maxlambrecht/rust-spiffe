@@ -1634,6 +1634,7 @@ mod issuer_key_usage_tests;
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 mod tests {
     use super::*;
+    use crate::test_clock::fixture_time;
     use rustls::client::danger::ServerCertVerifier as _;
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::server::danger::ClientCertVerifier as _;
@@ -2172,7 +2173,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2199,7 +2200,7 @@ mod tests {
         );
 
         let err = verifier
-            .verify_client_cert(&cert_with_pathless_spiffe_id(), &[], UnixTime::now())
+            .verify_client_cert(&cert_with_pathless_spiffe_id(), &[], fixture_time())
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
@@ -2225,7 +2226,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2244,7 +2245,7 @@ mod tests {
         );
 
         let err = verifier
-            .verify_client_cert(&cert_ca_with_spiffe_signing(), &[], UnixTime::now())
+            .verify_client_cert(&cert_ca_with_spiffe_signing(), &[], fixture_time())
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
@@ -2267,7 +2268,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2286,7 +2287,7 @@ mod tests {
         );
 
         let err = verifier
-            .verify_client_cert(&cert_with_spiffe(), &[], UnixTime::now())
+            .verify_client_cert(&cert_with_spiffe(), &[], fixture_time())
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
@@ -2309,7 +2310,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap();
     }
@@ -2332,7 +2333,7 @@ mod tests {
                 &[],
                 &server_name_localhost(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap();
     }
@@ -2352,7 +2353,7 @@ mod tests {
                 &[],
                 &server_name_localhost(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2381,7 +2382,7 @@ mod tests {
                 &[],
                 &server_name_localhost(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2442,7 +2443,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2480,7 +2481,7 @@ mod tests {
                 &[],
                 &server_name_localhost(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2517,7 +2518,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2542,7 +2543,7 @@ mod tests {
         );
 
         let _: rustls::server::danger::ClientCertVerified = verifier
-            .verify_client_cert(&cert_with_spiffe(), &[], UnixTime::now())
+            .verify_client_cert(&cert_with_spiffe(), &[], fixture_time())
             .unwrap();
     }
 
@@ -2580,7 +2581,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
         };
         let _: rustls::client::danger::ServerCertVerified =
@@ -2605,7 +2606,7 @@ mod tests {
             )
         };
         let err = client(rejecting)
-            .verify_client_cert(&cert_with_spiffe(), &[], UnixTime::now())
+            .verify_client_cert(&cert_with_spiffe(), &[], fixture_time())
             .unwrap_err();
         let e = assert_other_downcasts_to_error(&err);
         assert!(matches!(e, Error::TrustDomainNotAllowed(_)));
@@ -2630,7 +2631,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2652,7 +2653,7 @@ mod tests {
         );
 
         let err = verifier
-            .verify_client_cert(&cert_with_spiffe(), &[], UnixTime::now())
+            .verify_client_cert(&cert_with_spiffe(), &[], fixture_time())
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
@@ -2678,7 +2679,7 @@ mod tests {
                 &[],
                 &server_name_example_org(),
                 &[],
-                UnixTime::now(),
+                fixture_time(),
             )
             .unwrap_err();
 
@@ -2699,7 +2700,7 @@ mod tests {
         );
 
         let err = verifier
-            .verify_client_cert(&cert_with_spiffe(), &[], UnixTime::now())
+            .verify_client_cert(&cert_with_spiffe(), &[], fixture_time())
             .unwrap_err();
 
         let e = assert_other_downcasts_to_error(&err);
