@@ -5,13 +5,15 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11801/badge)](https://www.bestpractices.dev/projects/11801)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Rust crates for [SPIFFE](https://spiffe.io) workload identity: a Workload API client,
-X.509-SVID and JWT-SVID handling, mutual TLS (mTLS) with [rustls](https://crates.io/crates/rustls),
-and a client for the SPIRE agent's Delegated Identity API.
+Rust crates for [SPIFFE](https://spiffe.io) workload identity: a
+[Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md) client,
+[X.509-SVID](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md) and
+[JWT-SVID](https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md) handling, mutual TLS (mTLS)
+with [rustls](https://crates.io/crates/rustls), and a client for the SPIRE agent's Delegated Identity API.
 
 | Crate | What it does | | |
 | --- | --- | --- | --- |
-| [`spiffe`](spiffe) | SPIFFE IDs, X.509-SVIDs, JWT-SVIDs and bundles; fetches and watches them from the Workload API | [![spiffe on crates.io](https://img.shields.io/crates/v/spiffe.svg)](https://crates.io/crates/spiffe) | [![spiffe on docs.rs](https://docs.rs/spiffe/badge.svg)](https://docs.rs/spiffe) |
+| [`spiffe`](spiffe) | SPIFFE IDs, X.509-SVIDs, JWT-SVIDs and bundles; fetches them from the Workload API and follows X.509-SVID and bundle rotation | [![spiffe on crates.io](https://img.shields.io/crates/v/spiffe.svg)](https://crates.io/crates/spiffe) | [![spiffe on docs.rs](https://docs.rs/spiffe/badge.svg)](https://docs.rs/spiffe) |
 | [`spiffe-rustls`](spiffe-rustls) | Builds rustls client and server configurations from an `X509Source`: mTLS with rotation and authorization by SPIFFE ID | [![spiffe-rustls on crates.io](https://img.shields.io/crates/v/spiffe-rustls.svg)](https://crates.io/crates/spiffe-rustls) | [![spiffe-rustls on docs.rs](https://docs.rs/spiffe-rustls/badge.svg)](https://docs.rs/spiffe-rustls) |
 | [`spiffe-rustls-tokio`](spiffe-rustls-tokio) | Accepts and connects with `tokio-rustls` and returns the peer's SPIFFE ID | [![spiffe-rustls-tokio on crates.io](https://img.shields.io/crates/v/spiffe-rustls-tokio.svg)](https://crates.io/crates/spiffe-rustls-tokio) | [![spiffe-rustls-tokio on docs.rs](https://docs.rs/spiffe-rustls-tokio/badge.svg)](https://docs.rs/spiffe-rustls-tokio) |
 | [`spire-api`](spire-api) | Client for the SPIRE agent's Delegated Identity API | [![spire-api on crates.io](https://img.shields.io/crates/v/spire-api.svg)](https://crates.io/crates/spire-api) | [![spire-api on docs.rs](https://docs.rs/spire-api/badge.svg)](https://docs.rs/spire-api) |
