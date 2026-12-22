@@ -21,11 +21,14 @@
 //! use std::sync::Arc;
 //! use std::time::Duration;
 //! use tokio::net::{TcpListener, TcpStream};
+//! use tokio::time::timeout;
 //! use tokio_rustls::{TlsAcceptor, TlsConnector};
 //!
 //! type BoxError = Box<dyn Error + Send + Sync>;
 //!
-//! /// Accepts one client from the trust domain `example.org`.
+//! /// Accepts one client from the trust domain `example.org`. A server that keeps
+//! /// running loops over `accept`, continues after an accept error, and handles each
+//! /// connection in its own task.
 //! async fn serve(source: X509Source, listener: TcpListener) -> Result<(), BoxError> {
 //!     let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 //!         .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
@@ -33,8 +36,9 @@
 //!     let acceptor = TlsAcceptor::from(Arc::new(config));
 //!
 //!     let (tcp, _) = listener.accept().await?;
-//!     // Fails unless the client's SVID verifies and the authorizer accepts it.
-//!     let tls = acceptor.accept(tcp).await?;
+//!     // Fails if the client's SVID doesn't verify, the authorizer rejects it, or the
+//!     // handshake takes more than 10 seconds.
+//!     let tls = timeout(Duration::from_secs(10), acceptor.accept(tcp)).await??;
 //!     let client = peer_spiffe_id(tls.get_ref().1.peer_certificates().unwrap_or_default())?;
 //!     println!("accepted {client}");
 //!     Ok(())
@@ -47,9 +51,14 @@
 //!         .build()?;
 //!     let connector = TlsConnector::from(Arc::new(config));
 //!
-//!     let tcp = TcpStream::connect("127.0.0.1:8443").await?;
 //!     // The server is identified by its SPIFFE ID, not by this name.
-//!     let tls = connector.connect(ServerName::try_from("127.0.0.1")?, tcp).await?;
+//!     let server_name = ServerName::try_from("127.0.0.1")?;
+//!     // Bounds the TCP connection and the handshake.
+//!     let tls = timeout(Duration::from_secs(10), async {
+//!         let tcp = TcpStream::connect("127.0.0.1:8443").await?;
+//!         connector.connect(server_name, tcp).await
+//!     })
+//!     .await??;
 //!     # drop(tls);
 //!     Ok(())
 //! }

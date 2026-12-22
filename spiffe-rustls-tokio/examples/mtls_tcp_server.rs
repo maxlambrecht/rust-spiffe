@@ -6,7 +6,7 @@ use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 use spiffe_rustls_tokio::TlsAcceptor;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
@@ -81,27 +81,17 @@ async fn main() -> anyhow::Result<()> {
                     // Use spiffe-rustls-tokio::TlsAcceptor which returns (TlsStream, PeerIdentity)
                     let handshake = timeout(Duration::from_secs(10), acceptor.accept(tcp));
                     match handshake.await {
-                        Ok(Ok((mut tls, peer_identity))) => {
+                        Ok(Ok((tls, peer_identity))) => {
                             // Stop before any read or write if the peer has no SPIFFE ID.
                             let Ok(spiffe_id) = peer_identity.require_spiffe_id() else { return };
                             println!("TLS handshake OK from {peer} (SPIFFE ID: {spiffe_id})");
 
-                            let mut buf = [0u8; 1024];
-                            match tls.read(&mut buf).await {
-                                Ok(n) => {
-                                    if n == 0 {
-                                        println!("server: client closed without sending data");
-                                    } else {
-                                        #[expect(clippy::indexing_slicing, reason = "Read contract")]
-                                        let msg = String::from_utf8_lossy(&buf[..n]);
-                                        let msg = msg.trim_end();
-                                        println!("server received: {msg}");
-                                        let reply = format!("hello from server (got: {msg})\n");
-                                        let _unused: std::io::Result<()> = tls.write_all(reply.as_bytes()).await;
-                                        let _unused: std::io::Result<()> = tls.shutdown().await;
-                                    }
-                                }
-                                Err(e) => eprintln!("server read error: {e}"),
+                            // Bounds the exchange: a client that goes silent would
+                            // hold the connection open forever.
+                            match timeout(Duration::from_secs(10), exchange(tls)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => eprintln!("exchange with {peer} failed: {e}"),
+                                Err(_) => eprintln!("exchange with {peer} timed out"),
                             }
                         }
                         Ok(Err(e)) => eprintln!("TLS connection failed from {peer}: {e}"),
@@ -122,5 +112,24 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }
+    Ok(())
+}
+
+/// Reads up to 1 KiB and replies with what it received.
+#[expect(clippy::print_stdout, reason = "example")]
+async fn exchange(mut tls: impl AsyncRead + AsyncWrite + Unpin) -> std::io::Result<()> {
+    let mut buf = [0u8; 1024];
+    let n = tls.read(&mut buf).await?;
+    if n == 0 {
+        println!("server: client closed without sending data");
+        return Ok(());
+    }
+    #[expect(clippy::indexing_slicing, reason = "Read contract")]
+    let msg = String::from_utf8_lossy(&buf[..n]);
+    let msg = msg.trim_end();
+    println!("server received: {msg}");
+    let reply = format!("hello from server (got: {msg})\n");
+    tls.write_all(reply.as_bytes()).await?;
+    let _unused: std::io::Result<()> = tls.shutdown().await;
     Ok(())
 }

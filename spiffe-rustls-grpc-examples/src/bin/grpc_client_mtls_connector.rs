@@ -82,18 +82,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // TLS configuration of its own.
     //
     // `connect_timeout` applies to the connector, so it bounds each TCP connection
-    // and handshake.
+    // and handshake, reconnects included.
     let channel = Endpoint::from_static("http://127.0.0.1:50051")
         .connect_timeout(Duration::from_secs(10))
         .connect_with_connector(connect)
         .await?;
 
     let mut client = GreeterClient::new(channel);
-    let resp = client
-        .say_hello(Request::new(HelloRequest {
-            name: "spiffe".to_owned(),
-        }))
-        .await?;
+    let req = Request::new(HelloRequest {
+        name: "spiffe".to_owned(),
+    });
+    // A server that never answers would hold the RPC forever.
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.say_hello(req)).await??;
     println!("{}", resp.into_inner().message);
 
     // Waits up to the builder's shutdown_timeout (30 s by default), then requests

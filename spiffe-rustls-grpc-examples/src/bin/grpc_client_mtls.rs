@@ -82,6 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let uri: Uri = "https://127.0.0.1:50051".parse()?;
 
     // tonic-rustls's `connect_timeout` covers only TCP, so bound the whole call.
+    // That bounds the first connection; the timeout on the RPC covers reconnects.
     let connect = Endpoint::from(uri).tls_config(client_cfg)?;
     let channel: Channel =
         tokio::time::timeout(Duration::from_secs(10), connect.connect()).await??;
@@ -92,7 +93,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: "spiffe".to_string(),
     });
 
-    let resp = client.say_hello(req).await?;
+    // Bounds the RPC, including a reconnect that stalls in the TLS handshake.
+    // `Request::set_timeout` and `Endpoint::timeout` don't cover that in
+    // tonic-rustls 0.3: they start once the connection is ready.
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.say_hello(req)).await??;
     println!("{}", resp.into_inner().message);
 
     // Waits up to the builder's shutdown_timeout (30 s by default), then requests

@@ -10,6 +10,10 @@
 
 - Hardening: `WorkloadApiClient::validate_jwt_token` rejects a token over the parser's encoded [size limits](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#input-size-limits) (176,130 bytes for the whole token) before calling the Workload API. Before, the token was sent to the agent and always rejected afterwards, so no accepted token is affected. The call now fails with `WorkloadApiError::JwtSvid`, holding `JwtSvidError::InvalidJwtFormat`, or `InvalidBase64` for an oversized header or claims segment; before, it could also fail with the agent's rejection or a transport error.
 
+### Documentation
+
+- Correct the [`JwtSource` quick start](README.md#jwt-svids) and the `x509_source` and `jwt_source` module examples, which could wait forever for the agent: startup and JWT-SVID fetches now have timeouts. `JwtSource::new()` and the fetch methods have none of their own.
+
 ## [0.20.0] - 2026-12-22
 
 Upgrading from 0.19: see the [migration guide](../docs/migration-spiffe-0.20.md).

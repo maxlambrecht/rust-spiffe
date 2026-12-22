@@ -37,6 +37,7 @@
 //! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! use spiffe::{JwtSource, JwtSourceError};
 //! use std::time::Duration;
+//! use tokio::time::timeout;
 //!
 //! let source = match JwtSource::builder()
 //!     .initial_sync_timeout(Duration::from_secs(30))
@@ -50,7 +51,8 @@
 //!     Err(error) => return Err(error.into()),
 //! };
 //! // Bundles are ready; confirm that this workload can also be issued a JWT-SVID.
-//! let _svid = source.fetch_jwt_svid(["startup-check"]).await?;
+//! let fetch = source.fetch_jwt_svid(["startup-check"]);
+//! let _svid = timeout(Duration::from_secs(10), fetch).await??;
 //! # Ok(())
 //! # }
 //! ```
@@ -69,11 +71,18 @@
 //! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! use spiffe::{TrustDomain, JwtSource};
 //! use spiffe::BundleSource;
+//! use std::time::Duration;
+//! use tokio::time::timeout;
 //!
-//! let source = JwtSource::new().await?;
+//! // Bounds startup; `JwtSource::new()` waits with no timeout.
+//! let source = JwtSource::builder()
+//!     .initial_sync_timeout(Duration::from_secs(30))
+//!     .build()
+//!     .await?;
 //!
-//! // Fetch a JWT SVID for a specific audience
-//! let jwt_svid = source.fetch_jwt_svid(&["service-a", "service-b"]).await?;
+//! // Fetch a JWT SVID for specific audiences. A fetch has no timeout of its own.
+//! let fetch = source.fetch_jwt_svid(&["service-a", "service-b"]);
+//! let jwt_svid = timeout(Duration::from_secs(10), fetch).await??;
 //!
 //! let td = TrustDomain::new("example.org")?;
 //! let bundle = source

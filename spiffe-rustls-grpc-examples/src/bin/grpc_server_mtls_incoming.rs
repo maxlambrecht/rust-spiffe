@@ -189,6 +189,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connections,
     ));
 
+    // No timeout here: a client that goes silent after the handshake keeps its
+    // connection open.
     Server::builder()
         .add_service(GreeterServer::new(MyGreeter))
         .serve_with_incoming_shutdown(

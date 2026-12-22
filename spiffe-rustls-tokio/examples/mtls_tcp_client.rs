@@ -62,16 +62,19 @@ async fn main() -> anyhow::Result<()> {
             let spiffe_id = peer_identity.require_spiffe_id()?;
             println!("Connected to server (SPIFFE ID: {spiffe_id})");
 
-            tls.write_all(b"ping\n").await?;
-
+            // Bounds the exchange: a server that goes silent would hold the read forever.
             let mut buf = [0u8; 1024];
-            let n = tls.read(&mut buf).await?;
+            let n = timeout(Duration::from_secs(10), async {
+                tls.write_all(b"ping\n").await?;
+                let n = tls.read(&mut buf).await?;
+                let _unused: std::io::Result<()> = tls.shutdown().await;
+                Ok::<_, std::io::Error>(n)
+            })
+            .await??;
             #[expect(clippy::indexing_slicing, reason = "Read contract")]
             let msg = String::from_utf8_lossy(&buf[..n]);
             let msg = msg.trim_end();
             println!("client received: {msg}");
-
-            let _unused: std::io::Result<()> = tls.shutdown().await;
         }
         Err(e) => {
             eprintln!("TLS connection failed: {e}");

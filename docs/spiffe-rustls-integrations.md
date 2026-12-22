@@ -33,7 +33,9 @@ and reqwest 0.13.5 but not compiled in CI.
   `peer_certificates()`, and pass it to the handlers as a request extension.
 * **Bounded waits.** `X509Source::new()` waits for the agent without a bound, and neither
   `tokio-rustls` nor `spiffe-rustls` sets a handshake deadline, so the recipes set both.
-  A handshake timeout doesn't limit how many connections are open; cap those too, for
+  A peer can also go silent after the handshake: put a timeout around your own reads,
+  writes and RPCs. The axum and tonic servers here keep such a connection open. A
+  handshake timeout doesn't limit how many connections are open; cap those too, for
   example with a `tokio::sync::Semaphore`.
 
 Connections that are already open are not re-verified when the SVID, bundles or
@@ -106,7 +108,7 @@ loop {
             return;
         };
         println!("accepted {client}");
-        // ... read and write `tls` ...
+        // ... read and write `tls`, with a timeout ...
     });
 }
 ```
@@ -134,6 +136,7 @@ let tls = timeout(Duration::from_secs(10), async {
     connector.connect(server_name, tcp).await
 })
 .await??;
+// ... read and write `tls`, with a timeout ...
 ```
 
 `TrustDomainPolicy::own_trust_domain()` verifies peers only against the bundle of the
@@ -216,6 +219,7 @@ loop {
             request.extensions_mut().insert(peer.clone());
             request
         });
+        // No timeout here: a client that goes silent now keeps its connection open.
         let _ = auto::Builder::new(TokioExecutor::new())
             .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app))
             .await;
@@ -312,6 +316,8 @@ into a `tokio::sync::mpsc` channel; the receiving end, wrapped in
 `tokio_stream::wrappers::ReceiverStream`, is the incoming stream:
 
 ```rust
+// No timeout here: a client that goes silent after the handshake keeps its
+// connection open.
 Server::builder()
     .add_service(GreeterServer::new(MyGreeter))
     .serve_with_incoming(ReceiverStream::new(incoming).map(Ok::<_, std::io::Error>))
@@ -355,7 +361,8 @@ let connect = tower::service_fn(move |uri: Uri| {
 
 // `http`, because the connector runs TLS, not tonic.
 let channel = Endpoint::from_static("http://127.0.0.1:50051")
-    // Applies to the connector, so it bounds each TCP connection and handshake.
+    // Applies to the connector, so it bounds each TCP connection and handshake,
+    // reconnects included.
     .connect_timeout(Duration::from_secs(10))
     .connect_with_connector(connect)
     .await?;
@@ -363,6 +370,9 @@ let channel = Endpoint::from_static("http://127.0.0.1:50051")
 
 Use an `http` URI: with one of tonic's own TLS features enabled, an `https` URI makes
 tonic expect a TLS configuration of its own and fail.
+
+`connect_timeout` doesn't cover the RPCs, so wrap each one in `tokio::time::timeout`, as
+the full example does.
 
 ### With `tonic-rustls`
 
@@ -377,7 +387,12 @@ for the feature setup. Its servers store their own connection info type, so
 
 In `tonic-rustls` 0.3, the server has no handshake timeout, and an accept error such as
 too many open files makes it stop serving and return without an error. To avoid both,
-accept the connections yourself as in [tonic server](#tonic-server). The client's
-`connect_timeout` covers only the TCP connection, so wrap `connect()` in
-`tokio::time::timeout`, as
+accept the connections yourself as in [tonic server](#tonic-server).
+
+The client's `connect_timeout` covers only the TCP connection, so wrap `connect()` in
+`tokio::time::timeout`. That bounds the first connection only: when the channel reconnects
+later, the RPC waits for the new TLS handshake, which can stall. Wrap each RPC in
+`tokio::time::timeout` too, as
 [`grpc_client_mtls.rs`](../spiffe-rustls-grpc-examples/src/bin/grpc_client_mtls.rs) does.
+`Request::set_timeout` and `Endpoint::timeout` don't bound that wait, because in
+`tonic-rustls` 0.3 they start only once the connection is ready.

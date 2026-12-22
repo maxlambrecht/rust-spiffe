@@ -99,6 +99,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _previous = request.extensions_mut().insert(peer.clone());
                 request
             });
+            // No timeout here: a client that goes silent after the handshake keeps
+            // its connection open.
             if let Err(e) = auto::Builder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app))
                 .await
