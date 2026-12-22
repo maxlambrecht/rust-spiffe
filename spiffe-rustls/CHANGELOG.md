@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix a deadlock when waking a task that waits on `TlsStatus::changed()` drops the last owner of the TLS configuration. The thread publishing the new TLS material (a runtime worker, or a thread doing a handshake) hung, and the runtime's shutdown could hang too. Dropping that last owner from the `Drop` of a signing key loaded by a custom crypto provider had the same effect.
+
 ### Documentation
 
 - Document that `TlsStatus` holds a handle to the `X509Source` it was built from, so dropping the configuration and every other source handle doesn't stop the source while a status is kept. Drop the status along with the configuration, for example when a reload replaces it.

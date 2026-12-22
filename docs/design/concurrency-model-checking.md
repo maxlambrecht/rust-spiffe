@@ -71,7 +71,8 @@ The spawned task then loops:
 1. `updates.changed()`.
 2. `observe()` again.
 3. Convert.
-4. `send_replace` the new `MaterialState`.
+4. Store the new `MaterialState` under the publisher lock, then notify the
+   subscribers after releasing it.
 
 A failed conversion publishes `Blocked` for that revision and drops the
 previous `Ready` material. On source closure the task observes once more,
@@ -178,7 +179,7 @@ the quiescent state.
 
 | Model (`loom-tests/src/lib.rs`) | Production |
 | --- | --- |
-| `Register<T>` | An atomic snapshot. Source state uses `ArcSwap` `load_full` and `store`. Applied `MaterialState` uses `watch::Receiver::borrow` and `Sender::send_replace`. Acquire only needs that snapshot; nothing in the model waits on the material channel. |
+| `Register<T>` | An atomic snapshot. Source state uses `ArcSwap` `load_full` and `store`. Applied `MaterialState` uses `watch::Receiver::borrow` and `Sender::send_if_modified`, which replaces the value under the publisher lock without notifying; subscribers are notified after the lock is released. The model needs no separate notification, because acquire only reads that snapshot and nothing in the model waits on the material channel. |
 | `Watch` | The source `tokio::sync::watch`: `send_replace`, `subscribe`, and `changed` |
 | `Snapshot` | `X509SourceState` |
 | `Source::publish` | `Inner::apply_update` on the applied path, and `Inner::withdraw` |
