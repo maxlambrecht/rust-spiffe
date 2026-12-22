@@ -621,6 +621,9 @@ mod tests {
     use super::*;
     use spiffe::{TrustDomain, X509BundleSet};
 
+    #[path = "withdrawal_mid_handshake.rs"]
+    mod withdrawal_mid_handshake;
+
     fn ensure_provider() {
         crate::crypto::install_test_default();
     }
