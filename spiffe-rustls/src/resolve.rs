@@ -637,6 +637,7 @@ impl X509WatchSource for X509Source {
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 mod tests {
     use super::*;
+    use crate::test_clock::FixedTime;
     use spiffe::{TrustDomain, X509BundleSet};
 
     #[path = "withdrawal_mid_handshake.rs"]
@@ -1162,22 +1163,23 @@ mod tests {
         watcher: &MaterialWatcher,
     ) -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
         let provider = crate::crypto::test_provider();
-        let mut client = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(
-                crate::verifier::SpiffeServerCertVerifier::for_test(
-                    Arc::new(watcher.clone()),
-                    crate::authorizer::any(),
-                    crate::TrustDomainPolicy::default(),
-                ),
-            ))
-            .with_client_cert_resolver(Arc::new(
-                crate::client::resolve_client::SpiffeClientCertResolver::new(watcher.clone()),
-            ));
+        let mut client =
+            rustls::ClientConfig::builder_with_details(Arc::clone(&provider), Arc::new(FixedTime))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(
+                    crate::verifier::SpiffeServerCertVerifier::for_test(
+                        Arc::new(watcher.clone()),
+                        crate::authorizer::any(),
+                        crate::TrustDomainPolicy::default(),
+                    ),
+                ))
+                .with_client_cert_resolver(Arc::new(
+                    crate::client::resolve_client::SpiffeClientCertResolver::new(watcher.clone()),
+                ));
         client.resumption = rustls::client::Resumption::disabled();
-        let mut server = rustls::ServerConfig::builder_with_provider(provider)
+        let mut server = rustls::ServerConfig::builder_with_details(provider, Arc::new(FixedTime))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_client_cert_verifier(Arc::new(

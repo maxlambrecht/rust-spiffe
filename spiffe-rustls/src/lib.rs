@@ -233,6 +233,9 @@ mod policy;
 mod resolve;
 mod resumption;
 mod server;
+#[cfg(test)]
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
+mod test_clock;
 mod trust_domain_entry;
 mod verifier;
 
