@@ -229,7 +229,8 @@ impl Source {
         }
     }
 
-    /// `Inner::notify_update`: `Relaxed` sequence increment, then `send_replace`.
+    /// The notification of `Published::publish`, which advances the sequence number with the
+    /// store and then wakes the subscribers. Here both follow the store.
     fn notify_update(&self) {
         let next = self.update_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let _prev = self.update_tx.send_replace(next);

@@ -21,7 +21,7 @@ use std::sync::Arc;
 /// publishes a further revision only if the picker selects a different SVID. A rejected
 /// response with an empty certificate or key works the same way: the source publishes
 /// the drop, keeping the selection only if it wasn't dropped, then calls the picker on
-/// the SVIDs left.
+/// the SVIDs left. If the source closes while the picker runs, its selection is discarded.
 ///
 /// A withdrawn source doesn't call the picker. A response that reauthorizes it restores
 /// trust and, until the picker returns, the selection made before the withdrawal, if the

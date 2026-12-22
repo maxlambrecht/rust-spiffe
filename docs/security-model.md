@@ -309,8 +309,12 @@ anchor is outside the protection this library can provide.
 - Source health and coalescing update notifications distinguish initial readiness,
   unchanged re-delivery, rotation, withdrawal/recovery, and terminal closure.
   Immutable source observations expose revision, permission, usability, and final
-  material independently of terminal status. Previously acquired credentials are
-  caller-owned; reacquire a source observation for current authorization.
+  material independently of terminal status. Closure is ordered against
+  publication: an update is published before the source closes or discarded, so
+  the final material, permission and diagnostics never change afterwards. This
+  includes a withdrawal that arrives after the closure. Previously acquired
+  credentials are caller-owned; reacquire a source observation for current
+  authorization.
 - Source freshness is operational as well as cryptographic: callers should use
   source health/update APIs and must not assume a cached value remains current
   after shutdown or a prolonged endpoint failure.
@@ -402,8 +406,9 @@ anchor is outside the protection this library can provide.
   handshakes fail after the source is shut down or fails permanently.
   `RetainFinal` is an opt-in that permits only the final permitted, successfully
   converted, usable revision; that material no longer follows rotations or
-  bundle removals. Neither policy restores withdrawal, pending revisions, or
-  conversion failures. Temporary transport outages are not terminal closure.
+  bundle removals, nor a withdrawal that arrives after the source closed. Neither
+  policy restores withdrawal, pending revisions, or conversion failures.
+  Temporary transport outages are not terminal closure.
 - Existing connections and material acquisitions preceding publication are not
   retroactively reauthorized or revoked. Session resumption remains disabled by
   default. Callers that change a returned configuration to re-enable resumption

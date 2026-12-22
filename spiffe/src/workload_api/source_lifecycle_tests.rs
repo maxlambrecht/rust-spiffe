@@ -83,7 +83,7 @@ async fn last_public_drop_releases_task_but_remaining_clone_prevents_cleanup() {
     let source = build(factory, None).await;
     entered.await.unwrap();
     let task = observer(&source);
-    let token = source.inner.cancel.clone();
+    let token = source.inner.published.lifecycle().token().clone();
     let weak = Arc::downgrade(&source.inner);
     let remaining = source.clone();
     drop(source);
@@ -124,7 +124,7 @@ async fn cancelled_and_dormant_shutdown_waiters_retain_join_ownership() {
             }
         });
         assert!(poll_once(first.as_mut()).await.is_pending());
-        assert!(source.inner.cancel.is_cancelled());
+        assert!(source.inner.published.lifecycle().token().is_cancelled());
         let mut second = Box::pin(source.shutdown());
         assert!(
             poll_once(second.as_mut()).await.is_pending(),
@@ -359,8 +359,8 @@ async fn diagnostic_panic_cannot_consume_persisted_completion() {
 async fn cancellation_before_setup_and_between_phases_does_not_retry_or_record_error() {
     for before_first_poll in [true, false] {
         let server = server(false);
-        let token_slot = Arc::new(std::sync::Mutex::new(None::<CancellationToken>));
-        let token_in_factory = Arc::clone(&token_slot);
+        let lifecycle_slot = Arc::new(std::sync::Mutex::new(None::<Arc<Lifecycle>>));
+        let lifecycle_in_factory = Arc::clone(&lifecycle_slot);
         let initial = Arc::clone(&server.factory);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let factory_calls = Arc::clone(&calls);
@@ -370,7 +370,7 @@ async fn cancellation_before_setup_and_between_phases_does_not_retry_or_record_e
             } else {
                 // Complete creation and cancellation in one poll. Stream opening
                 // must never start after this phase observed cancellation.
-                token_in_factory.lock().unwrap().as_ref().unwrap().cancel();
+                lifecycle_in_factory.lock().unwrap().as_ref().unwrap().close();
                 let channel =
                     tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
                 Box::pin(async move {
@@ -393,10 +393,10 @@ async fn cancellation_before_setup_and_between_phases_does_not_retry_or_record_e
             .build()
             .await
             .unwrap();
-        *token_slot.lock().unwrap() = Some(source.inner.cancel.clone());
+        *lifecycle_slot.lock().unwrap() = Some(Arc::clone(source.inner.published.lifecycle()));
         let task = observer(&source);
         if before_first_poll {
-            source.inner.cancel.cancel();
+            source.inner.published.lifecycle().close();
         }
         finished(&task).await;
         source.shutdown().await.unwrap();
@@ -416,7 +416,7 @@ async fn final_public_drop_before_start_and_one_clone_control() {
     let source = build(Arc::clone(&server.factory), None).await;
     assert_eq!(server.calls.load(Ordering::SeqCst), 1);
     let task = observer(&source);
-    let token = source.inner.cancel.clone();
+    let token = source.inner.published.lifecycle().token().clone();
     let mut updates = source.updated();
     let clone = source.clone();
     drop(source);
@@ -436,7 +436,7 @@ async fn withdrawal_and_recovery_remain_authoritative_after_join() {
         let source = build(Arc::clone(&server.factory), None).await;
         // No task has polled yet: use the source's actual publication methods
         // at a deterministic cancellation/publication boundary.
-        let initial = source.inner.snapshot.load_full();
+        let initial = source.inner.published.load();
         source
             .inner
             .withdraw(&WorkloadApiError::PermissionDenied("withdrawn".into()));

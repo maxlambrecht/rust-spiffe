@@ -22,8 +22,8 @@ not mirror.
 
 `X509Source` (`spiffe/src/x509_source/source.rs`) stores one immutable
 `X509SourceState`: the X.509 context, the selected SVID, the withdrawal, the
-latest update rejection and its count, and a `u64` revision. The cell is
-`Inner::snapshot: ArcSwap<X509SourceState>`.
+latest update rejection and its count, and a `u64` revision. The cell is the
+`ArcSwap<X509SourceState>` in `Inner::published`.
 
 One supervisor task is the only writer. A write that changes the material or
 the permission (`Inner::apply_update` when it applies an update, and
@@ -31,13 +31,27 @@ the permission (`Inner::apply_update` when it applies an update, and
 
 1. `load_full` the current state.
 2. Build the next state with `revision + 1`.
-3. `store` that state.
-4. `notify_update`: a `Relaxed` `fetch_add` on `update_seq`, then
-   `update_tx.send_replace(seq)` on `tokio::sync::watch`.
+3. Store that state and advance the sequence number, the value of a
+   `tokio::sync::watch` channel, without waking anyone.
+4. Wake the channel's subscribers.
+
+`Published::publish` (`spiffe/src/workload_api/source_publication.rs`) does
+steps 3 and 4 for both sources. Step 3 runs under a lock that only publications
+and `Lifecycle::close` take, and stores nothing once the source has closed.
+Step 4 runs after the lock is released, because wakers are caller code.
+
+A subscriber therefore deals with two numbers. The channel's own version
+advances in step 4, possibly after the closure, and only decides whether a
+waiting `changed()` looks again. The sequence number is what `changed()`
+returns, when it differs from the last one that handle has seen. So a handle can
+return a new sequence number before the version advances, and a handle made
+between steps 3 and 4 has already seen the number and returns nothing for that
+wakeup. `changed()` checks for the closure before it reads the number, so the
+number it reads after the closure is the final one.
 
 `Inner::publish_rejection`, and `apply_update` for an unchanged re-delivery
 that clears a rejection, change only the rejection diagnostics. They do steps
-1 and 3 with the same revision and skip step 4.
+1 and 3 with the same revision and sequence number, and skip step 4.
 
 `Inner::reject_empty_svid_bundle` records a rejection and drops the held
 bundles of the trust domains whose SVID bundle arrived empty in one `store`. It
@@ -46,13 +60,14 @@ takes all four steps when it drops permitted authorities, and only steps 1 and
 withdrawn case that `store` also drops the authorities the withdrawal hides.
 
 There is no compare-and-swap. The load-then-store is safe because nothing else
-writes. Readers call `X509Source::state()`, which copies one `load_full` and
-then records whether the source is closed. `JwtSource`
+writes. Readers take no lock. They call `X509Source::state()`, which copies one
+`load_full` and then records whether the source is closed; if it is, it loads
+again, and that snapshot is the final one. `JwtSource`
 (`spiffe/src/jwt_source/source.rs`) publishes JWT bundles the same way, with
 the matching writer: `Inner::reject_empty_bundles` records a rejection and drops
 the held bundles an empty map or value replaces in one `store`. It takes all
 four steps when it drops permitted bundles, and only steps 1 and 3 when those
-bundles were already absent or withdrawn. Closure is outside this model.
+bundles were already absent or withdrawn. Closure is outside the Loom model.
 
 ### MaterialWatcher
 
@@ -111,7 +126,7 @@ watcher-only path. Modelling publication by handshakes, racing the watcher and
 each other, is follow-up work.
 
 ```text
-supervisor ─ store(rev N) ─ send_replace ─▶ watch ─▶ watcher: observe, convert, publish(N)
+supervisor ─ store(rev N) ─ wake ─────────▶ watch ─▶ watcher: observe, convert, publish(N)
                  │                                                    │
                  ▼                                                    ▼
 TLS callback:  observe source (rev)  ◀── compare ──▶  applied MaterialState (rev)
@@ -180,10 +195,10 @@ the quiescent state.
 | Model (`loom-tests/src/lib.rs`) | Production |
 | --- | --- |
 | `Register<T>` | An atomic snapshot. Source state uses `ArcSwap` `load_full` and `store`. Applied `MaterialState` uses `watch::Receiver::borrow` and `Sender::send_if_modified`, which replaces the value under the publisher lock without notifying; subscribers are notified after the lock is released. The model needs no separate notification, because acquire only reads that snapshot and nothing in the model waits on the material channel. |
-| `Watch` | The source `tokio::sync::watch`: `send_replace`, `subscribe`, and `changed` |
+| `Watch` | The source `tokio::sync::watch`: `send_replace`, `subscribe`, and `changed`. Production sends in two steps: `send_if_modified` writes the sequence number with the snapshot, and `send_modify` advances the version and wakes. |
 | `Snapshot` | `X509SourceState` |
 | `Source::publish` | `Inner::apply_update` on the applied path, and `Inner::withdraw` |
-| `Source::notify_update` | `Inner::notify_update` |
+| `Source::notify_update` | `Published::store`, for the sequence number, and `Published::wake_subscribers` |
 | `Source::observe` | `<X509Source as X509MaterialSource>::observe` |
 | `convert` | `build_material`, reduced to Ready or Blocked |
 | `watcher_start` | The synchronous prefix of `MaterialWatcher::spawn_watching` |
@@ -204,6 +219,13 @@ Taken as given, and not checked:
   [Acquisition](#acquisition)).
 
 Some production behavior is simplified on purpose.
+
+The model has one number per notification: its channel's value and version
+advance together, and its `changed` compares versions. Production writes the
+sequence number with the snapshot, advances the version afterwards, and
+`changed()` compares sequence numbers (see [Source snapshots](#source-snapshots)).
+The watcher ignores the number it gets and observes the source again, so it only
+needs a wakeup after every store it hasn't observed, which the model does check.
 
 `spawn_watching` returns an error when the initial observation is closed or
 its conversion fails, and no `TlsStatus` exists afterwards. The model publishes

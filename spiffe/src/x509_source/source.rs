@@ -8,6 +8,7 @@ use crate::cert::Certificate;
 use crate::prelude::{info, warn};
 use crate::svid::SvidSource;
 use crate::workload_api::client::{EmptySvidBundleTargets, EmptyValueTargets};
+use crate::workload_api::source_publication::{Lifecycle, Published, SourceClosed, UpdateReceiver};
 use crate::workload_api::supervisor_common::{
     assert_time_driver, with_initial_deadline, ClientConfig, ClientSetup, SourceOwner,
     SupervisorTask,
@@ -15,15 +16,12 @@ use crate::workload_api::supervisor_common::{
 use crate::workload_api::x509_context::X509Context;
 use crate::x509_source::types::{ClientFactory, SvidPicker};
 use crate::{TrustDomain, X509Bundle, X509BundleSet, X509SourceBuilder, X509Svid};
-use arc_swap::ArcSwap;
 use std::cmp::Ordering as CmpOrdering;
 use std::fmt::Debug;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 
 use crate::WorkloadApiError;
 
@@ -57,8 +55,7 @@ use crate::WorkloadApiError;
 /// ```
 #[derive(Clone, Debug)]
 pub struct X509SourceUpdates {
-    rx: watch::Receiver<u64>,
-    shutdown: CancellationToken,
+    updates: UpdateReceiver,
 }
 
 impl X509SourceUpdates {
@@ -72,7 +69,7 @@ impl X509SourceUpdates {
     /// the internal update task has terminated (e.g., due to shutdown or
     /// an internal error). An update published before closure that this handle
     /// has not seen yet is returned first, including after the last source handle
-    /// is dropped; the next call returns the error.
+    /// is dropped; the next call returns the error, and so does every call after it.
     ///
     /// # Errors
     ///
@@ -81,40 +78,10 @@ impl X509SourceUpdates {
     /// - Explicit shutdown via [`X509Source::shutdown`] or [`X509Source::shutdown_with_timeout`]
     /// - Internal task termination (e.g., supervisor task panic)
     pub async fn changed(&mut self) -> Result<u64, X509SourceError> {
-        self.changed_with(|| {}).await
-    }
-
-    // Runs `before_cancel_check` once nothing unseen was found, so tests can publish and
-    // close the source between that check and the cancellation check.
-    async fn changed_with(
-        &mut self,
-        before_cancel_check: impl FnOnce(),
-    ) -> Result<u64, X509SourceError> {
-        // `has_changed` fails once the sender is gone, even with an unseen sequence left.
-        // `changed` still returns that sequence first, then fails on the next call.
-        if !self.rx.has_changed().unwrap_or(true) {
-            before_cancel_check();
-            if !self.shutdown.is_cancelled() {
-                tokio::select! {
-                    biased;
-                    result = self.rx.changed() => {
-                        result.map_err(|watch::error::RecvError { .. }| X509SourceError::Closed)?;
-                        return Ok(*self.rx.borrow_and_update());
-                    }
-                    () = self.shutdown.cancelled() => {}
-                }
-            }
-            // Closed. A sequence published before the closure may have arrived after the
-            // check above or the poll of `changed`; return it before reporting closure.
-            if !self.rx.has_changed().unwrap_or(true) {
-                return Err(X509SourceError::Closed);
-            }
-        }
-        self.rx
+        self.updates
             .changed()
             .await
-            .map_err(|watch::error::RecvError { .. }| X509SourceError::Closed)?;
-        Ok(*self.rx.borrow_and_update())
+            .map_err(|SourceClosed| X509SourceError::Closed)
     }
 
     /// Returns the last sequence number without waiting.
@@ -122,7 +89,7 @@ impl X509SourceUpdates {
     /// This method never blocks and always returns immediately with the
     /// current sequence number.
     pub fn last(&self) -> u64 {
-        *self.rx.borrow()
+        self.updates.last()
     }
 
     /// Waits for the sequence number to satisfy a predicate.
@@ -131,29 +98,21 @@ impl X509SourceUpdates {
     /// current sequence number; if the predicate is already satisfied, it returns
     /// immediately without waiting and marks that sequence number seen, so the next
     /// `changed()` waits for a newer one. Otherwise, it repeatedly calls `changed()`
-    /// until the predicate returns `true`.
+    /// until the predicate returns `true`. Every sequence number passed to the predicate
+    /// counts as seen, even if the returned future is dropped before it completes, so a
+    /// later `changed()` doesn't return it.
     ///
     /// # Errors
     ///
     /// Returns an error if the source has been closed.
-    pub async fn wait_for<F>(&mut self, mut f: F) -> Result<u64, X509SourceError>
+    pub async fn wait_for<F>(&mut self, f: F) -> Result<u64, X509SourceError>
     where
         F: FnMut(&u64) -> bool,
     {
-        if self.shutdown.is_cancelled() {
-            return Err(X509SourceError::Closed);
-        }
-
-        let current = *self.rx.borrow_and_update();
-        if f(&current) {
-            return Ok(current);
-        }
-        loop {
-            let seq = self.changed().await?;
-            if f(&seq) {
-                return Ok(seq);
-            }
-        }
+        self.updates
+            .wait_for(f)
+            .await
+            .map_err(|SourceClosed| X509SourceError::Closed)
     }
 }
 
@@ -236,6 +195,11 @@ impl X509SourceUpdates {
 ///
 /// Use [`X509Source::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`X509Source::shutdown_with_timeout`] for an explicit one.
+///
+/// Closure is final, however the source closes: an update it hasn't published by then,
+/// a withdrawal included, is discarded, and [`X509Source::state`] no longer changes. If a
+/// picker is still running, its selection is discarded and what was published before it
+/// ran stays.
 ///
 /// # Runtime
 ///
@@ -344,8 +308,9 @@ impl X509SourceState {
 type Snapshot = X509SourceState;
 
 pub(super) struct Inner {
-    // Atomically replaced context, cached selection, permission, revision, and rejection.
-    snapshot: ArcSwap<Snapshot>,
+    // Atomically replaced context, cached selection, permission, revision, and rejection,
+    // with the update notifications and the closure they are ordered against.
+    published: Published<Snapshot>,
 
     // Policy for selecting an SVID when multiple are present.
     svid_picker: Option<Box<dyn SvidPicker>>,
@@ -357,14 +322,8 @@ pub(super) struct Inner {
     metrics: Option<Arc<dyn MetricsRecorder>>,
 
     // Lifecycle / shutdown.
-    closed: AtomicBool,
     supervisor_running: AtomicBool,
-    cancel: CancellationToken,
     shutdown_timeout: Option<Duration>,
-
-    // Update notifications (monotonic sequence).
-    update_seq: AtomicU64,
-    update_tx: watch::Sender<u64>,
 
     // Supervisor task handle (joined/aborted at shutdown).
     supervisor: OnceLock<SupervisorTask>,
@@ -380,12 +339,16 @@ impl Inner {
     pub(super) fn client_setup(&self) -> ClientSetup<'_, ClientFactory> {
         self.client.setup()
     }
+
+    fn is_closed(&self) -> bool {
+        self.published.lifecycle().is_closed()
+    }
 }
 
 impl Debug for Inner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("X509Source")
-            .field("snapshot", &"<ArcSwap<Snapshot>>")
+            .field("published", &"<Published<Snapshot>>")
             .field(
                 "svid_picker",
                 &self.svid_picker.as_ref().map(|_| "<SvidPicker>"),
@@ -399,14 +362,11 @@ impl Debug for Inner {
                 &self.metrics.as_ref().map(|_| "<MetricsRecorder>"),
             )
             .field("shutdown_timeout", &self.shutdown_timeout)
-            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .field("lifecycle", &self.published.lifecycle())
             .field(
                 "supervisor_running",
                 &self.supervisor_running.load(Ordering::Relaxed),
             )
-            .field("cancel", &self.cancel)
-            .field("update_seq", &self.update_seq)
-            .field("update_tx", &"<watch::Sender<u64>>")
             .field("supervisor", &"<OnceLock<SupervisorTask>>")
             .finish()
     }
@@ -522,8 +482,7 @@ impl X509Source {
     /// ```
     pub fn updated(&self) -> X509SourceUpdates {
         X509SourceUpdates {
-            rx: self.inner.update_tx.subscribe(),
-            shutdown: self.inner.cancel.clone(),
+            updates: self.inner.published.subscribe(),
         }
     }
 
@@ -574,10 +533,7 @@ impl X509Source {
     /// # }
     /// ```
     pub fn is_healthy(&self) -> bool {
-        if self.inner.closed.load(Ordering::Acquire)
-            || self.inner.cancel.is_cancelled()
-            || !self.inner.supervisor_running.load(Ordering::Acquire)
-        {
+        if self.inner.is_closed() || !self.inner.supervisor_running.load(Ordering::Acquire) {
             return false;
         }
 
@@ -589,7 +545,7 @@ impl X509Source {
         };
 
         {
-            let snapshot = self.inner.snapshot.load();
+            let snapshot = self.inner.published.load();
             snapshot.withdrawal.is_none()
                 && snapshot.expiry_unix > now
                 && snapshot.selected.as_ref().is_some_and(|svid| {
@@ -619,25 +575,23 @@ impl X509Source {
 
     /// Acquires one coherent security view. The atomic snapshot load is the material
     /// acquisition linearization point. On a closed source, the snapshot is loaded after
-    /// the closure is observed, so it includes every publication that happened before the
+    /// the closure is observed, so it is the final one: nothing is published after the
     /// closure. This accessor also works after terminal closure
     /// so consumers can apply an explicit final-material policy without resurrecting trust.
     /// The returned observation is immutable; reacquire it for current authorization.
     pub fn state(&self) -> X509SourceState {
-        self.observe(|| {
-            self.inner.closed.load(Ordering::Acquire) || self.inner.cancel.is_cancelled()
-        })
+        self.observe(|| self.inner.is_closed())
     }
 
     // Takes the closure check as an argument so tests can close the source between the
     // snapshot load and that check.
     fn observe(&self, is_closed: impl FnOnce() -> bool) -> X509SourceState {
-        let snapshot = self.inner.snapshot.load_full();
+        let snapshot = self.inner.published.load();
         let closed = is_closed();
-        // The source may have published a newer snapshot before closing. Reload it so a
-        // closed observation never carries a snapshot older than the closure it reports.
+        // The source may have published a newer snapshot before closing. Reload it: nothing
+        // is published after the closure, so a closed observation carries the final one.
         let snapshot = if closed {
-            self.inner.snapshot.load_full()
+            self.inner.published.load()
         } else {
             snapshot
         };
@@ -770,8 +724,7 @@ impl X509Source {
     }
 
     async fn join_supervisor(&self, timeout: Option<Duration>) -> bool {
-        self.inner.closed.store(true, Ordering::Release);
-        self.inner.cancel.cancel();
+        self.inner.published.lifecycle().close();
         // Production builds install the task synchronously before returning a source.
         // Test-only sources may intentionally have no supervisor.
         let Some(task) = self.inner.supervisor.get() else {
@@ -853,22 +806,21 @@ impl X509Source {
         assert_time_driver();
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
-        let (update_tx, _update_rx) = watch::channel(0u64);
-        let cancel = CancellationToken::new();
-        let shutdown_guard = Arc::new(SourceOwner::new(cancel.clone()));
+        let lifecycle = Arc::new(Lifecycle::default());
+        let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
 
         let mut last_error = None;
         let outcome = with_initial_deadline(
             initial_sync_with_retry(
                 client.setup(),
                 svid_picker.as_deref(),
-                &cancel,
+                lifecycle.token(),
                 reconnect,
                 limits,
                 metrics.as_deref(),
                 &mut last_error,
             ),
-            &cancel,
+            lifecycle.token(),
             initial_sync_timeout,
         )
         .await;
@@ -879,7 +831,7 @@ impl X509Source {
             });
         };
         let (initial_ctx, selected_svid) = result?;
-        let snapshot = Arc::new(Snapshot {
+        let snapshot = Snapshot {
             ctx: initial_ctx,
             expiry_unix: selected_svid.expiry_unix(),
             selected: Some(selected_svid),
@@ -888,26 +840,22 @@ impl X509Source {
             last_rejection: None,
             consecutive_rejections: 0,
             closed: false,
-        });
+        };
 
         let inner = Arc::new(Inner {
-            snapshot: ArcSwap::from(snapshot),
+            published: Published::new(snapshot, lifecycle),
             svid_picker,
             reconnect,
             client,
             limits,
             metrics,
             shutdown_timeout,
-            closed: AtomicBool::new(false),
             supervisor_running: AtomicBool::new(false),
-            cancel,
-            update_seq: AtomicU64::new(0),
-            update_tx,
             supervisor: OnceLock::new(),
         });
 
         let task_inner = Arc::clone(&inner);
-        let token = task_inner.cancel.clone();
+        let token = task_inner.published.lifecycle().token().clone();
         let guard_inner = Arc::clone(&task_inner);
         let terminate_on_drop = SupervisorTerminationGuard { inner: guard_inner };
         let handle = tokio::spawn(async move {
@@ -942,15 +890,14 @@ impl X509Source {
         // Normalize reconnect config at the boundary (same as new_with)
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
-        let (update_tx, _update_rx) = watch::channel(0u64);
-        let cancel = CancellationToken::new();
-        let shutdown_guard = Arc::new(SourceOwner::new(cancel.clone()));
+        let lifecycle = Arc::new(Lifecycle::default());
+        let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
 
         let make_client: ClientFactory =
             Arc::new(|| Box::pin(async move { Err(WorkloadApiError::EmptyResponse) }));
         let selected = select_svid(&initial_ctx, svid_picker.as_deref());
         let selected_svid_expires_at_unix = selected.as_ref().map_or(0, |svid| svid.expiry_unix());
-        let snapshot = Arc::new(Snapshot {
+        let snapshot = Snapshot {
             selected,
             ctx: initial_ctx,
             expiry_unix: selected_svid_expires_at_unix,
@@ -959,10 +906,10 @@ impl X509Source {
             last_rejection: None,
             consecutive_rejections: 0,
             closed: false,
-        });
+        };
 
         let inner = Inner {
-            snapshot: ArcSwap::from(snapshot),
+            published: Published::new(snapshot, lifecycle),
             svid_picker,
             reconnect,
             client: ClientConfig {
@@ -972,11 +919,7 @@ impl X509Source {
             limits,
             metrics,
             shutdown_timeout: None,
-            closed: AtomicBool::new(false),
             supervisor_running: AtomicBool::new(false),
-            cancel,
-            update_seq: AtomicU64::new(0),
-            update_tx,
             supervisor: OnceLock::new(),
         };
 
@@ -987,7 +930,7 @@ impl X509Source {
     }
 
     fn assert_open(&self) -> Result<(), X509SourceError> {
-        if self.inner.closed.load(Ordering::Acquire) || self.inner.cancel.is_cancelled() {
+        if self.inner.is_closed() {
             return Err(X509SourceError::Closed);
         }
         Ok(())
@@ -1011,7 +954,7 @@ impl Drop for SupervisorTerminationGuard {
         self.inner
             .supervisor_running
             .store(false, Ordering::Release);
-        self.inner.cancel.cancel();
+        self.inner.published.lifecycle().close();
     }
 }
 
@@ -1022,6 +965,8 @@ pub(super) enum ApplyUpdateResult {
     Applied,
     /// The incoming context matched the held material; no material notification was sent.
     Unchanged,
+    /// The source closed before any of the update was published, so it was discarded.
+    Discarded,
 }
 
 /// What a rejected response with empty required values dropped from the held material,
@@ -1112,7 +1057,7 @@ impl Inner {
             self.record_error(MetricsErrorKind::UpdateRejected);
             return Err(X509SourceError::Source(WorkloadApiError::EmptyResponse));
         }
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         // Reauthorizing withdrawn material is a change too.
         let changed =
             current.withdrawal.is_some() || !same_context_material(&current.ctx, &new_ctx);
@@ -1120,33 +1065,47 @@ impl Inner {
         // The picker is caller code and may take any time. Changed material is published
         // before it runs, so readers stop seeing what the update drops; until it returns,
         // the selected SVID stays only if the update still holds it.
-        let published = (self.svid_picker.is_some() && changed).then(|| {
+        let published = if self.svid_picker.is_some() && changed {
             let held = current
                 .selected
                 .as_ref()
                 .and_then(|held| new_ctx.svids().iter().find(|svid| *svid == held))
                 .cloned();
             revision += 1;
-            self.publish_accepted(Arc::clone(&new_ctx), held.clone(), revision);
-            held
-        });
+            if !self.publish_accepted(Arc::clone(&new_ctx), held.clone(), revision) {
+                return Ok(ApplyUpdateResult::Discarded);
+            }
+            Some(held)
+        } else {
+            None
+        };
         let selected = select_svid(&new_ctx, self.svid_picker.as_deref());
         if !changed && current.selected == selected {
             if current.last_rejection.is_some() {
                 let mut accepted = current.as_ref().clone();
                 accepted.last_rejection = None;
                 accepted.consecutive_rejections = 0;
-                self.snapshot.store(Arc::new(accepted));
+                if !self.published.publish(accepted, false) {
+                    return Ok(ApplyUpdateResult::Discarded);
+                }
             }
             return Ok(ApplyUpdateResult::Unchanged);
         }
+        let selected = if published.as_ref() == Some(&selected)
+            || self.publish_accepted(new_ctx, selected.clone(), revision + 1)
+        {
+            selected
+        } else if let Some(held) = published {
+            // The source closed while the picker ran, so its selection is discarded. The
+            // update applied before that is final, and is reported like any other.
+            held
+        } else {
+            return Ok(ApplyUpdateResult::Discarded);
+        };
         let usable = selected
             .as_deref()
             .is_some_and(|svid| unix_timestamp_now().is_some_and(|now| svid.expiry_unix() > now));
-        let unusable_svid = (!usable).then(|| selected.clone());
-        if published.as_ref() != Some(&selected) {
-            self.publish_accepted(new_ctx, selected, revision + 1);
-        }
+        let unusable_svid = (!usable).then_some(selected);
         if let Some(reason) = &current.withdrawal {
             info!("X509 material reauthorized by a valid response; withdrawal ({reason}) cleared");
         }
@@ -1169,13 +1128,14 @@ impl Inner {
 
     /// Publishes `ctx` as accepted material at `revision`, selecting `selected`, and
     /// notifies. An accepted update clears the withdrawal and the rejection diagnostics.
+    /// Returns `false` if the source has closed and nothing was published.
     fn publish_accepted(
         &self,
         ctx: Arc<X509Context>,
         selected: Option<Arc<X509Svid>>,
         revision: u64,
-    ) {
-        self.snapshot.store(Arc::new(Snapshot {
+    ) -> bool {
+        let accepted = Snapshot {
             expiry_unix: selected.as_ref().map_or(0, |svid| svid.expiry_unix()),
             ctx,
             selected,
@@ -1184,8 +1144,8 @@ impl Inner {
             last_rejection: None,
             consecutive_rejections: 0,
             closed: false,
-        }));
-        self.notify_update();
+        };
+        self.published.publish(accepted, true)
     }
 
     /// Rejects a response with an empty `X509SVID.bundle`, `X509SVID.x509_svid` or
@@ -1216,7 +1176,7 @@ impl Inner {
     /// withdrawal stays in place: an empty value does not reauthorize, and the material it
     /// hid is dropped without a new revision or a picker call.
     pub(super) fn reject_empty_values(&self, targets: &EmptyValueTargets) -> EmptyValueDrops {
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(X509UpdateRejection::MissingRequiredField {
             field: targets.field(),
@@ -1254,7 +1214,9 @@ impl Inner {
             rejected.select(held);
         }
         let notify = drops.any() && current.withdrawal.is_none();
-        self.publish_drop(&mut rejected, notify);
+        if !self.publish_drop(&mut rejected, notify) {
+            return EmptyValueDrops::default();
+        }
         // The picker is caller code and may take any time: it selects among the SVIDs left
         // after readers stop seeing the dropped ones. A withdrawn source doesn't select:
         // reauthorization keeps only a selection made before the withdrawal.
@@ -1263,29 +1225,28 @@ impl Inner {
             let selected = select_svid(&rejected.ctx, Some(picker));
             if selected != rejected.selected {
                 rejected.select(selected);
-                self.publish_drop(&mut rejected, notify);
+                // Discarded if the source closed while the picker ran; the drop stays.
+                let _stored = self.publish_drop(&mut rejected, notify);
             }
         }
         drops
     }
 
-    /// Publishes `snapshot`, at a new revision and notified if `notify`.
-    fn publish_drop(&self, snapshot: &mut Snapshot, notify: bool) {
+    /// Publishes `snapshot`, at a new revision and notified if `notify`. Returns `false` if
+    /// the source has closed and nothing was published.
+    fn publish_drop(&self, snapshot: &mut Snapshot, notify: bool) -> bool {
         if notify {
             snapshot.revision += 1;
         }
-        self.snapshot.store(Arc::new(snapshot.clone()));
-        if notify {
-            self.notify_update();
-        }
+        self.published.publish(snapshot.clone(), notify)
     }
 
     pub(super) fn publish_rejection(&self, reason: X509UpdateRejection) {
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(reason);
         rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
-        self.snapshot.store(Arc::new(rejected));
+        let _stored = self.published.publish(rejected, false);
     }
 
     pub(super) fn withdraw(&self, error: &WorkloadApiError) {
@@ -1296,7 +1257,7 @@ impl Inner {
             WorkloadApiError::NoIdentityIssued => WorkloadApiError::NoIdentityIssued,
             _ => return,
         };
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         if current.withdrawal.is_some() {
             return;
         }
@@ -1304,17 +1265,13 @@ impl Inner {
         withdrawn.revision += 1;
         let reason = Arc::new(reason);
         withdrawn.withdrawal = Some(Arc::clone(&reason));
-        self.snapshot.store(Arc::new(withdrawn));
-        self.notify_update();
+        if !self.published.publish(withdrawn, true) {
+            return;
+        }
         warn!(
             "X509 material withdrawn: {reason}; svid() and bundle getters fail until a valid \
              response reauthorizes FetchX509SVID"
         );
-    }
-
-    pub(super) fn notify_update(&self) {
-        let next = self.update_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let _prev = self.update_tx.send_replace(next);
     }
 }
 
@@ -1418,12 +1375,18 @@ mod tests {
     use crate::SpiffeId;
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use tokio::sync::watch;
 
     fn updates_for_test(rx: watch::Receiver<u64>) -> X509SourceUpdates {
         X509SourceUpdates {
-            rx,
-            shutdown: CancellationToken::new(),
+            updates: UpdateReceiver::new(rx, Arc::new(Lifecycle::default())),
         }
+    }
+
+    /// Publishes the current state again, as a new update.
+    fn publish_again(source: &X509Source) {
+        let current = source.inner.published.load().as_ref().clone();
+        assert!(source.inner.published.publish(current, true));
     }
 
     fn test_x509_context() -> Arc<X509Context> {
@@ -1531,11 +1494,12 @@ mod tests {
     }
 
     fn set_selected_svid_expiry_for_test(source: &X509Source, expiry_unix: i64) {
-        let snapshot = source.inner.snapshot.load();
-        source.inner.snapshot.store(Arc::new(Snapshot {
+        let snapshot = source.inner.published.load();
+        let expiring = Snapshot {
             expiry_unix,
             ..snapshot.as_ref().clone()
-        }));
+        };
+        assert!(source.inner.published.publish(expiring, false));
     }
 
     #[tokio::test]
@@ -1620,7 +1584,7 @@ mod tests {
             None,
         );
 
-        source.inner.notify_update();
+        publish_again(&source);
 
         let mut updates = source.updated();
         assert_eq!(updates.last(), 1);
@@ -1631,7 +1595,7 @@ mod tests {
             "new subscribers should wait for updates after subscription"
         );
 
-        source.inner.notify_update();
+        publish_again(&source);
         assert_eq!(updates.changed().await.unwrap(), 2);
     }
 
@@ -1697,10 +1661,10 @@ mod tests {
         assert_eq!(updates.changed().await.unwrap(), 5);
     }
 
-    /// With no `updated()` / `watch` subscribers yet, `notify_update` must still advance the
+    /// With no `updated()` / `watch` subscribers yet, a publication must still advance the
     /// shared sequence; the first `updated()` should observe that value.
     #[test]
-    fn test_notify_update_sequence_before_first_subscriber() {
+    fn test_publication_advances_sequence_before_first_subscriber() {
         let source = X509Source::new_for_test(
             test_x509_context(),
             ReconnectConfig::default(),
@@ -1708,7 +1672,7 @@ mod tests {
             None,
             None,
         );
-        source.inner.notify_update();
+        publish_again(&source);
         let updates = source.updated();
         assert_eq!(updates.last(), 1);
     }
@@ -1780,8 +1744,8 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        source.inner.notify_update();
-        source.inner.cancel.cancel();
+        publish_again(&source);
+        source.inner.published.lifecycle().close();
 
         assert_eq!(updates.changed().await.unwrap(), 1);
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
@@ -1820,9 +1784,9 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        source.inner.notify_update();
+        publish_again(&source);
         drop(source);
-        assert!(updates.rx.has_changed().is_err(), "the sender is gone");
+        assert!(updates.updates.sender_is_gone(), "the sender is gone");
 
         assert_eq!(updates.last(), 1);
         assert_eq!(updates.changed().await.unwrap(), 1);
@@ -1843,15 +1807,13 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        // `changed` found nothing unseen; the source then publishes sequence 1 and closes.
-        let result = updates
-            .changed_with(|| {
-                source.inner.notify_update();
-                source.inner.cancel.cancel();
-            })
-            .await;
+        // `changed` found the source open; the source then publishes sequence 1 and closes.
+        let result = updates.updates.next_unseen(|| {
+            publish_again(&source);
+            source.inner.published.lifecycle().close();
+        });
 
-        assert_eq!(result.unwrap(), 1);
+        assert_eq!(result, Some(Ok(1)));
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
             .await
             .expect("changed should return closed after the final update is observed");
@@ -1890,9 +1852,8 @@ mod tests {
         // Publish revision 1 and close the source after `state` loaded revision 0.
         let state = source.observe(|| {
             source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
-            source.inner.closed.store(true, Ordering::Release);
-            source.inner.cancel.cancel();
-            source.inner.closed.load(Ordering::Acquire) || source.inner.cancel.is_cancelled()
+            source.inner.published.lifecycle().close();
+            source.inner.is_closed()
         });
 
         assert!(state.is_closed());
@@ -1911,7 +1872,7 @@ mod tests {
         );
         let clone = source.clone();
         let task_inner = Arc::clone(&source.inner);
-        let token = task_inner.cancel.clone();
+        let token = task_inner.published.lifecycle().token().clone();
         let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
 
         tokio::spawn(async move {
@@ -1922,7 +1883,7 @@ mod tests {
 
         drop(source);
         // One public handle still holds the shutdown guard, so cancellation must not fire yet.
-        assert!(!clone.inner.cancel.is_cancelled());
+        assert!(!clone.inner.published.lifecycle().token().is_cancelled());
 
         drop(clone);
         tokio::time::timeout(Duration::from_secs(1), stopped_rx)
@@ -2041,7 +2002,7 @@ mod tests {
         let _running_guard = supervisor_running_guard_for_test(&source);
 
         assert!(source.is_healthy());
-        source.inner.cancel.cancel();
+        source.inner.published.lifecycle().close();
         assert!(!source.is_healthy());
     }
 
@@ -2982,7 +2943,7 @@ mod tests {
         assert_eq!(source.updated().last(), 1);
         assert_eq!(state.context().unwrap().svids(), []);
         assert!(matches!(state.svid(), Err(X509SourceError::NoSuitableSvid)));
-        assert_eq!(local_authorities(&source.inner.snapshot.load()), 1);
+        assert_eq!(local_authorities(&source.inner.published.load()), 1);
 
         // A repeat finds nothing left to drop. Every rejection counts.
         assert!(!reject_empty_key(&source, None).any());
@@ -3009,7 +2970,7 @@ mod tests {
         source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
 
         assert!(reject_empty_key(&source, None).svids);
-        let held = source.inner.snapshot.load_full();
+        let held = source.inner.published.load();
         assert_eq!(held.ctx.svids(), []);
         assert!(held.selected.is_none());
         assert_eq!(held.revision, 1);
@@ -3040,7 +3001,7 @@ mod tests {
             &source,
             &EmptySvidBundleTargets::held_svids_only()
         ));
-        assert_eq!(local_authorities(&source.inner.snapshot.load()), 0);
+        assert_eq!(local_authorities(&source.inner.published.load()), 0);
         // A repeat finds the bundle already empty.
         assert!(!reject_empty_bundle(
             &source,
@@ -3060,7 +3021,7 @@ mod tests {
             None,
         );
         source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
-        assert_eq!(local_authorities(&source.inner.snapshot.load()), 1);
+        assert_eq!(local_authorities(&source.inner.published.load()), 1);
 
         // The hidden authorities are dropped (and reported), but nothing permitted changed,
         // so the revision stays.
@@ -3068,7 +3029,7 @@ mod tests {
             &source,
             &EmptySvidBundleTargets::held_svids_only()
         ));
-        let held = source.inner.snapshot.load_full();
+        let held = source.inner.published.load();
         assert_eq!(local_authorities(&held), 0);
         assert_eq!(held.revision, 1);
         assert!(held.withdrawal.is_some());
@@ -3102,7 +3063,7 @@ mod tests {
                 None,
             );
             let dropped = reject_empty_bundle(&source, &named);
-            let held = source.inner.snapshot.load_full();
+            let held = source.inner.published.load();
             assert_eq!(local_authorities(&held), local_left, "{named:?}");
             assert_eq!(authorities(&held, "other.org"), other_left, "{named:?}");
             let changed = local_left == 0 || other_left == 0;
@@ -3244,7 +3205,7 @@ mod tests {
                 release: Mutex::new(release_rx),
             })),
         );
-        let selected = || source.inner.snapshot.load().selected.clone();
+        let selected = || source.inner.published.load().selected.clone();
         assert_eq!(selected(), Some(Arc::clone(&b)));
 
         source
@@ -3487,6 +3448,312 @@ mod tests {
             Err(X509SourceError::NoSuitableSvid)
         ));
         state.context().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+    use crate::workload_api::client::EmptySvidTargets;
+    use std::future::Future;
+
+    type Source = X509Source;
+    type SourceError = X509SourceError;
+    type Updates = X509SourceUpdates;
+    type Writer = fn(&Inner);
+
+    fn svid() -> Arc<X509Svid> {
+        static SVID: OnceLock<Arc<X509Svid>> = OnceLock::new();
+        Arc::clone(SVID.get_or_init(|| {
+            Arc::new(
+                X509Svid::parse_from_der(
+                    include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der"),
+                    include_bytes!("../../tests/testdata/svid/x509/1-key.der"),
+                )
+                .unwrap(),
+            )
+        }))
+    }
+
+    /// Another SVID than [`svid`]: the same leaf, without its intermediates.
+    fn other_svid() -> Arc<X509Svid> {
+        static SVID: OnceLock<Arc<X509Svid>> = OnceLock::new();
+        Arc::clone(SVID.get_or_init(|| {
+            Arc::new(
+                X509Svid::parse_from_der(
+                    svid().cert_chain().first().unwrap().as_bytes(),
+                    include_bytes!("../../tests/testdata/svid/x509/1-key.der"),
+                )
+                .unwrap(),
+            )
+        }))
+    }
+
+    /// An SVID with another SPIFFE ID than [`svid`].
+    fn distinct_svid() -> Arc<X509Svid> {
+        Arc::new(
+            X509Svid::parse_from_der(
+                include_bytes!("../../tests/testdata/svid/x509/empty-subject-name.der"),
+                include_bytes!("../../tests/testdata/svid/x509/empty-subject-name-key.der"),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn context(svids: impl IntoIterator<Item = Arc<X509Svid>>) -> Arc<X509Context> {
+        let mut bundles = X509BundleSet::new();
+        bundles.add_bundle(
+            X509Bundle::from_x509_authorities(
+                svid().spiffe_id().trust_domain().clone(),
+                &[include_bytes!("../../tests/testdata/bundle/x509/cert1.der")],
+            )
+            .unwrap(),
+        );
+        Arc::new(X509Context::new(svids, Arc::new(bundles)))
+    }
+
+    fn source_with(
+        initial: Arc<X509Context>,
+        metrics: Option<Arc<dyn MetricsRecorder>>,
+        picker: Option<Box<dyn SvidPicker>>,
+    ) -> Source {
+        Source::new_for_test(
+            initial,
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            metrics,
+            picker,
+        )
+    }
+
+    fn new_source(metrics: Option<Arc<dyn MetricsRecorder>>) -> Source {
+        source_with(context([svid()]), metrics, None)
+    }
+
+    const ROTATE: Writer = |inner| {
+        let _result = inner.apply_update(context([other_svid()])).unwrap();
+    };
+
+    const EMPTY_KEY: Writer = |inner| {
+        let svids = EmptySvidTargets::new([svid().spiffe_id().clone()].into(), false);
+        let drops = inner.reject_empty_values(&EmptyValueTargets::new(
+            "X509SVID.x509_svid_key",
+            None,
+            Some(svids),
+        ));
+        let _dropped = drops.any();
+    };
+
+    /// What the supervisor writes. Each writer advances the revision by one, except the
+    /// rejection, which changes only the diagnostics.
+    const WRITERS: [(&str, Writer); 5] = [
+        ("rotation", ROTATE),
+        ("empty key", EMPTY_KEY),
+        ("empty bundle", |inner| {
+            let bundles = EmptySvidBundleTargets::held_svids_only();
+            let _drops = inner.reject_empty_values(&EmptyValueTargets::new(
+                "X509SVID.bundle",
+                Some(bundles),
+                None,
+            ));
+        }),
+        ("withdrawal", |inner| {
+            inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        }),
+        ("rejection", |inner| {
+            inner.publish_rejection(X509UpdateRejection::InvalidSvid);
+        }),
+    ];
+
+    /// Everything a state holds, except whether the source is closed.
+    fn material(state: &Snapshot) -> impl PartialEq + Debug + use<> {
+        (
+            state.revision,
+            Arc::as_ptr(&state.ctx) as usize,
+            state
+                .selected
+                .as_ref()
+                .map(|svid| Arc::as_ptr(svid) as usize),
+            state.withdrawal.is_some(),
+            state.last_rejection,
+            state.consecutive_rejections,
+        )
+    }
+
+    fn stored(inner: &Inner) -> Arc<Snapshot> {
+        inner.published.load()
+    }
+
+    /// Stores revision 1 as an update does, up to waking the subscribers.
+    fn store_unnotified(inner: &Inner) {
+        let mut next = stored(inner).as_ref().clone();
+        next.revision += 1;
+        assert!(inner.published.store(next, true));
+    }
+
+    fn notify(inner: &Inner) {
+        inner.published.wake_subscribers();
+    }
+
+    include!("../workload_api/source_closure_tests.rs");
+
+    /// Selects the last SVID, until it holds a source: then it closes that source and
+    /// returns `selection`.
+    struct ClosingPicker {
+        callback: Arc<CloseFromCallback>,
+        selection: Option<usize>,
+    }
+
+    impl SvidPicker for ClosingPicker {
+        fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize> {
+            if self.callback.close() {
+                self.selection
+            } else {
+                svids.len().checked_sub(1)
+            }
+        }
+    }
+
+    struct PickerCase {
+        name: &'static str,
+        initial: Arc<X509Context>,
+        write: Writer,
+        /// What the picker returns after the closure.
+        selection: Option<usize>,
+        /// The final state's revision and SVID, and the updates recorded.
+        revision: u64,
+        svid: Option<Arc<X509Svid>>,
+        updates: usize,
+    }
+
+    /// A picker that closes the source, or that is still running when something else does:
+    /// its selection is discarded. What was published before it ran stays, and counts as
+    /// an update if the response was accepted.
+    #[test]
+    fn a_selection_made_after_the_closure_is_discarded() {
+        const ADD_OTHER: Writer = |inner| {
+            let _result = inner.apply_update(context([svid(), other_svid()])).unwrap();
+        };
+        let cases = || {
+            [
+                PickerCase {
+                    name: "the selected SVID is gone from the update",
+                    initial: context([svid()]),
+                    write: ROTATE,
+                    selection: Some(0),
+                    revision: 1,
+                    svid: None,
+                    updates: 1,
+                },
+                PickerCase {
+                    name: "the update still holds it, and the picker prefers another",
+                    initial: context([svid()]),
+                    write: ADD_OTHER,
+                    selection: Some(1),
+                    revision: 1,
+                    svid: Some(svid()),
+                    updates: 1,
+                },
+                PickerCase {
+                    name: "the selected SVID is dropped, and another one is left",
+                    initial: context([distinct_svid(), svid()]),
+                    write: EMPTY_KEY,
+                    selection: Some(0),
+                    revision: 1,
+                    svid: None,
+                    updates: 0,
+                },
+                PickerCase {
+                    name: "only the selection would change, so nothing was published",
+                    initial: context([svid(), other_svid()]),
+                    write: ADD_OTHER,
+                    selection: Some(0),
+                    revision: 0,
+                    svid: Some(other_svid()),
+                    updates: 0,
+                },
+            ]
+        };
+        for closer in CLOSERS {
+            for case in cases() {
+                without_deadlock("picker", move || {
+                    let context = format!("{}, {closer:?}", case.name);
+                    let metrics = Arc::new(UpdateCount::default());
+                    let callback = CloseFromCallback::new(closer);
+                    let source = source_with(
+                        case.initial,
+                        Some(Arc::<UpdateCount>::clone(&metrics)),
+                        Some(Box::new(ClosingPicker {
+                            callback: Arc::clone(&callback),
+                            selection: case.selection,
+                        })),
+                    );
+                    let inner = Arc::clone(&source.inner);
+                    let mut updates = source.updated();
+                    callback.hold(source);
+
+                    (case.write)(&inner);
+
+                    assert!(callback.closed(), "{context}");
+                    let state = stored(&inner);
+                    assert_eq!(state.revision(), case.revision, "{context}");
+                    assert_eq!(state.svid().ok(), case.svid, "{context}");
+                    if case.revision > 0 {
+                        let changed = changed_now(&mut updates);
+                        assert!(
+                            matches!(changed, Some(Ok(seq)) if seq == case.revision),
+                            "{context}: {changed:?}"
+                        );
+                    }
+                    assert_closed(&mut updates, &context);
+                    assert_eq!(metrics.get(), case.updates, "{context}: updates recorded");
+                });
+            }
+        }
+    }
+
+    /// The final state is the same whatever the picker returns after the closure, and so
+    /// is what the source reports about the update.
+    #[test]
+    fn a_reauthorization_cut_short_by_the_closure_is_reported_once() {
+        use crate::observability::capture;
+
+        for closer in CLOSERS {
+            for selection in [Some(0), Some(1), None] {
+                without_deadlock("picker", move || {
+                    let context = format!("{closer:?}, {selection:?}");
+                    let metrics = Arc::new(UpdateCount::default());
+                    let callback = CloseFromCallback::new(closer);
+                    let source = source_with(
+                        self::context([svid()]),
+                        Some(Arc::<UpdateCount>::clone(&metrics)),
+                        Some(Box::new(ClosingPicker {
+                            callback: Arc::clone(&callback),
+                            selection,
+                        })),
+                    );
+                    let inner = Arc::clone(&source.inner);
+                    inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+                    callback.hold(source);
+                    let logs = capture::start();
+
+                    let result = inner
+                        .apply_update(self::context([svid(), other_svid()]))
+                        .unwrap();
+
+                    assert!(callback.closed(), "{context}");
+                    assert_eq!(result, ApplyUpdateResult::Applied, "{context}");
+                    let state = stored(&inner);
+                    assert_eq!(state.revision(), 2, "{context}");
+                    assert_eq!(state.svid().unwrap(), svid(), "{context}");
+                    assert_eq!(metrics.get(), 1, "{context}");
+                    let reauthorized = logs.count(capture::Level::Info, "reauthorized");
+                    assert_eq!(reauthorized, 1, "{context}: {:?}", logs.all(""));
+                    // The final state has a usable SVID, whatever the picker returned.
+                    assert_eq!(logs.count(capture::Level::Warn, ""), 0, "{context}");
+                });
+            }
+        }
     }
 }
 

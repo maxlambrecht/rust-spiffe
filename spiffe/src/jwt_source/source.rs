@@ -9,6 +9,7 @@ use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
 use crate::transport::{GrpcStatusCode, TransportError};
 use crate::workload_api::client::requested_audience;
+use crate::workload_api::source_publication::{Lifecycle, Published, SourceClosed, UpdateReceiver};
 use crate::workload_api::supervisor_common::{
     assert_time_driver, with_initial_deadline, ClientConfig, ClientSetup, SourceOwner,
     SupervisorTask,
@@ -19,12 +20,11 @@ use arc_swap::ArcSwap;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::sync::{watch, Mutex};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Mutex;
 
 /// Handle for receiving update notifications from a [`JwtSource`].
 ///
@@ -56,8 +56,7 @@ use tokio_util::sync::CancellationToken;
 /// ```
 #[derive(Clone, Debug)]
 pub struct JwtSourceUpdates {
-    rx: watch::Receiver<u64>,
-    shutdown: CancellationToken,
+    updates: UpdateReceiver,
 }
 
 impl JwtSourceUpdates {
@@ -71,7 +70,7 @@ impl JwtSourceUpdates {
     /// the internal update task has terminated (e.g., due to shutdown or
     /// an internal error). An update published before closure that this handle
     /// has not seen yet is returned first, including after the last source handle
-    /// is dropped; the next call returns the error.
+    /// is dropped; the next call returns the error, and so does every call after it.
     ///
     /// # Errors
     ///
@@ -80,40 +79,10 @@ impl JwtSourceUpdates {
     /// - Explicit shutdown via [`JwtSource::shutdown`] or [`JwtSource::shutdown_with_timeout`]
     /// - Internal task termination (e.g., supervisor task panic)
     pub async fn changed(&mut self) -> Result<u64, JwtSourceError> {
-        self.changed_with(|| {}).await
-    }
-
-    // Runs `before_cancel_check` once nothing unseen was found, so tests can publish and
-    // close the source between that check and the cancellation check.
-    async fn changed_with(
-        &mut self,
-        before_cancel_check: impl FnOnce(),
-    ) -> Result<u64, JwtSourceError> {
-        // `has_changed` fails once the sender is gone, even with an unseen sequence left.
-        // `changed` still returns that sequence first, then fails on the next call.
-        if !self.rx.has_changed().unwrap_or(true) {
-            before_cancel_check();
-            if !self.shutdown.is_cancelled() {
-                tokio::select! {
-                    biased;
-                    result = self.rx.changed() => {
-                        result.map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
-                        return Ok(*self.rx.borrow_and_update());
-                    }
-                    () = self.shutdown.cancelled() => {}
-                }
-            }
-            // Closed. A sequence published before the closure may have arrived after the
-            // check above or the poll of `changed`; return it before reporting closure.
-            if !self.rx.has_changed().unwrap_or(true) {
-                return Err(JwtSourceError::Closed);
-            }
-        }
-        self.rx
+        self.updates
             .changed()
             .await
-            .map_err(|watch::error::RecvError { .. }| JwtSourceError::Closed)?;
-        Ok(*self.rx.borrow_and_update())
+            .map_err(|SourceClosed| JwtSourceError::Closed)
     }
 
     /// Returns the last sequence number without waiting.
@@ -121,7 +90,7 @@ impl JwtSourceUpdates {
     /// This method never blocks and always returns immediately with the
     /// current sequence number.
     pub fn last(&self) -> u64 {
-        *self.rx.borrow()
+        self.updates.last()
     }
 
     /// Waits for the sequence number to satisfy a predicate.
@@ -130,29 +99,21 @@ impl JwtSourceUpdates {
     /// current sequence number; if the predicate is already satisfied, it returns
     /// immediately without waiting and marks that sequence number seen, so the next
     /// `changed()` waits for a newer one. Otherwise, it repeatedly calls `changed()`
-    /// until the predicate returns `true`.
+    /// until the predicate returns `true`. Every sequence number passed to the predicate
+    /// counts as seen, even if the returned future is dropped before it completes, so a
+    /// later `changed()` doesn't return it.
     ///
     /// # Errors
     ///
     /// Returns an error if the source has been closed.
-    pub async fn wait_for<F>(&mut self, mut f: F) -> Result<u64, JwtSourceError>
+    pub async fn wait_for<F>(&mut self, f: F) -> Result<u64, JwtSourceError>
     where
         F: FnMut(&u64) -> bool,
     {
-        if self.shutdown.is_cancelled() {
-            return Err(JwtSourceError::Closed);
-        }
-
-        let current = *self.rx.borrow_and_update();
-        if f(&current) {
-            return Ok(current);
-        }
-        loop {
-            let seq = self.changed().await?;
-            if f(&seq) {
-                return Ok(seq);
-            }
-        }
+        self.updates
+            .wait_for(f)
+            .await
+            .map_err(|SourceClosed| JwtSourceError::Closed)
     }
 }
 
@@ -217,6 +178,9 @@ impl JwtSourceUpdates {
 ///
 /// Use [`JwtSource::shutdown`] to stop the supervisor within the builder's
 /// shutdown deadline, or [`JwtSource::shutdown_with_timeout`] for an explicit one.
+///
+/// Closure is final, however the source closes: an update it hasn't published by then,
+/// a withdrawal included, is discarded, and [`JwtSource::state`] no longer changes.
 ///
 /// Shutdown releases the Workload API clients the source holds, even while other
 /// handles to it are alive: the supervisor's bundle stream client, and the cached
@@ -310,8 +274,9 @@ impl JwtSourceState {
 }
 
 pub(super) struct Inner {
-    // Atomically replaced JWT bundles, permission, revision, and rejection.
-    snapshot: ArcSwap<JwtSourceState>,
+    // Atomically replaced JWT bundles, permission, revision, and rejection,
+    // with the update notifications and the closure they are ordered against.
+    published: Published<JwtSourceState>,
     limits: ResourceLimits,
 
     // Cached client for on-demand SVID fetching (recreated on failure).
@@ -329,14 +294,8 @@ pub(super) struct Inner {
     metrics: Option<Arc<dyn MetricsRecorder>>,
 
     // Lifecycle / shutdown.
-    closed: AtomicBool,
     supervisor_running: AtomicBool,
-    cancel: CancellationToken,
     shutdown_timeout: Option<Duration>,
-
-    // Update notifications (monotonic sequence).
-    update_seq: AtomicU64,
-    update_tx: watch::Sender<u64>,
 
     // Supervisor task handle (joined/aborted at shutdown).
     supervisor: OnceLock<SupervisorTask>,
@@ -351,6 +310,10 @@ impl Inner {
     }
     pub(super) fn client_setup(&self) -> ClientSetup<'_, ClientFactory> {
         self.client.setup()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.published.lifecycle().is_closed()
     }
 
     /// Gets the cached client or creates a new one if not available.
@@ -408,19 +371,19 @@ impl Inner {
     /// Returns `Closed` when the source closed while the factory ran, whether the
     /// factory succeeded or failed; a created client is dropped without being cached.
     async fn recreate_client_inner(&self) -> Result<Arc<WorkloadApiClient>, JwtSourceError> {
-        if self.is_closing() {
+        if self.is_closed() {
             return Err(JwtSourceError::Closed);
         }
         let client = match (self.client.make_client)().await {
             Ok(client) => Arc::new(client),
-            Err(_) if self.is_closing() => return Err(JwtSourceError::Closed),
+            Err(_) if self.is_closed() => return Err(JwtSourceError::Closed),
             Err(e) => return Err(JwtSourceError::Source(e)),
         };
         // Clients are dropped after the slot lock is released: a client's destructor
         // runs caller code, which may call back into the source.
         let displaced = {
             let _slot = self.lock_client_slot();
-            (!self.is_closing())
+            (!self.is_closed())
                 .then(|| self.cached_client.swap(Arc::new(Some(Arc::clone(&client)))))
         };
         match displaced {
@@ -451,16 +414,12 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-
-    fn is_closing(&self) -> bool {
-        self.closed.load(Ordering::Acquire) || self.cancel.is_cancelled()
-    }
 }
 
 impl Debug for Inner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JwtSource")
-            .field("snapshot", &"<ArcSwap<JwtSourceState>>")
+            .field("published", &"<Published<JwtSourceState>>")
             .field(
                 "cached_client",
                 &"<ArcSwap<Option<Arc<WorkloadApiClient>>>>",
@@ -476,14 +435,11 @@ impl Debug for Inner {
                 &self.metrics.as_ref().map(|_| "<MetricsRecorder>"),
             )
             .field("shutdown_timeout", &self.shutdown_timeout)
-            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .field("lifecycle", &self.published.lifecycle())
             .field(
                 "supervisor_running",
                 &self.supervisor_running.load(Ordering::Relaxed),
             )
-            .field("cancel", &self.cancel)
-            .field("update_seq", &self.update_seq)
-            .field("update_tx", &"<watch::Sender<u64>>")
             .field("supervisor", &"<OnceLock<SupervisorTask>>")
             .finish()
     }
@@ -594,8 +550,7 @@ impl JwtSource {
     /// ```
     pub fn updated(&self) -> JwtSourceUpdates {
         JwtSourceUpdates {
-            rx: self.inner.update_tx.subscribe(),
-            shutdown: self.inner.cancel.clone(),
+            updates: self.inner.published.subscribe(),
         }
     }
 
@@ -647,10 +602,7 @@ impl JwtSource {
     /// # }
     /// ```
     pub fn is_healthy(&self) -> bool {
-        if self.inner.closed.load(Ordering::Acquire)
-            || self.inner.cancel.is_cancelled()
-            || !self.inner.supervisor_running.load(Ordering::Acquire)
-        {
+        if self.inner.is_closed() || !self.inner.supervisor_running.load(Ordering::Acquire) {
             return false;
         }
 
@@ -658,24 +610,22 @@ impl JwtSource {
     }
 
     /// Acquires a coherent bundle permission/revision observation, including final state.
-    /// On a closed source, the snapshot is loaded after the closure is observed, so it
-    /// includes every publication that happened before the closure.
+    /// On a closed source, the snapshot is loaded after the closure is observed, so it is
+    /// the final one: nothing is published after the closure.
     /// This immutable observation remains caller-owned; reacquire for current authorization.
     pub fn state(&self) -> JwtSourceState {
-        self.observe(|| {
-            self.inner.closed.load(Ordering::Acquire) || self.inner.cancel.is_cancelled()
-        })
+        self.observe(|| self.inner.is_closed())
     }
 
     // Takes the closure check as an argument so tests can close the source between the
     // snapshot load and that check.
     fn observe(&self, is_closed: impl FnOnce() -> bool) -> JwtSourceState {
-        let snapshot = self.inner.snapshot.load_full();
+        let snapshot = self.inner.published.load();
         let closed = is_closed();
-        // The source may have published a newer snapshot before closing. Reload it so a
-        // closed observation never carries a snapshot older than the closure it reports.
+        // The source may have published a newer snapshot before closing. Reload it: nothing
+        // is published after the closure, so a closed observation carries the final one.
         let snapshot = if closed {
-            self.inner.snapshot.load_full()
+            self.inner.published.load()
         } else {
             snapshot
         };
@@ -980,8 +930,7 @@ impl JwtSource {
     }
 
     async fn join_supervisor(&self, timeout: Option<Duration>) -> bool {
-        self.inner.closed.store(true, Ordering::Release);
-        self.inner.cancel.cancel();
+        self.inner.published.lifecycle().close();
         self.inner.release_client();
         // Production builds install the task synchronously before returning a source.
         // Test-only sources may intentionally have no supervisor.
@@ -1072,9 +1021,8 @@ struct BuildParts {
     limits: ResourceLimits,
     metrics: Option<Arc<dyn MetricsRecorder>>,
     shutdown_timeout: Option<Duration>,
-    cancel: CancellationToken,
+    lifecycle: Arc<Lifecycle>,
     shutdown_guard: Arc<SourceOwner>,
-    update_tx: watch::Sender<u64>,
 }
 
 impl JwtSource {
@@ -1088,20 +1036,22 @@ impl JwtSource {
             limits,
             metrics,
             shutdown_timeout,
-            cancel,
+            lifecycle,
             shutdown_guard,
-            update_tx,
         } = parts;
 
         let inner = Arc::new(Inner {
-            snapshot: ArcSwap::from_pointee(JwtSourceState {
-                bundles: initial_bundle_set,
-                revision: 0,
-                withdrawal: None,
-                last_rejection: None,
-                consecutive_rejections: 0,
-                closed: false,
-            }),
+            published: Published::new(
+                JwtSourceState {
+                    bundles: initial_bundle_set,
+                    revision: 0,
+                    withdrawal: None,
+                    last_rejection: None,
+                    consecutive_rejections: 0,
+                    closed: false,
+                },
+                lifecycle,
+            ),
             cached_client: ArcSwap::from(Arc::new(None)),
             client_creation_mutex: Mutex::new(()),
             client_slot: std::sync::Mutex::new(()),
@@ -1110,16 +1060,12 @@ impl JwtSource {
             limits,
             metrics,
             shutdown_timeout,
-            closed: AtomicBool::new(false),
             supervisor_running: AtomicBool::new(false),
-            cancel,
-            update_seq: AtomicU64::new(0),
-            update_tx,
             supervisor: OnceLock::new(),
         });
 
         let task_inner = Arc::clone(&inner);
-        let token = task_inner.cancel.clone();
+        let token = task_inner.published.lifecycle().token().clone();
         let guard_inner = Arc::clone(&task_inner);
         let terminate_on_drop = SupervisorTerminationGuard { inner: guard_inner };
         let handle = tokio::spawn(async move {
@@ -1166,14 +1112,13 @@ impl JwtSource {
         assert_time_driver();
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
-        let (update_tx, _update_rx) = watch::channel(0u64);
-        let cancel = CancellationToken::new();
-        let shutdown_guard = Arc::new(SourceOwner::new(cancel.clone()));
+        let lifecycle = Arc::new(Lifecycle::default());
+        let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
         let initial_sync_client = ClientConfig {
             make_client: Arc::clone(&client.make_client),
             endpoint: client.endpoint.clone(),
         };
-        let initial_sync_cancel = cancel.clone();
+        let initial_sync_cancel = lifecycle.token().clone();
         let initial_sync_metrics = metrics.clone();
         let initial_sync = async move {
             let mut last_error = None;
@@ -1205,9 +1150,8 @@ impl JwtSource {
             limits,
             metrics,
             shutdown_timeout,
-            cancel,
+            lifecycle,
             shutdown_guard,
-            update_tx,
         };
 
         Self::build_with_initial_sync(parts, initial_sync).await
@@ -1247,19 +1191,21 @@ impl JwtSource {
         // Normalize reconnect config at the boundary (same as build_with)
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
-        let (update_tx, _update_rx) = watch::channel(0u64);
-        let cancel = CancellationToken::new();
-        let shutdown_guard = Arc::new(SourceOwner::new(cancel.clone()));
+        let lifecycle = Arc::new(Lifecycle::default());
+        let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
 
         let inner = Inner {
-            snapshot: ArcSwap::from_pointee(JwtSourceState {
-                bundles: initial_bundle_set,
-                revision: 0,
-                withdrawal: None,
-                last_rejection: None,
-                consecutive_rejections: 0,
-                closed: false,
-            }),
+            published: Published::new(
+                JwtSourceState {
+                    bundles: initial_bundle_set,
+                    revision: 0,
+                    withdrawal: None,
+                    last_rejection: None,
+                    consecutive_rejections: 0,
+                    closed: false,
+                },
+                lifecycle,
+            ),
             cached_client: ArcSwap::from(Arc::new(None)),
             client_creation_mutex: Mutex::new(()),
             client_slot: std::sync::Mutex::new(()),
@@ -1271,11 +1217,7 @@ impl JwtSource {
             limits,
             metrics,
             shutdown_timeout: None,
-            closed: AtomicBool::new(false),
             supervisor_running: AtomicBool::new(false),
-            cancel,
-            update_seq: AtomicU64::new(0),
-            update_tx,
             supervisor: OnceLock::new(),
         };
 
@@ -1286,7 +1228,7 @@ impl JwtSource {
     }
 
     fn assert_open(&self) -> Result<(), JwtSourceError> {
-        if self.inner.closed.load(Ordering::Acquire) || self.inner.cancel.is_cancelled() {
+        if self.inner.is_closed() {
             return Err(JwtSourceError::Closed);
         }
         Ok(())
@@ -1310,7 +1252,7 @@ impl Drop for SupervisorTerminationGuard {
         self.inner
             .supervisor_running
             .store(false, Ordering::Release);
-        self.inner.cancel.cancel();
+        self.inner.published.lifecycle().close();
     }
 }
 
@@ -1324,6 +1266,8 @@ pub(super) enum ApplyUpdateResult {
     Applied,
     /// The incoming bundle set matched the held material; nothing was stored or notified.
     Unchanged,
+    /// The source closed before the update was stored, so it was discarded.
+    Discarded,
 }
 
 impl Inner {
@@ -1342,6 +1286,16 @@ impl Inner {
     pub(super) fn apply_update(
         &self,
         new_bundle_set: Arc<JwtBundleSet>,
+    ) -> Result<ApplyUpdateResult, JwtSourceError> {
+        self.apply_update_with(new_bundle_set, || {})
+    }
+
+    // Runs `before_store` once the update has passed every check, so tests can close the
+    // source between those checks and the store.
+    fn apply_update_with(
+        &self,
+        new_bundle_set: Arc<JwtBundleSet>,
+        before_store: impl FnOnce(),
     ) -> Result<ApplyUpdateResult, JwtSourceError> {
         if let Err(e) = validate_limits(&new_bundle_set, self.limits) {
             if let JwtSourceError::ResourceLimitExceeded { kind, .. } = &e {
@@ -1368,25 +1322,30 @@ impl Inner {
         // identical to what we already hold and remains permitted. Withdrawal
         // recovery is observable even with identical bytes. This also avoids spurious cache invalidation
         // for consumers who flush JWKS-derived caches on bundle change.
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         if current.withdrawal.is_none() && current.bundles.as_ref() == new_bundle_set.as_ref() {
             if current.last_rejection.is_some() {
                 let mut accepted = current.as_ref().clone();
                 accepted.last_rejection = None;
                 accepted.consecutive_rejections = 0;
-                self.snapshot.store(Arc::new(accepted));
+                if !self.published.publish(accepted, false) {
+                    return Ok(ApplyUpdateResult::Discarded);
+                }
             }
             return Ok(ApplyUpdateResult::Unchanged);
         }
-        self.snapshot.store(Arc::new(JwtSourceState {
+        before_store();
+        let accepted = JwtSourceState {
             bundles: new_bundle_set,
             revision: current.revision + 1,
             withdrawal: None,
             last_rejection: None,
             consecutive_rejections: 0,
             closed: false,
-        }));
-        self.notify_update();
+        };
+        if !self.published.publish(accepted, true) {
+            return Ok(ApplyUpdateResult::Discarded);
+        }
         if let Some(reason) = &current.withdrawal {
             info!("JWT bundles reauthorized by a valid response; withdrawal ({reason}) cleared");
         }
@@ -1408,12 +1367,13 @@ impl Inner {
     /// revision and notifies. A withdrawal stays in place: an empty value does not
     /// reauthorize, and the bundles it hid are dropped silently.
     ///
-    /// Returns whether held bundles were dropped (`false` when none was held for them).
+    /// Returns whether held bundles were dropped: `false` when none was held for them, or
+    /// when the source has closed.
     pub(super) fn reject_empty_bundles(
         &self,
         trust_domains: Option<&BTreeSet<TrustDomain>>,
     ) -> bool {
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(JwtUpdateRejection::MissingRequiredField {
             field: EMPTY_BUNDLES_FIELD,
@@ -1436,19 +1396,16 @@ impl Inner {
         if notify {
             rejected.revision += 1;
         }
-        self.snapshot.store(Arc::new(rejected));
-        if notify {
-            self.notify_update();
-        }
-        dropped
+        let stored = self.published.publish(rejected, notify);
+        stored && dropped
     }
 
     pub(super) fn publish_rejection(&self, reason: JwtUpdateRejection) {
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         let mut rejected = current.as_ref().clone();
         rejected.last_rejection = Some(reason);
         rejected.consecutive_rejections = rejected.consecutive_rejections.saturating_add(1);
-        self.snapshot.store(Arc::new(rejected));
+        let _stored = self.published.publish(rejected, false);
     }
 
     pub(super) fn withdraw(&self, error: &WorkloadApiError) {
@@ -1459,7 +1416,7 @@ impl Inner {
             WorkloadApiError::NoIdentityIssued => WorkloadApiError::NoIdentityIssued,
             _ => return,
         };
-        let current = self.snapshot.load_full();
+        let current = self.published.load();
         if current.withdrawal.is_some() {
             return;
         }
@@ -1467,17 +1424,13 @@ impl Inner {
         withdrawn.revision += 1;
         let reason = Arc::new(reason);
         withdrawn.withdrawal = Some(Arc::clone(&reason));
-        self.snapshot.store(Arc::new(withdrawn));
-        self.notify_update();
+        if !self.published.publish(withdrawn, true) {
+            return;
+        }
         warn!(
             "JWT bundles withdrawn: {reason}; bundle getters fail until a valid response \
              reauthorizes FetchJWTBundles"
         );
-    }
-
-    pub(super) fn notify_update(&self) {
-        let next = self.update_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let _prev = self.update_tx.send_replace(next);
     }
 }
 
@@ -1504,12 +1457,19 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
+    use tokio::sync::watch;
+    use tokio_util::sync::CancellationToken;
 
     fn updates_for_test(rx: watch::Receiver<u64>) -> JwtSourceUpdates {
         JwtSourceUpdates {
-            rx,
-            shutdown: CancellationToken::new(),
+            updates: UpdateReceiver::new(rx, Arc::new(Lifecycle::default())),
         }
+    }
+
+    /// Publishes the current state again, as a new update.
+    fn publish_again(source: &JwtSource) {
+        let current = source.inner.published.load().as_ref().clone();
+        assert!(source.inner.published.publish(current, true));
     }
 
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
@@ -1856,9 +1816,8 @@ mod tests {
 
     #[tokio::test]
     async fn build_with_initial_sync_timeout_does_not_eagerly_create_jwt_client() {
-        let (update_tx, _update_rx) = watch::channel(0u64);
-        let cancel = CancellationToken::new();
-        let shutdown_guard = Arc::new(SourceOwner::new(cancel.clone()));
+        let lifecycle = Arc::new(Lifecycle::default());
+        let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
         let make_client: ClientFactory = Arc::new(|| {
             Box::pin(async {
                 std::future::pending::<Result<WorkloadApiClient, WorkloadApiError>>().await
@@ -1880,9 +1839,8 @@ mod tests {
                     limits: ResourceLimits::default(),
                     metrics: None,
                     shutdown_timeout: Some(Duration::from_millis(10)),
-                    cancel,
+                    lifecycle,
                     shutdown_guard,
-                    update_tx,
                 },
                 async { Ok::<_, JwtSourceError>(create_test_bundle_set()) },
             ),
@@ -1982,7 +1940,7 @@ mod tests {
             None,
         );
 
-        source.inner.notify_update();
+        publish_again(&source);
 
         let mut updates = source.updated();
         assert_eq!(updates.last(), 1);
@@ -1993,7 +1951,7 @@ mod tests {
             "new subscribers should wait for updates after subscription"
         );
 
-        source.inner.notify_update();
+        publish_again(&source);
         assert_eq!(updates.changed().await.unwrap(), 2);
     }
 
@@ -2059,17 +2017,17 @@ mod tests {
         assert_eq!(updates.changed().await.unwrap(), 5);
     }
 
-    /// With no `updated()` / `watch` subscribers yet, `notify_update` must still advance the
+    /// With no `updated()` / `watch` subscribers yet, a publication must still advance the
     /// shared sequence; the first `updated()` should observe that value.
     #[test]
-    fn test_notify_update_sequence_before_first_subscriber() {
+    fn test_publication_advances_sequence_before_first_subscriber() {
         let source = JwtSource::new_for_test(
             create_test_bundle_set(),
             ReconnectConfig::default(),
             ResourceLimits::default(),
             None,
         );
-        source.inner.notify_update();
+        publish_again(&source);
         let updates = source.updated();
         assert_eq!(updates.last(), 1);
     }
@@ -2137,8 +2095,8 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        source.inner.notify_update();
-        source.inner.cancel.cancel();
+        publish_again(&source);
+        source.inner.published.lifecycle().close();
 
         assert_eq!(updates.changed().await.unwrap(), 1);
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
@@ -2175,9 +2133,9 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        source.inner.notify_update();
+        publish_again(&source);
         drop(source);
-        assert!(updates.rx.has_changed().is_err(), "the sender is gone");
+        assert!(updates.updates.sender_is_gone(), "the sender is gone");
 
         assert_eq!(updates.last(), 1);
         assert_eq!(updates.changed().await.unwrap(), 1);
@@ -2197,15 +2155,13 @@ mod tests {
         );
         let mut updates = source.updated();
 
-        // `changed` found nothing unseen; the source then publishes sequence 1 and closes.
-        let result = updates
-            .changed_with(|| {
-                source.inner.notify_update();
-                source.inner.cancel.cancel();
-            })
-            .await;
+        // `changed` found the source open; the source then publishes sequence 1 and closes.
+        let result = updates.updates.next_unseen(|| {
+            publish_again(&source);
+            source.inner.published.lifecycle().close();
+        });
 
-        assert_eq!(result.unwrap(), 1);
+        assert_eq!(result, Some(Ok(1)));
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
             .await
             .expect("changed should return closed after the final update is observed");
@@ -2243,9 +2199,8 @@ mod tests {
         // Publish revision 1 and close the source after `state` loaded revision 0.
         let state = source.observe(|| {
             source.inner.withdraw(&WorkloadApiError::NoIdentityIssued);
-            source.inner.closed.store(true, Ordering::Release);
-            source.inner.cancel.cancel();
-            source.inner.closed.load(Ordering::Acquire) || source.inner.cancel.is_cancelled()
+            source.inner.published.lifecycle().close();
+            source.inner.is_closed()
         });
 
         assert!(state.is_closed());
@@ -2263,7 +2218,7 @@ mod tests {
         );
         let clone = source.clone();
         let task_inner = Arc::clone(&source.inner);
-        let token = task_inner.cancel.clone();
+        let token = task_inner.published.lifecycle().token().clone();
         let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
 
         tokio::spawn(async move {
@@ -2274,7 +2229,7 @@ mod tests {
 
         drop(source);
         // One public handle still holds the shutdown guard, so cancellation must not fire yet.
-        assert!(!clone.inner.cancel.is_cancelled());
+        assert!(!clone.inner.published.lifecycle().token().is_cancelled());
 
         drop(clone);
         tokio::time::timeout(Duration::from_secs(1), stopped_rx)
@@ -2404,7 +2359,7 @@ mod tests {
         let _guard = supervisor_running_guard_for_test(&source);
 
         assert!(source.is_healthy());
-        source.inner.cancel.cancel();
+        source.inner.published.lifecycle().close();
         assert!(!source.is_healthy());
     }
 
@@ -2792,7 +2747,7 @@ mod tests {
         assert_eq!(state.revision(), 1);
         assert_eq!(state.consecutive_rejections(), 1);
         assert!(state.bundles.is_empty());
-        source.inner.cancel.cancel();
+        source.inner.published.lifecycle().close();
         assert!(source.state().is_closed());
         source.state().bundle_set().unwrap_err();
     }
@@ -3162,6 +3117,111 @@ mod tests {
         assert_eq!(state.consecutive_rejections(), 0);
         assert_eq!(state.revision(), 0);
         assert_eq!(source.updated().last(), 0);
+    }
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+
+    type Source = JwtSource;
+    type SourceError = JwtSourceError;
+    type Updates = JwtSourceUpdates;
+    type Writer = fn(&Inner);
+
+    fn bundles(kid: &str) -> Arc<JwtBundleSet> {
+        let jwks = format!(
+            r#"{{"keys":[{{"kid":"{kid}","kty":"EC","crv":"P-256","x":"unused","y":"unused"}}]}}"#
+        );
+        let mut bundles = JwtBundleSet::new();
+        bundles.add_bundle(
+            JwtBundle::from_jwt_authorities(
+                TrustDomain::new("example.org").unwrap(),
+                jwks.as_bytes(),
+            )
+            .unwrap(),
+        );
+        Arc::new(bundles)
+    }
+
+    fn new_source(metrics: Option<Arc<dyn MetricsRecorder>>) -> Source {
+        Source::new_for_test(
+            bundles("initial"),
+            ReconnectConfig::default(),
+            ResourceLimits::default(),
+            metrics,
+        )
+    }
+
+    const ROTATE: Writer = |inner| {
+        let _result = inner.apply_update(bundles("rotated")).unwrap();
+    };
+
+    /// What the supervisor writes. Each writer advances the revision by one, except the
+    /// rejection, which changes only the diagnostics.
+    const WRITERS: [(&str, Writer); 4] = [
+        ("rotation", ROTATE),
+        ("empty bundles", |inner| {
+            let _dropped = inner.reject_empty_bundles(None);
+        }),
+        ("withdrawal", |inner| {
+            inner.withdraw(&WorkloadApiError::NoIdentityIssued);
+        }),
+        ("rejection", |inner| {
+            inner.publish_rejection(JwtUpdateRejection::InvalidBundle);
+        }),
+    ];
+
+    /// Everything a state holds, except whether the source is closed.
+    fn material(state: &JwtSourceState) -> impl PartialEq + Debug + use<> {
+        (
+            state.revision,
+            Arc::as_ptr(&state.bundles) as usize,
+            state.withdrawal.is_some(),
+            state.last_rejection,
+            state.consecutive_rejections,
+        )
+    }
+
+    fn stored(inner: &Inner) -> Arc<JwtSourceState> {
+        inner.published.load()
+    }
+
+    /// Stores revision 1 as an update does, up to waking the subscribers.
+    fn store_unnotified(inner: &Inner) {
+        let mut next = stored(inner).as_ref().clone();
+        next.revision += 1;
+        assert!(inner.published.store(next, true));
+    }
+
+    fn notify(inner: &Inner) {
+        inner.published.wake_subscribers();
+    }
+
+    include!("../workload_api/source_closure_tests.rs");
+
+    /// The source closes after the update passed every check and before it is stored.
+    #[test]
+    fn an_update_caught_before_its_store_by_the_closure_is_discarded() {
+        for closer in CLOSERS {
+            let context = format!("{closer:?}");
+            let metrics = Arc::new(UpdateCount::default());
+            let source = new_source(Some(Arc::<UpdateCount>::clone(&metrics)));
+            let inner = Arc::clone(&source.inner);
+            let mut updates = source.updated();
+            let before = material(&stored(&inner));
+
+            let _result = inner
+                .apply_update_with(bundles("rotated"), || {
+                    let _source = closer.close(source);
+                    assert_closed(&mut updates, &context);
+                })
+                .unwrap();
+
+            assert_eq!(material(&stored(&inner)), before, "{context}");
+            assert_closed(&mut updates, &context);
+            assert_eq!(metrics.get(), 0, "{context}");
+        }
     }
 }
 

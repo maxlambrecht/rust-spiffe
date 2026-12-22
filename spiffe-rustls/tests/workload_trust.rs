@@ -421,6 +421,25 @@ mod probes {
                 assert_eq!(status.current().applied_revision(), revision);
             }
         }
+        /// Waits until the TLS material watchers have stopped. Doesn't call `current()`,
+        /// which reports the closure on its own and converts what a watcher hasn't.
+        async fn watchers_stopped(&mut self) {
+            for status in [&mut self.client_status, &mut self.server_status] {
+                let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Err(error) = status.changed().await {
+                            break error;
+                        }
+                    }
+                })
+                .await
+                .expect("the TLS material watcher must stop");
+                assert!(
+                    matches!(stopped, spiffe_rustls::Error::SourceClosed),
+                    "{stopped:?}"
+                );
+            }
+        }
         async fn terminated(&mut self) {
             for status in [&mut self.client_status, &mut self.server_status] {
                 tokio::time::timeout(Duration::from_secs(5), async {
@@ -2096,12 +2115,14 @@ mod probes {
         fn pick_svid(&self, svids: &[Arc<spiffe::X509Svid>]) -> Option<usize> {
             if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 let _sent = self.entered.send(());
+                // Lets other tasks run on this worker, also the ones the source just woke.
                 // Returns early when the test drops its sender.
-                let _released = self
-                    .release
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(10));
+                let _released = tokio::task::block_in_place(|| {
+                    self.release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                });
             }
             let picked = (self.pick)(svids);
             // Counted once the call can no longer pause.
@@ -2391,5 +2412,166 @@ mod probes {
         presents(&configs, OTHER);
         source.shutdown().await.unwrap();
         server.abort();
+    }
+
+    /// Requests the source's closure without waiting for its supervisor, which may be
+    /// paused in a picker.
+    fn close(source: &spiffe::X509Source) {
+        use std::future::Future as _;
+        let shutdown = std::pin::pin!(source.shutdown());
+        assert!(shutdown
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending());
+        assert!(source.state().is_closed());
+    }
+
+    const POLICIES: [spiffe_rustls::TerminalSourcePolicy; 2] = [
+        spiffe_rustls::TerminalSourcePolicy::RetainFinal,
+        spiffe_rustls::TerminalSourcePolicy::FailClosed,
+    ];
+
+    // The picker blocks the worker running the source supervisor; the test runs on
+    // another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_selection_made_after_the_source_closed_does_not_block_retained_material() {
+        // Each update publishes revision 1 before the picker runs: with A still selected,
+        // or with no selection if A is gone from it.
+        let mut adds_other = response(A, KA, &[CA, CB].concat(), "", false);
+        adds_other.svids.push(
+            response(OTHER, KB, &[CA, CB].concat(), "", false)
+                .svids
+                .remove(0),
+        );
+        for policy in POLICIES {
+            for (update, final_svid) in [
+                (adds_other.clone(), Some(A)),
+                (response(B, KB, CB, "", false), None),
+            ] {
+                let context = format!("{policy:?}, final SVID: {}", final_svid.is_some());
+                let (source, tx, mut metrics, mut pause, server) =
+                    pausing_source(response(A, KA, CA, "", false), |svids| {
+                        svids.len().checked_sub(1)
+                    })
+                    .await;
+                let mut configs = Configs::new(&source, policy);
+                configs.accept(A, KA);
+                let mut updates = source.updated();
+                pause.arm();
+                let _previous = tx.send_replace(Ok(update));
+                pause.entered().await;
+                assert_eq!(updates.changed().await.unwrap(), 1);
+                close(&source);
+                assert!(matches!(
+                    updates.changed().await,
+                    Err(spiffe::x509_source::X509SourceError::Closed)
+                ));
+                // The watchers stop at the closure, while the picker still runs.
+                configs.watchers_stopped().await;
+                pause.release();
+                source.shutdown().await.unwrap();
+
+                let mut violations = Vec::new();
+                let state = source.state();
+                if state.revision() != 1 {
+                    violations.push(format!("the source is at revision {}", state.revision()));
+                }
+                if !matches!(
+                    updates.changed().await,
+                    Err(spiffe::x509_source::X509SourceError::Closed)
+                ) {
+                    violations.push("changed() returned an update after Closed".into());
+                }
+                // For the material published before the picker ran.
+                let recorded = std::iter::from_fn(|| metrics.try_recv().ok())
+                    .filter(|event| *event == "update")
+                    .count();
+                if recorded != 1 {
+                    violations.push(format!("{recorded} updates were recorded"));
+                }
+                let retained = policy == spiffe_rustls::TerminalSourcePolicy::RetainFinal;
+                for status in [&configs.client_status, &configs.server_status] {
+                    let status = status.current();
+                    let expected = match (status.error(), final_svid) {
+                        (None, Some(_)) => retained,
+                        (Some(spiffe_rustls::Error::SourceClosed), Some(_)) => !retained,
+                        (
+                            Some(spiffe_rustls::Error::Source(
+                                spiffe::x509_source::X509SourceError::NoSuitableSvid,
+                            )),
+                            None,
+                        ) => true,
+                        _ => false,
+                    };
+                    if !expected {
+                        violations.push(format!("unexpected status: {status:?}"));
+                    }
+                }
+                assert!(violations.is_empty(), "{context}: {violations:#?}");
+                match final_svid.filter(|_| retained) {
+                    Some(svid) => presents(&configs, svid),
+                    None => configs.reject(A, KA),
+                }
+                server.abort();
+            }
+        }
+    }
+
+    // The watchers don't run until the source has closed, so they find the rotation and
+    // the closure together. An update in progress when the source closes can't be placed
+    // from here without a picker: the unit tests of `spiffe` cover it.
+    #[tokio::test]
+    async fn watchers_behind_the_closure_settle_on_the_final_revision() {
+        let rotation = || Ok(response(OTHER, KB, &[CA, CB].concat(), "", false));
+        for rotation_first in [true, false] {
+            for policy in POLICIES {
+                let (source, tx, _metrics, server) =
+                    source(response(A, KA, &[CA, CB].concat(), "", false), false).await;
+                let watchers = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap();
+                let mut configs = {
+                    let _entered = watchers.enter();
+                    Configs::new(&source, policy)
+                };
+                let mut updates = source.updated();
+                if rotation_first {
+                    let _previous = tx.send_replace(rotation());
+                    assert_eq!(updates.changed().await.unwrap(), 1);
+                    source.shutdown().await.unwrap();
+                } else {
+                    source.shutdown().await.unwrap();
+                    let _previous = tx.send_replace(rotation());
+                }
+
+                // A watcher that ignores the closure can keep its runtime from ever firing
+                // the timeout in `watchers_stopped`, so this runtime bounds the wait too.
+                // On a thread of its own: a runtime waits for its blocking tasks on drop.
+                let (stopped_tx, stopped) = tokio::sync::oneshot::channel();
+                let _detached = std::thread::spawn(move || {
+                    watchers.block_on(configs.watchers_stopped());
+                    let _sent = stopped_tx.send((configs, watchers));
+                });
+                let (configs, watchers) = tokio::time::timeout(Duration::from_secs(15), stopped)
+                    .await
+                    .expect("the TLS material watchers must stop, not occupy their runtime")
+                    .expect("the TLS material watchers must stop");
+
+                let context = format!("{policy:?}, rotation first: {rotation_first}");
+                let (revision, svid) = if rotation_first { (1, OTHER) } else { (0, A) };
+                assert_eq!(source.state().revision(), revision, "{context}");
+                for status in [&configs.client_status, &configs.server_status] {
+                    let status = status.current();
+                    assert_eq!(status.source_revision(), revision, "{context}");
+                    assert_eq!(status.applied_revision(), revision, "{context}");
+                }
+                match policy {
+                    spiffe_rustls::TerminalSourcePolicy::RetainFinal => presents(&configs, svid),
+                    _ => configs.reject(A, KA),
+                }
+                watchers.shutdown_background();
+                server.abort();
+            }
+        }
     }
 }

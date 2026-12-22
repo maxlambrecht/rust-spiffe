@@ -528,6 +528,8 @@ impl Inner {
 
             match item {
                 Some(Ok(bundle_set)) => match self.apply_update(Arc::new(bundle_set)) {
+                    // The source has closed; the loop ends at its next iteration.
+                    Ok(ApplyUpdateResult::Discarded) => {}
                     Ok(result) => {
                         let applied = result == ApplyUpdateResult::Applied;
                         log.update_accepted(MATERIAL, applied);
