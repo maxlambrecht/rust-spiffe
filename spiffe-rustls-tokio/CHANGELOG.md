@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.0] - 2026-12-22
 
 Upgrading from 0.7: see the [`spiffe-rustls` 0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md#9-spiffe-rustls-tokio-08).
 
@@ -8,6 +8,7 @@ From this release on, the crates follow the [stability and versioning policy](..
 
 ### Breaking changes
 
+- Requires `spiffe` 0.20. `PeerIdentity` exposes `spiffe::SpiffeId`, so use it from `spiffe` 0.20.
 - `TlsAcceptor::accept`, `TlsConnector::connect` and `TlsConnector::connect_addr` return `Error::Rustls` when rustls rejects the handshake, for example a failed peer verification or authorization, instead of `Error::Io` with kind `InvalidData`. Transport failures still return `Error::Io`. With `spiffe-rustls` 0.12, a peer rejected as an X.509-SVID or for its SPIFFE ID is `Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::Other(_)))`, a path that does not validate is rustls's own variant, such as `InvalidCertificate(CertificateError::UnknownIssuer)`, and the peer gets `AlertReceived(_)` when it reads the alert; see [Handshake errors](https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors) in the `spiffe_rustls::Error` docs.
 - `TlsAcceptor::accept` and `TlsConnector::connect` are generic over `IO: AsyncRead + AsyncWrite + Unpin` and return `tokio_rustls` streams over `IO`. Calls that pass a `tokio::net::TcpStream` compile unchanged. Migration: if the stream type was inferred from the old `TcpStream` parameter, state it, and convert a `std::net::TcpStream` with `tokio::net::TcpStream::from_std` instead of `try_into()`.
 - `TlsConnector::connect_addr` takes `(server_name, addr)` instead of `(addr, server_name)`, and `addr` is any `tokio::net::ToSocketAddrs`, such as `"host:port"`. Migration: swap the arguments; a call in the old order doesn't compile. Pass the address string directly instead of `"...".parse()?`.
