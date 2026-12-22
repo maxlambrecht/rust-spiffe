@@ -22,9 +22,9 @@ mod tests {
 
     const MANIFEST: &[u8] = include_bytes!("testdata/spiffe-conformance/spiffe-id.json");
     const MANIFEST_SHA256: &str =
-        "068e474d0901682625f04189841bacad23ae6fe3afd2ab0df40d40c6c73d4415";
-    const CASES: usize = 58;
-    const SCORED_CASES: usize = 54;
+        "b9ee0a4bc92e4943dcadfadfa8dc1acde39a0590810de71d82f6f256984111e3";
+    const CASES: usize = 59;
+    const SCORED_CASES: usize = 55;
     const UNSCORED_CASES: usize = 4;
     /// Far longer than a parser needs, so that only a hang reaches it.
     const TIMEOUT: Duration = Duration::from_secs(5);
@@ -131,7 +131,7 @@ mod tests {
         }
 
         println!(
-            "spiffe-conformance v0.1.1 spiffe-id, operations parse_id and parse_trust_domain: \
+            "spiffe-conformance v0.2.0 spiffe-id, operations parse_id and parse_trust_domain: \
              {passed} of {} scored cases passed; {} unscored ({}); 0 unsupported",
             passed + failures.len(),
             unscored.len(),

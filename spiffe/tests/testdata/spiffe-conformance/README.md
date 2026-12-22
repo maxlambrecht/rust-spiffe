@@ -5,11 +5,11 @@
 | | |
 | --- | --- |
 | File | `spiffe-id.json`, an unmodified copy of `vectors/spiffe-id.json` |
-| Tag | `v0.1.1` |
-| Commit | `18e0bbeeba76769428726c81c0e18b3077ed0d6e` |
-| SHA-256 | `068e474d0901682625f04189841bacad23ae6fe3afd2ab0df40d40c6c73d4415` |
+| Tag | `v0.2.0` |
+| Commit | `a3dcf056ca52410303d2040abe2099cd084a26f5` |
+| SHA-256 | `b9ee0a4bc92e4943dcadfadfa8dc1acde39a0590810de71d82f6f256984111e3` |
 | License | Apache-2.0 |
 
 [`spiffe_id_conformance.rs`](../../spiffe_id_conformance.rs) runs the cases. Passing them covers only what this corpus version tests; it doesn't establish compliance with the SPIFFE specifications.
 
-To move to another tag, follow the corpus [integration guide](https://github.com/maxlambrecht/spiffe-conformance/blob/v0.1.1/docs/integration.md#upgrade-to-a-new-tag), then update this table and the digest and counts in the test.
+To move to another tag, follow the corpus [integration guide](https://github.com/maxlambrecht/spiffe-conformance/blob/v0.2.0/docs/integration.md#upgrade-to-a-new-tag), then update this table and the digest and counts in the test.

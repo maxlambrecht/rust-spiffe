@@ -982,6 +982,23 @@
       "note": "'\u00e9' is a letter but isn't ASCII. The allowed characters are ASCII: \u00a72.2 lists them as [a-zA-Z0-9.-_], and \u00a72.3 notes that RFC 3986 permits only ASCII."
     },
     {
+      "id": "V-SID-067",
+      "operation": "parse_id",
+      "input": "spiffe://example.org/x@y",
+      "expected": "reject",
+      "error_category": [
+        "path_char"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "2.2",
+          "text": "Individual path segments MUST contain only letters, numbers, dots, dashes, and underscores ([a-zA-Z0-9.-_])."
+        }
+      ],
+      "rule": "'@' in a path segment, which RFC 3986 allows in a path"
+    },
+    {
       "id": "V-SID-080",
       "operation": "parse_id",
       "input": "SPIFFE://example.org/x",
