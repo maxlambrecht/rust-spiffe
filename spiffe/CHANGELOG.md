@@ -6,6 +6,10 @@
 
 - `JwtSource::shutdown()` and `shutdown_with_timeout()` drop the source's cached JWT-SVID client, so its connection to the Workload API closes while other handles to the source are still alive; a fetch in progress keeps its client until it returns. Before, the connection stayed open until the last handle dropped, and a fetch that was creating a client when shutdown started cached it afterwards; that fetch now returns `JwtSourceError::Closed`. With a custom `client_factory`, the source only drops its references to the clients it got, and keeps the factory, and anything it captures, until the last handle drops.
 
+### Security
+
+- Hardening: `WorkloadApiClient::validate_jwt_token` rejects a token over the parser's encoded [size limits](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#input-size-limits) (176,130 bytes for the whole token) before calling the Workload API. Before, the token was sent to the agent and always rejected afterwards, so no accepted token is affected. The call now fails with `WorkloadApiError::JwtSvid`, holding `JwtSvidError::InvalidJwtFormat`, or `InvalidBase64` for an oversized header or claims segment; before, it could also fail with the agent's rejection or a transport error.
+
 ## [0.20.0] - 2026-12-22
 
 Upgrading from 0.19: see the [migration guide](../docs/migration-spiffe-0.20.md).

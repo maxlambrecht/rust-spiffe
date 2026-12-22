@@ -60,6 +60,7 @@ struct Responses {
     jwt_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Each JWT-SVID request the server received, in order.
     jwt_request_log: std::sync::Arc<std::sync::Mutex<Vec<JwtsvidRequest>>>,
+    validation_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
@@ -93,6 +94,9 @@ async fn client(responses: Responses) -> (WorkloadApiClient, Server) {
                     streaming::<JwtBundlesRequest, _>(req, responses.jwt_bundles).await
                 }
                 "/SpiffeWorkloadAPI/ValidateJWTSVID" => {
+                    responses
+                        .validation_requests
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     unary::<ValidateJwtsvidRequest, _>(req, responses.validation.unwrap()).await
                 }
                 path => panic!("unexpected RPC {path}"),
@@ -2027,6 +2031,125 @@ async fn validate_jwt_accepts_token_already_valid_or_without_not_before() {
             crate::JwtSvid::parse_insecure(&token).unwrap(),
             "{extra}"
         );
+    }
+}
+
+// The agent would accept every token here, so only the client's own size check can
+// keep an oversized one from being sent. The error is the parser's for the same token.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_rejects_oversized_token_before_the_request() {
+    use crate::JwtSvidError;
+    let responses = Responses {
+        validation: Some(Ok(validation())),
+        ..Default::default()
+    };
+    let requests = std::sync::Arc::clone(&responses.validation_requests);
+    let (client, _server) = client(responses).await;
+
+    let segment = |len: usize| "A".repeat(len);
+    let small = token();
+    let (signed, _) = small.rsplit_once('.').unwrap();
+    let (header, claims) = signed.split_once('.').unwrap();
+    for (name, token) in [
+        ("200,000 bytes", segment(200_000)),
+        (
+            "compact token one byte over",
+            format!("{}.{}.{}", segment(87_382), segment(87_381), segment(1_366)),
+        ),
+        ("signature", format!("{header}.{claims}.{}", segment(1_367))),
+    ] {
+        let result = client.validate_jwt_token("receiver", &token).await;
+        assert_no_token(&result, &token);
+        assert!(
+            matches!(
+                result,
+                Err(WorkloadApiError::JwtSvid(JwtSvidError::InvalidJwtFormat))
+            ),
+            "{name}: {result:?}"
+        );
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "{name}"
+        );
+    }
+    for (name, token) in [
+        ("header", format!("{}.{claims}.sig", segment(87_382))),
+        ("claims", format!("{header}.{}.sig", segment(87_382))),
+    ] {
+        let result = client.validate_jwt_token("receiver", &token).await;
+        assert_no_token(&result, &token);
+        assert!(
+            matches!(
+                result,
+                Err(WorkloadApiError::JwtSvid(JwtSvidError::InvalidBase64))
+            ),
+            "{name}: {result:?}"
+        );
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "{name}"
+        );
+    }
+}
+
+// Only size is checked before the request: a token at the limits reaches the agent,
+// and so does a small malformed one, whose rejection stays the agent's.
+#[cfg(feature = "jwt")]
+#[tokio::test]
+async fn validate_jwt_sends_token_within_size_limits() {
+    use base64ct::{Base64UrlUnpadded, Encoding as _};
+    let sent = async |validation, token: &str| {
+        let responses = Responses {
+            validation: Some(validation),
+            ..Default::default()
+        };
+        let requests = std::sync::Arc::clone(&responses.validation_requests);
+        let (client, _server) = client(responses).await;
+        let result = client.validate_jwt_token("receiver", token).await;
+        (result, requests.load(std::sync::atomic::Ordering::SeqCst))
+    };
+
+    // The largest header and claims that decode, and the largest signature.
+    let segment =
+        |json: &str| Base64UrlUnpadded::encode_string(format!("{json:<65535}").as_bytes());
+    let largest = format!(
+        "{}.{}.{}",
+        segment(r#"{"alg":"ES256","kid":"k1"}"#),
+        segment(&claims_with("")),
+        "A".repeat(1_366)
+    );
+    let (result, requests) = sent(Ok(validation()), &largest).await;
+    assert_eq!(
+        result.unwrap(),
+        crate::JwtSvid::parse_insecure(&largest).unwrap()
+    );
+    assert_eq!(requests, 1);
+
+    // Every limit met exactly. A segment of 87,381 characters is not valid base64url,
+    // so the parse after the request fails.
+    let json_segment = "A".repeat(87_381);
+    let at_limit = format!("{json_segment}.{json_segment}.{}", "A".repeat(1_366));
+    assert_eq!(at_limit.len(), 176_130);
+    let (result, requests) = sent(Ok(validation()), &at_limit).await;
+    assert!(matches!(
+        result,
+        Err(WorkloadApiError::JwtSvid(
+            crate::JwtSvidError::InvalidBase64
+        ))
+    ));
+    assert_eq!(requests, 1);
+
+    for malformed in ["", "not a token", "a.b", "a.b.c.d", "!.!.!"] {
+        let denied = Err(tonic::Status::permission_denied("denied"));
+        let (result, requests) = sent(denied, malformed).await;
+        assert!(
+            matches!(&result, Err(WorkloadApiError::PermissionDenied(message)) if message == "denied"),
+            "{malformed:?}: {result:?}"
+        );
+        assert_eq!(requests, 1, "{malformed:?}");
     }
 }
 

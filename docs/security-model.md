@@ -219,7 +219,8 @@ anchor is outside the protection this library can provide.
   unchecked raw-token fetch; the bearer token is `JwtSvid::token` on a checked
   result. spire-api's delegated `fetch_jwt_svids` applies the same audience
   rule (it takes no SPIFFE ID).
-- `validate_jwt_token` checks the agent's `ValidateJWTSVID` answer instead of
+- `validate_jwt_token` rejects a token over the parser's encoded size limits
+  without sending it, and checks the agent's `ValidateJWTSVID` answer instead of
   trusting it. After the agent accepts the token, the token's `aud` must
   contain the requested audience (any other values are allowed, as for a
   receiver in go-spiffe and SPIRE), it must be within its validity window under
