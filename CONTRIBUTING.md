@@ -14,7 +14,9 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 - `make` (for running the test suite)
 - `protoc` (to build `spiffe-rustls-grpc-examples`, which `make lint`, `make examples`
   and `make all` include)
-- SPIRE agent (for integration tests)
+- A C compiler (to build `aws-lc-rs`) and Perl (to build the OpenSSL that `spiffe`'s
+  tests use)
+- Linux x86_64, for the [integration tests](#integration-tests) only
 
 ### Getting Started
 
@@ -36,7 +38,7 @@ make all
 # Run CI checks locally: everything CI runs except loom, fuzz-check and examples
 make ci
 
-# Run integration tests (requires SPIRE setup)
+# Run integration tests (requires the SPIRE setup in "Integration Tests" below)
 make integration-tests
 
 # Before releasing one published crate from a clean commit
@@ -74,13 +76,48 @@ make spire-api
 
 ### Integration Tests
 
-Integration tests require a running SPIRE agent. See
-`.github/workflows/scripts/run-spire.sh` for setup instructions.
+Integration tests need two federated SPIRE deployments, which
+`.github/workflows/scripts/run-spire.sh` sets up on Linux x86_64. On other
+platforms, rely on your pull request's CI, which runs these tests.
+
+The script is written for CI. Run it in a disposable virtual machine or container,
+because it:
+
+- kills every process whose command line contains `spire-server run` or
+  `spire-agent run`, not only its own
+- deletes `/tmp/spire-server`, `/tmp/spire-server-federated`, `/tmp/spire-agent` and
+  `/tmp/spire-agent-federated`
+- downloads SPIRE from GitHub and unpacks it into `spire-1.16.0/` in the current
+  directory
+- leaves two SPIRE servers and two agents running
+
+`--yes` accepts this. Without it, the script changes nothing and exits. The scripts
+need `curl`, `pkill` and `killall`.
+
+From the repository root, run the script and the tests as the same user, because the
+registration entries match its user ID:
 
 ```bash
-# Run all integration tests
+.github/workflows/scripts/run-spire.sh --yes
+
+export SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock
+export SPIFFE_ENDPOINT_SOCKET_FEDERATED=unix:/tmp/spire-agent-federated/public/api.sock
+export SPIRE_ADMIN_ENDPOINT_SOCKET=unix:/tmp/spire-agent/admin/api.sock
+
 make integration-tests
 ```
+
+To clean up on the same machine, kill every `spire-server` and `spire-agent` process,
+again not only the script's own, then delete the files left behind:
+
+```bash
+.github/workflows/scripts/cleanup-spire.sh --yes &&
+  rm -rf spire-1.16.0 /tmp/spire-server /tmp/spire-server-federated \
+    /tmp/spire-agent /tmp/spire-agent-federated
+```
+
+The tests check exact trust domains, SPIFFE IDs, hints and SVID counts, so a SPIRE you
+already run works only if it's configured as the script does it.
 
 ### Fuzz Testing
 
@@ -140,9 +177,12 @@ increase the duration.
 
 1. **Fork and branch**: Create a feature branch from `main`
 2. **Make changes**: Follow code style guidelines
-3. **Test**: Ensure all tests pass (`make all`, or `make ci` for the CI checks)
-4. **Document**: Update README/docs if needed
-5. **Submit**: Open a PR with a clear description
+3. **Test**: Ensure all tests pass (`make all`, or `make ci` for the CI checks). For
+   documentation changes, run `make doc-check` and `make doc-test`
+4. **Document**: Update README/docs if needed. Add an entry to the crate's
+   `CHANGELOG.md` if its users can observe the change after upgrading
+5. **Submit**: Open a PR and fill in the
+   [template](.github/PULL_REQUEST_TEMPLATE.md)
 
 Reviews are done on a best-effort basis. Please allow time for feedback.
 
@@ -217,8 +257,9 @@ Pull requests are checked using automated CI, including:
 `make ci` runs these checks locally, with the full feature matrix where CI uses
 reduced test lanes. It leaves out `make loom`, `make fuzz-check` and
 `make examples`, which CI runs on their own: `loom` and `examples` in their own
-jobs, and `fuzz-check` in the lint job. `make ci` also needs a running SPIRE
-agent, the Rust 1.88 toolchain, `cargo-audit` and `cargo-deny`.
+jobs, and `fuzz-check` in the lint job. `make ci` also needs the
+[integration test setup](#integration-tests), the Rust 1.88 toolchain, `cargo-audit`
+and `cargo-deny`.
 
 Release checks additionally validate package contents and public API
 compatibility with `cargo-semver-checks`. They intentionally run at release time

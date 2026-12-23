@@ -42,8 +42,8 @@ After the release commit is the current `main` tip:
 ```sh
 git checkout main
 git pull --ff-only
-git tag -a spiffe-0.19.0 -m "spiffe 0.19.0"
-git push origin spiffe-0.19.0
+git tag -a spiffe-VERSION -m "spiffe VERSION"
+git push origin spiffe-VERSION
 ```
 
 Valid tag formats:

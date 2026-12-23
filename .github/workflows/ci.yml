@@ -298,14 +298,14 @@ jobs:
           cache-on-failure: true
 
       - name: Start SPIRE
-        run: .github/workflows/scripts/run-spire.sh
+        run: .github/workflows/scripts/run-spire.sh --yes
 
       - name: Run integration tests
         run: make integration-tests
 
       - name: Clean up SPIRE
         if: always()
-        run: .github/workflows/scripts/cleanup-spire.sh
+        run: .github/workflows/scripts/cleanup-spire.sh --yes
 
   audit:
     name: Dependency Audit (cargo-audit)
