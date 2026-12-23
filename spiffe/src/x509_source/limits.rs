@@ -35,7 +35,6 @@ pub(super) fn validate_limits(
 
     if let Some(max_bundle_der_bytes) = limits.max_bundle_der_bytes {
         for (_, bundle) in ctx.bundle_set().iter() {
-            // Definition: sum of DER bytes of all authority certificates in the bundle.
             let actual: usize = bundle
                 .authorities()
                 .iter()
@@ -55,19 +54,7 @@ pub(super) fn validate_limits(
     Ok(())
 }
 
-/// Validates initial context resource limits and records the metric if a limit is exceeded.
-///
-/// # Arguments
-///
-/// * `ctx` - The X.509 context to validate
-/// * `limits` - The resource limits to enforce
-/// * `metrics` - Optional metrics recorder for recording limit violations
-///
-/// # Returns
-///
-/// Returns `Ok(())` if all limits are satisfied, or `Err(X509SourceError::ResourceLimitExceeded)`
-/// if any limit is exceeded. When a limit is exceeded, the corresponding metric is recorded
-/// (e.g., `LimitMaxSvids`, `LimitMaxBundles`, `LimitMaxBundleDerBytes`).
+/// Validates the resource limits, and records the limit metric if one is exceeded.
 fn validate_limits_and_record_metric(
     ctx: &X509Context,
     limits: ResourceLimits,
@@ -84,10 +71,7 @@ fn validate_limits_and_record_metric(
     Ok(())
 }
 
-/// Maps a `LimitKind` to the corresponding `MetricsErrorKind` for limit violations.
-///
-/// This is the single authoritative mapping used throughout the codebase to ensure
-/// consistent metric recording for limit violations.
+/// The metrics kind of a limit violation.
 pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
     match kind {
         LimitKind::MaxSvids => MetricsErrorKind::LimitMaxSvids,
@@ -96,18 +80,14 @@ pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
     }
 }
 
-/// Selects an SVID from the context using the picker (if provided) or default selection.
+/// Selects an SVID with the picker, or the default one without a picker.
 ///
-/// This is the single authoritative function for SVID selection, ensuring consistent
-/// logic across validation, health checks, and SVID retrieval.
-///
-/// Returns `Some(Arc<X509Svid>)` if a valid SVID can be selected, `None` otherwise.
+/// This is the only place that selects, so initial validation and updates agree.
 pub(super) fn select_svid(
     ctx: &X509Context,
     picker: Option<&dyn SvidPicker>,
 ) -> Option<Arc<X509Svid>> {
     if let Some(p) = picker {
-        // Picker must return a valid index that maps to an actual SVID.
         p.pick_svid(ctx.svids())
             .and_then(|idx| ctx.svids().get(idx))
             .cloned()
@@ -130,10 +110,8 @@ pub(super) fn validate_context(
     metrics: Option<&dyn MetricsRecorder>,
     warn: bool,
 ) -> Result<Arc<X509Svid>, X509SourceError> {
-    // Validate limits and record specific limit metrics if exceeded.
     validate_limits_and_record_metric(ctx, limits, metrics)?;
 
-    // Ensure the context is usable for callers (picker or default can select).
     match select_svid(ctx, picker) {
         Some(svid) if selected_svid_is_not_expired(&svid) => Ok(svid),
         Some(svid) => {

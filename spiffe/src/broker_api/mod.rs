@@ -5,11 +5,10 @@
 //! Build one from a [`WorkloadPidReference`] or a [`KubernetesObjectReference`] with
 //! [`From`], which also sets the type URL that providers match.
 //!
-//! Each reference is valid only in a limited scope ([Broker API §3.1.2]). A PID reference is
-//! valid only on the node where the process runs. A Kubernetes object reference is valid
-//! only in the control plane that owns the object. The `From` conversions only pack the
-//! reference and cannot enforce that scope. The caller must send each reference only to a
-//! provider in its scope.
+//! Each reference is valid only in a limited scope ([Broker API §3.1.2]): a PID reference on
+//! the node where the process runs, and a Kubernetes object reference in the control plane
+//! that owns the object. The `From` conversions only pack the reference and cannot enforce
+//! that scope, so send each reference only to a provider in its scope.
 //!
 //! The [SPIFFE Broker Endpoint] requires mutual TLS with X509-SVIDs, so the generated client
 //! has no plaintext `connect` and the caller builds the [`tonic::transport::Channel`]. The
@@ -72,10 +71,9 @@ use tonic::metadata::{Ascii, MetadataKey, MetadataValue};
 
 /// Generated protobuf bindings for the SPIFFE Broker API.
 ///
-/// **This module contains generated code. Do not edit these files manually.**
-///
-/// Generated from `standards/brokerapi.proto` at spiffe/spiffe commit `69464c3`.
-/// Regenerate with: `cargo run -p xtask -- gen spiffe` from the repo root.
+/// Generated from `standards/brokerapi.proto` at spiffe/spiffe commit `69464c3`. Don't edit
+/// these files; regenerate them with `cargo run -p xtask -- gen spiffe` from the repository
+/// root.
 #[expect(
     clippy::allow_attributes_without_reason,
     clippy::derive_partial_eq_without_eq,

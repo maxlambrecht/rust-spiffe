@@ -20,7 +20,6 @@ pub(super) fn validate_limits(
 
     if let Some(max_bundle_jwks_bytes) = limits.max_bundle_jwks_bytes {
         for (_, bundle) in bundle_set.iter() {
-            // Definition: sum of JWKS bytes for all authorities in the bundle.
             let actual: usize = bundle
                 .jwt_authorities()
                 .map(|auth| auth.jwk_json().len())
@@ -39,19 +38,7 @@ pub(super) fn validate_limits(
     Ok(())
 }
 
-/// Validates initial bundle set resource limits and records the metric if a limit is exceeded.
-///
-/// # Arguments
-///
-/// * `bundle_set` - The JWT bundle set to validate
-/// * `limits` - The resource limits to enforce
-/// * `metrics` - Optional metrics recorder for recording limit violations
-///
-/// # Returns
-///
-/// Returns `Ok(())` if all limits are satisfied, or `Err(JwtSourceError::ResourceLimitExceeded)`
-/// if any limit is exceeded. When a limit is exceeded, the corresponding metric is recorded
-/// (e.g., `LimitMaxBundles`, `LimitMaxBundleJwksBytes`).
+/// Validates the resource limits, and records the limit metric if one is exceeded.
 fn validate_limits_and_record_metric(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,
@@ -68,10 +55,7 @@ fn validate_limits_and_record_metric(
     Ok(())
 }
 
-/// Maps a `LimitKind` to the corresponding `MetricsErrorKind` for limit violations.
-///
-/// This is the single authoritative mapping used throughout the codebase to ensure
-/// consistent metric recording for limit violations.
+/// The metrics kind of a limit violation.
 pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
     match kind {
         LimitKind::MaxBundles => MetricsErrorKind::LimitMaxBundles,
@@ -79,12 +63,10 @@ pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
     }
 }
 
-/// Validates the first JWT bundle set during initial synchronization.
+/// Validates the first JWT bundle set: it must not be empty or over a limit.
 ///
-/// It rejects an empty set and enforces the resource limits, recording the limit metric.
-/// Steady-state updates are admitted elsewhere: `Inner::apply_update` checks limits and
-/// publishes the rejection, and an empty bundle map or bundle value from the stream goes to
-/// `Inner::reject_empty_bundles`, which also drops the held bundles it replaces.
+/// Later updates go through `Inner::apply_update` and `Inner::reject_empty_bundles` instead,
+/// which publish the rejection.
 pub(super) fn validate_bundle_set(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,
@@ -97,7 +79,6 @@ pub(super) fn validate_bundle_set(
             },
         ));
     }
-    // Validate limits and record specific limit metrics if exceeded.
     validate_limits_and_record_metric(bundle_set, limits, metrics)?;
 
     Ok(())

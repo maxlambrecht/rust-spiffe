@@ -16,13 +16,10 @@ use time::OffsetDateTime;
 impl WorkloadApiClient {
     /// Fetches the current set of JWT bundles from the SPIFFE Workload API.
     ///
-    /// This method establishes a streaming gRPC request to the Workload API
-    /// and returns the latest JWT bundle set received from the server.
-    ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the gRPC request fails, the stream
-    /// terminates unexpectedly, or an invalid response is received.
+    /// Returns a [`WorkloadApiError`] if the request fails, the stream ends before a message,
+    /// or the response is invalid.
     pub async fn fetch_jwt_bundles(&self) -> Result<JwtBundleSet, WorkloadApiError> {
         let request = JwtBundlesRequest::default();
 
@@ -37,27 +34,26 @@ impl WorkloadApiClient {
         Self::parse_jwt_bundle_set_from_grpc_response(response)
     }
 
-    /// Fetches a [`JwtSvid`] for the given audience, for the workload's default identity.
+    /// Fetches a [`JwtSvid`] for the given audience, for the workload's default identity: the
+    /// first one in the response.
     ///
-    /// The request asks for all identities the workload is entitled to, and this
-    /// method returns the first in response order. To ask for one identity, use
-    /// [`Self::fetch_jwt_svid_for`]. `JwtSource::fetch_jwt_svid` takes the same
-    /// arguments.
+    /// To ask for one identity, use [`Self::fetch_jwt_svid_for`].
     ///
-    /// Every entry in the response is parsed, and every value in every token's
-    /// `aud` must be one of the requested audiences. The tokens are parsed without
-    /// local signature verification.
+    /// The JWT-SVID fetch methods share these rules:
+    ///
+    /// - Every token in the response is checked, even when a method returns only one. It must
+    ///   parse, and every value in its `aud` must be one of the requested audiences.
+    /// - The tokens are parsed without verifying their signatures.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. An audience mismatch returns
-    /// [`WorkloadApiError::InvalidResponseField`].
-    ///
-    /// An empty `audience`, or one with an empty value, returns
-    /// [`WorkloadApiError::EmptyAudience`], and one with more than
-    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
-    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    /// - [`WorkloadApiError::EmptyAudience`] if `audience` is empty or holds an empty value,
+    ///   and [`WorkloadApiError::TooManyAudiences`] if it has more than
+    ///   [`MAX_JWT_AUDIENCE_COUNT`] values. No request is sent.
+    /// - [`WorkloadApiError::InvalidResponseField`] if a token's `aud` holds a value that was
+    ///   not requested.
+    /// - Another [`WorkloadApiError`] if the request fails, or the response is empty or
+    ///   invalid.
     ///
     /// # Examples
     ///
@@ -84,22 +80,13 @@ impl WorkloadApiClient {
 
     /// Fetches a [`JwtSvid`] for the given audience, for the identity `spiffe_id`.
     ///
-    /// The request asks for `spiffe_id` only. Every token's subject must match it,
-    /// and every value in every token's `aud` must be one of the requested
-    /// audiences. This method returns the first token in response order.
-    /// `JwtSource::fetch_jwt_svid_for` takes the same arguments. The tokens are
-    /// parsed without local signature verification.
+    /// The request names `spiffe_id`, and every token in the response must have it as its
+    /// subject. This returns the first one, under the rules of [`Self::fetch_jwt_svid`].
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. A subject or audience mismatch returns
+    /// Those of [`Self::fetch_jwt_svid`]. A token with another subject is also
     /// [`WorkloadApiError::InvalidResponseField`].
-    ///
-    /// An empty `audience`, or one with an empty value, returns
-    /// [`WorkloadApiError::EmptyAudience`], and one with more than
-    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
-    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
     ///
     /// # Examples
     ///
@@ -128,27 +115,15 @@ impl WorkloadApiClient {
             .await
     }
 
-    /// Fetches all JWT-SVIDs for the given audience, one for each identity the
-    /// workload is entitled to.
+    /// Fetches the JWT-SVIDs for the given audience, one for each identity the workload is
+    /// entitled to, in response order.
     ///
-    /// Each returned [`JwtSvid`] may include an optional **hint** (via [`JwtSvid::hint`])
-    /// that can be used to disambiguate which SVID to use.
-    ///
-    /// This method returns the full parsed list in response order. Every value in
-    /// every token's `aud` must be one of the requested audiences. To ask for one
-    /// identity, use [`Self::fetch_all_jwt_svids_for`]. The tokens are parsed
-    /// without local signature verification.
+    /// [`JwtSvid::hint`] can tell them apart. To ask for one identity, use
+    /// [`Self::fetch_all_jwt_svids_for`]. The rules of [`Self::fetch_jwt_svid`] apply.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. An audience mismatch returns
-    /// [`WorkloadApiError::InvalidResponseField`].
-    ///
-    /// An empty `audience`, or one with an empty value, returns
-    /// [`WorkloadApiError::EmptyAudience`], and one with more than
-    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
-    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    /// Those of [`Self::fetch_jwt_svid`].
     pub async fn fetch_all_jwt_svids<I>(
         &self,
         audience: I,
@@ -161,23 +136,16 @@ impl WorkloadApiClient {
             .await
     }
 
-    /// Fetches all JWT-SVIDs for the given audience whose identity is `spiffe_id`.
+    /// Fetches the JWT-SVIDs for the given audience whose identity is `spiffe_id`, in response
+    /// order.
     ///
-    /// The request asks for `spiffe_id` only. This method returns the full parsed
-    /// list in response order. Every token's subject must match `spiffe_id`, and
-    /// every value in every token's `aud` must be one of the requested audiences.
-    /// The tokens are parsed without local signature verification.
+    /// The request names `spiffe_id`, and every token in the response must have it as its
+    /// subject. The rules of [`Self::fetch_jwt_svid`] apply.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails or the Workload API
-    /// returns an invalid or empty response. A subject or audience mismatch returns
+    /// Those of [`Self::fetch_jwt_svid`]. A token with another subject is also
     /// [`WorkloadApiError::InvalidResponseField`].
-    ///
-    /// An empty `audience`, or one with an empty value, returns
-    /// [`WorkloadApiError::EmptyAudience`], and one with more than
-    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
-    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
     pub async fn fetch_all_jwt_svids_for<I>(
         &self,
         audience: I,
@@ -191,33 +159,22 @@ impl WorkloadApiClient {
             .await
     }
 
-    /// Fetches the JWT-SVID whose Workload API hint matches `hint`.
+    /// Fetches the first JWT-SVID, in response order, whose Workload API hint is `hint`.
     ///
-    /// Wrapper around [`WorkloadApiClient::fetch_all_jwt_svids`] that selects
-    /// the first parsed [`JwtSvid`] in response order with the requested hint.
+    /// The hint is metadata of the response, not part of the token.
     ///
-    /// The hint is **not** part of the JWT token; it is transport metadata provided by the SPIFFE
-    /// Workload API to help identify a specific SVID when multiple are available.
+    /// The result can be for any of the workload's identities: in SPIRE a hint is a label an
+    /// operator sets on a registration entry, and moving it to another entry changes the
+    /// identity this method returns, without an error. To pin the identity, use
+    /// [`Self::fetch_all_jwt_svids_for`] and select by [`JwtSvid::hint`], or compare
+    /// [`JwtSvid::spiffe_id`] with the one you expect.
     ///
-    /// The result can be for any of the workload's identities: in SPIRE a hint is
-    /// a label an operator sets on a registration entry, and moving it to another
-    /// entry changes the identity this method returns, without an error. To pin
-    /// the identity, use [`Self::fetch_all_jwt_svids_for`] and select by
-    /// [`JwtSvid::hint`], or compare [`JwtSvid::spiffe_id`] with the one you expect.
-    ///
-    /// Every value in every token's `aud` must be one of the requested audiences,
-    /// before hint selection.
+    /// The rules of [`Self::fetch_jwt_svid`] apply to every token, before the hint is matched.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the JWT-SVID request fails, the Workload API response is
-    /// invalid (including an audience mismatch), or no JWT-SVID with the requested
-    /// hint is found ([`WorkloadApiError::HintNotFound`]).
-    ///
-    /// An empty `audience`, or one with an empty value, returns
-    /// [`WorkloadApiError::EmptyAudience`], and one with more than
-    /// [`MAX_JWT_AUDIENCE_COUNT`] values returns
-    /// [`WorkloadApiError::TooManyAudiences`], without sending a request.
+    /// Those of [`Self::fetch_jwt_svid`], or [`WorkloadApiError::HintNotFound`] if no JWT-SVID
+    /// has the hint.
     pub async fn fetch_jwt_svid_by_hint<I>(
         &self,
         audience: I,
@@ -272,29 +229,26 @@ impl WorkloadApiClient {
 
     /// Validates a JWT-SVID token for the given audience and returns the parsed [`JwtSvid`].
     ///
-    /// A token over the encoded [input-size limits](crate::svid::jwt#input-size-limits)
-    /// is rejected without calling the Workload API. Any other token is sent,
-    /// even if it is malformed.
+    /// The Workload API endpoint verifies the token's signature against the workload's JWT
+    /// bundles. The rest of its answer is checked, not trusted: the response must carry the
+    /// required fields, and the token, parsed with [`JwtSvid::parse_insecure`], must:
     ///
-    /// The Workload API endpoint verifies the token's signature against the
-    /// workload's JWT bundles. Its answer is then checked, not trusted: after a
-    /// successful RPC, the response must carry the required fields, and the
-    /// token, parsed with [`JwtSvid::parse_insecure`], must:
-    ///
-    /// - have `audience` among the values of its `aud` claim (exact match,
-    ///   including case; other values are allowed),
-    /// - be valid now: its `exp` must be after the current time and a present
-    ///   `nbf` at or before it, read from one clock observation with no
-    ///   clock-skew leeway, as in offline verification. A present `nbf` must be
-    ///   a `NumericDate` offline verification accepts,
+    /// - have `audience` among the values of its `aud` claim (exact match, including case;
+    ///   other values are allowed),
+    /// - be valid now: its `exp` must be after the current time and a present `nbf` at or
+    ///   before it, read from one clock observation with no clock-skew leeway, as in offline
+    ///   verification. A present `nbf` must be a `NumericDate` offline verification accepts,
     /// - have the subject that the response's `spiffe_id` names.
     ///
-    /// The signature is left to the agent. Whether the token's SPIFFE ID may call
-    /// you is left to the caller: compare [`JwtSvid::spiffe_id`] with the IDs you
-    /// allow.
+    /// This doesn't decide whether the token's SPIFFE ID may call you: compare
+    /// [`JwtSvid::spiffe_id`] with the IDs you allow.
     ///
-    /// SPIRE accepts a token up to one minute after its `exp` or before its
-    /// `nbf`. This method rejects such a token.
+    /// A token over the encoded [input-size limits](crate::svid::jwt#input-size-limits) is
+    /// rejected without calling the Workload API. Any other token is sent, even if it is
+    /// malformed.
+    ///
+    /// SPIRE accepts a token up to one minute after its `exp` or before its `nbf`. This method
+    /// rejects such a token.
     ///
     /// # Errors
     ///
@@ -352,14 +306,13 @@ impl WorkloadApiClient {
     )]
     /// Streams JWT bundle set updates from the Workload API.
     ///
-    /// The stream ends when the server closes the connection. This stream does not
-    /// automatically reconnect; if you need resilience and automatic reconnection,
-    /// use [`crate::JwtSource`] or handle reconnection manually.
+    /// The stream ends when the server closes the connection, and doesn't reconnect;
+    /// [`crate::JwtSource`] does.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the Workload API stream cannot be
-    /// established or the initial request fails.
+    /// Returns a [`WorkloadApiError`] if the stream can't be opened. A message that can't be
+    /// received or parsed is an `Err` item.
     pub async fn stream_jwt_bundles(
         &self,
     ) -> Result<
@@ -481,9 +434,8 @@ impl WorkloadApiClient {
                 field: "JWTSVID.svid.sub",
             });
         }
-        // Every audience must have been requested, so the token cannot also be
-        // replayed to a receiver the caller did not name. Stricter than go-spiffe,
-        // which accepts any overlap.
+        // Every audience must have been requested, so the token cannot also be replayed to a
+        // receiver the caller did not name.
         if !svid
             .audience()
             .iter()
@@ -579,11 +531,10 @@ impl WorkloadApiClient {
         Ok(bundle_set)
     }
 
-    // The agent verified the signature. Its answer is checked like every other
-    // Workload API answer: go-spiffe re-parses the token with the audience and the
-    // clock after the RPC (`aud`, `exp` and `nbf`), and this does the same without
-    // go-spiffe's one-minute leeway, as offline verification does. go-spiffe ignores the response; here its
-    // required `spiffe_id` must also name the token's subject.
+    // The agent verified the signature. The rest of its answer is checked like every other
+    // Workload API answer: the token's `aud`, and its `exp` and `nbf` with the clock policy of
+    // offline verification, without leeway. The response's required `spiffe_id` must name the
+    // token's subject.
     pub(crate) fn check_validated_token(
         svid: &JwtSvid,
         not_before: Option<OffsetDateTime>,

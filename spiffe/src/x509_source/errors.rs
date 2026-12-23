@@ -9,39 +9,38 @@ use thiserror::Error;
 pub enum X509SourceError {
     /// Failed to retrieve or refresh X.509 material from the source.
     ///
-    /// During the initial synchronization performed by [`X509Source::new`](crate::X509Source::new)/
-    /// [`X509SourceBuilder::build`](crate::X509SourceBuilder::build), most underlying
-    /// [`WorkloadApiError`]s (e.g. transient connectivity failures, `NoIdentityIssued`)
-    /// are retried with backoff rather than surfaced immediately. Endpoint configuration,
-    /// fixed or from `SPIFFE_ENDPOINT_SOCKET`, is validated before synchronization. gRPC `INVALID_ARGUMENT` fails initial sync
-    /// immediately; an unsupported `FetchX509SVID` returns [`Self::UnsupportedRpc`].
-    /// Steady-state reconnects continue retrying after successful initial sync.
+    /// [`X509SourceBuilder::build`](crate::X509SourceBuilder::build) says which failures it
+    /// returns and which it retries. After construction, the source reconnects with backoff
+    /// whenever it can't open the stream, or the stream fails or ends.
     #[error("x509 source error: {0}")]
     Source(#[from] WorkloadApiError),
 
     /// The required `FetchX509SVID` RPC returned gRPC `UNIMPLEMENTED` during initial sync.
     ///
-    /// Includes failures in response headers or trailers before the first accepted
-    /// item. The original Workload API error, status code, and diagnostic cause are
-    /// retained. Correct the server/profile configuration and build a new source.
-    /// After successful initialization, this status continues to be retried.
+    /// This covers the status at any point before the first accepted response. The source
+    /// error is the original one, with its status code. Fix the agent's configuration and
+    /// build a new source. After construction, this status is retried instead.
     #[error("required Workload API RPC FetchX509SVID is unsupported during initial synchronization: {0}")]
     UnsupportedRpc(#[source] WorkloadApiError),
 
-    /// No SVID could be selected from the received context.
+    /// No usable SVID is selected.
     ///
-    /// This can occur when:
-    /// - The picker rejects all available SVIDs
-    /// - No default SVID is available and no picker is configured
-    /// - The selected SVID is expired or the local clock is unavailable
+    /// This happens when:
     ///
-    /// Initial synchronization requires a usable identity. Later complete updates
-    /// still replace trust bundles even when this error prevents identity acquisition.
-    /// If expiry is unexpected, check the host's clock for skew.
+    /// - the picker selected none of the SVIDs, or hasn't returned yet after an update that
+    ///   removed the selected one,
+    /// - there is no default SVID, or the selected SVID was removed, and no picker is
+    ///   configured, or
+    /// - the selected SVID is expired, or the local clock is unavailable. If the expiry is
+    ///   unexpected, check the host's clock for skew.
+    ///
+    /// During construction, this is retried. After it, trust bundles are still updated
+    /// meanwhile.
     #[error("no suitable svid found")]
     NoSuitableSvid,
 
-    /// The monitored material RPC denied permission. Recovery requires a valid complete response.
+    /// The agent denied permission for the X.509 material. Only a valid complete response
+    /// restores it.
     #[error("material withdrawn: {0}")]
     Withdrawn(#[source] std::sync::Arc<WorkloadApiError>),
 
@@ -52,12 +51,11 @@ pub enum X509SourceError {
     /// Initial synchronization did not complete within the configured
     /// [`X509SourceBuilder::initial_sync_timeout`](crate::X509SourceBuilder::initial_sync_timeout).
     ///
-    /// `last_error` is the latest recoverable failure seen before the timeout was
-    /// returned, or `None`. A poll after the deadline can still record a newer one.
-    /// Match the field to read it. A gRPC status in it is shown by its code only; read
-    /// the agent's text with [`GrpcStatusError::message`](crate::transport::error::GrpcStatusError::message).
+    /// `last_error` is the latest recoverable failure seen before the timeout was returned, or
+    /// `None`. Terminal failures are returned directly, without waiting for the deadline.
     ///
-    /// Terminal failures are returned directly, without waiting for the deadline.
+    /// A gRPC status in it is shown by its code only; read the agent's text with
+    /// [`GrpcStatusError::message`](crate::transport::error::GrpcStatusError::message).
     #[error("initial synchronization timed out{}", LastError::new(.last_error.as_deref()))]
     #[non_exhaustive]
     InitialSyncTimeout {
@@ -66,28 +64,11 @@ pub enum X509SourceError {
         last_error: Option<Box<Self>>,
     },
 
-    /// The workload API stream ended.
-    ///
-    /// This error occurs when the gRPC stream from the Workload API terminates
-    /// normally (returns `None`). This is distinct from `Source(WorkloadApiError)`,
-    /// which represents actual errors during stream operations.
-    ///
-    /// **When this occurs:**
-    /// - The stream reaches end-of-stream (normal termination)
-    /// - The connection is closed by the server
-    ///
-    /// **Not to be confused with:**
-    /// - `Source(WorkloadApiError::EmptyResponse)` - occurs when the API returns
-    ///   empty data, not when the stream ends
-    /// - `Source(WorkloadApiError::Transport(...))` - occurs for transport-level errors
+    /// The Workload API ended the stream without an error status.
     #[error("workload api stream ended")]
     StreamEnded,
 
-    /// Resource limit exceeded.
-    ///
-    /// This error indicates that a received X.509 context exceeds one of the configured
-    /// resource limits. The error includes the kind of limit, the configured limit, and
-    /// the actual value that exceeded it.
+    /// A received X.509 context exceeds one of the configured resource limits.
     #[error("resource limit exceeded: {kind} (limit={limit}, actual={actual})")]
     #[non_exhaustive]
     ResourceLimitExceeded {
@@ -99,11 +80,8 @@ pub enum X509SourceError {
         actual: usize,
     },
 
-    /// Shutdown timeout exceeded.
-    ///
-    /// Returned by `shutdown()` and `shutdown_with_timeout()` when the background
-    /// task does not complete within the grace period. The task has been aborted
-    /// and joined by the time this is returned.
+    /// The background task didn't end within the grace period of a shutdown. It has been
+    /// aborted and has ended by the time this is returned.
     #[error("shutdown timeout exceeded")]
     ShutdownTimeout,
 }
@@ -132,8 +110,6 @@ pub enum LimitKind {
 
 impl LimitKind {
     /// Returns a stable string representation of the limit kind.
-    ///
-    /// This is useful for error messages, metrics labels, and logging.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MaxSvids => "max_svids",
@@ -151,26 +127,13 @@ impl fmt::Display for LimitKind {
 
 /// Reason an X.509 response was rejected after initial synchronization.
 ///
-/// A rejected response keeps the held material, except after an empty SVID value. The
-/// Workload API says to report and discard a response whose mandatory field is empty (§4.5),
-/// and forbids keeping previously received values after an empty one (§4.4):
+/// Most rejections keep the held material. An empty SVID `bundle`, `x509_svid` or
+/// `x509_svid_key` also removes the material it may replace; see [empty
+/// values](crate::X509Source#empty-values).
 ///
-/// - An SVID with an empty `bundle` replaces with an empty one the held bundle of the trust
-///   domain of that SVID's leaf certificate and that of the trust domain its `spiffe_id`
-///   names, whether a held SVID is in it or it is only federated. If the leaf is not valid,
-///   the bundles of all held SVIDs' trust domains are emptied too.
-/// - An SVID with an empty `x509_svid` or `x509_svid_key` removes the held SVIDs with the
-///   SPIFFE ID of that SVID's leaf certificate or the one its `spiffe_id` names, or every
-///   held SVID if neither can be read. A configured picker then selects among the SVIDs
-///   left; without one, [`X509Source::svid`](crate::X509Source::svid) returns
-///   `NoSuitableSvid` if the selected SVID was removed.
-///
-/// Either is reported as `MissingRequiredField` with the field direct
+/// Such a response is reported as `MissingRequiredField`, with the field that direct
 /// [`WorkloadApiClient`](crate::WorkloadApiClient) callers see: the first empty one, with
-/// every SVID's `bundle` checked before the other fields. Material no empty value replaces
-/// stays; the rejected response's `federated_bundles` is not applied.
-/// [`X509Source::is_healthy`](crate::X509Source::is_healthy) returns `false` while no SVID
-/// is selected or the selected SVID's trust domain has no authority.
+/// every SVID's `bundle` checked before the other fields.
 ///
 /// This diagnostic contains only a reason category, protocol field name, or limit kind.
 ///
@@ -223,17 +186,15 @@ pub enum X509UpdateRejection {
     },
 }
 
-/// Error kinds for structured metrics reporting.
+/// Kinds of errors, for metrics.
 ///
-/// Use these stable, low-cardinality labels when recording metrics.
+/// Label with [`MetricsErrorKind::as_str`], which is stable and has low cardinality.
+/// Discriminant values are not stable: don't convert a kind with `as` or use it as an index.
 ///
 /// Each event records one specific kind. `InitialSyncFailed` and `UpdateRejected` are also
 /// umbrella kinds: a failed initial synchronization attempt records its specific kind and
 /// `InitialSyncFailed`, and an update over a resource limit records the `Limit*` kind and
 /// `UpdateRejected`.
-///
-/// Label with [`MetricsErrorKind::as_str`]. Discriminant values are not stable: don't
-/// convert a kind with `as` or use it as an index.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum MetricsErrorKind {
@@ -280,8 +241,6 @@ pub enum MetricsErrorKind {
 
 impl MetricsErrorKind {
     /// Returns a string representation of the error kind.
-    ///
-    /// This is useful for metrics systems that require string labels.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ClientCreation => "client_creation",

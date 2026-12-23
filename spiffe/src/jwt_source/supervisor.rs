@@ -20,12 +20,9 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// Attempts to create a Workload API client.
+/// Creates a Workload API client, and logs and records a failure.
 ///
-/// Records metrics and logs errors.
-///
-/// On error, records `ClientCreation` metric. The caller should call `record_reconnect`
-/// for steady-state reconnections (not for initial sync).
+/// The caller advances the backoff, and records the reconnect outside the initial sync.
 pub(super) async fn try_create_client(
     client: ClientSetup<'_, ClientFactory>,
     backoff: Duration,
@@ -61,14 +58,10 @@ pub(super) async fn try_create_client(
     }
 }
 
-/// Attempts to connect to the JWT bundle stream.
+/// Opens the JWT bundle stream, and logs and records a failure.
 ///
-/// Records metrics and logs errors. Does not modify backoff (caller manages backoff progression).
-/// The caller logs the connection.
-///
-/// On error, records `NoIdentityIssued` or `PermissionDenied` for those statuses and
-/// `StreamConnect` otherwise. The caller should call `record_reconnect` for steady-state
-/// reconnections (not for initial sync).
+/// The caller logs the connection and advances the backoff, and records the reconnect outside
+/// the initial sync.
 pub(super) async fn try_connect_stream(
     client: &WorkloadApiClient,
     backoff: Duration,
@@ -181,17 +174,12 @@ pub(super) async fn initial_sync_with_retry(
                 return Ok(v);
             }
             Err(e) => {
-                // Record InitialSyncFailed as an umbrella metric for any failed attempt.
-                // Specific metrics (ClientCreation, StreamConnect, StreamError, StreamEnded,
-                // NoIdentityIssued, PermissionDenied, UpdateRejected, LimitMaxBundles,
-                // LimitMaxBundleJwksBytes) are already recorded in try_sync_once().
-                // Detailed logs are also produced by try_create_client/try_connect_stream/stream read,
-                // so we avoid duplicate outer logs here to reduce noise.
+                // `try_sync_once` has already logged the failure and recorded its specific
+                // kind.
                 if let Some(m) = metrics {
                     m.record_error(MetricsErrorKind::InitialSyncFailed);
                 }
-                // Unsupported required RPCs fail only during construction. Steady-state
-                // retries preserve the existing authorization and availability contract.
+                // Fails only during construction; the supervisor retries it.
                 if matches!(e, JwtSourceError::UnsupportedRpc(_)) {
                     return Err(e);
                 }
@@ -209,22 +197,19 @@ pub(super) async fn initial_sync_with_retry(
                     e,
                     JwtSourceError::Source(WorkloadApiError::NoIdentityIssued)
                 );
-                // Only recoverable errors reach this point. Keep the most recent one for
-                // a construction timeout; the previous one is dropped.
+                // Only recoverable errors reach this point.
                 *last_error = Some(e);
                 if sleep_or_cancel(cancel, backoff).await {
                     return Err(JwtSourceError::Closed);
                 }
-                // Choose backoff policy based on error type
                 if no_identity {
-                    // Use slower backoff for "no identity issued" (expected transient state)
+                    // An expected transient state, so it backs off more slowly.
                     backoff = next_backoff_for_no_identity(backoff, reconnect.max_backoff);
                     debug!(
                         "Initial sync: no identity issued, using backoff_ms={}",
                         backoff.as_millis()
                     );
                 } else {
-                    // Use standard exponential backoff for other errors
                     backoff = next_backoff(backoff, reconnect.max_backoff);
                 }
             }
@@ -239,8 +224,6 @@ async fn try_sync_once(
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
 ) -> Result<Arc<JwtBundleSet>, JwtSourceError> {
-    // Use shared client creation logic (records ClientCreation metric on failure).
-    // Initial sync does not record reconnect metrics (it's not a reconnect).
     let client = match try_create_client(client, backoff, error_tracker, metrics).await {
         Ok(c) => c,
         Err(e) => {
@@ -248,7 +231,6 @@ async fn try_sync_once(
         }
     };
 
-    // Use shared stream connection logic (records StreamConnect metric on failure).
     let mut stream = match try_connect_stream(
         &client,
         backoff,
@@ -364,7 +346,7 @@ pub(super) struct StreamResult {
 
 impl Inner {
     pub(super) async fn run_update_supervisor(&self, cancellation_token: CancellationToken) {
-        // Generate a unique supervisor ID for diagnostics (detects duplicate supervisors/repeated constructions).
+        // Tells supervisors apart in the logs.
         let supervisor_id = fastrand::u64(..);
         info!("Starting update supervisor: id={}", supervisor_id);
 
@@ -430,7 +412,6 @@ impl Inner {
                         backoff = self.reconnect().min_backoff;
                     }
 
-                    // Stream ended or errored. Sleep/backoff before retrying.
                     if self
                         .backoff_and_maybe_cancel(&cancellation_token, backoff)
                         .await
@@ -442,10 +423,9 @@ impl Inner {
                     }
                 }
                 Err(stream_err) => {
-                    // Choose backoff policy based on error type
                     match stream_err {
                         WorkloadApiError::NoIdentityIssued => {
-                            // Use slower backoff for "no identity issued" (expected transient state)
+                            // An expected transient state, so it backs off more slowly.
                             backoff =
                                 next_backoff_for_no_identity(backoff, self.reconnect().max_backoff);
                             debug!(
@@ -454,7 +434,6 @@ impl Inner {
                             );
                         }
                         _ => {
-                            // Use standard exponential backoff for other errors
                             backoff = next_backoff(backoff, self.reconnect().max_backoff);
                         }
                     }
@@ -538,12 +517,11 @@ impl Inner {
                             log.stream_stable(opened_at);
                         }
                     }
-                    // Metrics already recorded by apply_update(); do not double-count.
+                    // `apply_update` has already recorded the metrics.
                     Err(e) => log.update_rejected(MATERIAL, &e),
                 },
                 Some(Err(JwtBundlesUpdateError::EmptyBundles(trust_domains))) => {
-                    // An empty bundle map or value is rejected but drops the held bundles it
-                    // replaces; the stream stays open, as for other rejected updates.
+                    // The stream stays open, as for other updates rejected after parsing.
                     let dropped = self.reject_empty_bundles(trust_domains.as_ref());
                     log.empty_value_rejected(
                         MATERIAL,
@@ -590,10 +568,7 @@ mod tests {
 
     #[tokio::test]
     async fn initial_sync_fails_fast_on_invalid_argument() {
-        // A gRPC INVALID_ARGUMENT response indicates the Workload API rejected the
-        // request itself (non-conforming server, metadata-mangling proxy, etc.), so
-        // retrying with backoff would just repeat the same rejection. Initial sync must
-        // return promptly instead of retrying indefinitely.
+        // Retrying would repeat the same rejection.
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_clone = Arc::clone(&attempts);
         let make_client: ClientFactory = Arc::new(move || {
@@ -602,9 +577,7 @@ mod tests {
         });
 
         let cancel = CancellationToken::new();
-        // Deliberately large backoff: if the fast-fail path regresses and the retry loop
-        // sleeps before giving up, the outer timeout below will catch it rather than
-        // hanging the test suite.
+        // Long enough that a retry would trip the timeout below.
         let reconnect = ReconnectConfig::new(Duration::from_secs(30), Duration::from_secs(60));
 
         let mut last_error = None;

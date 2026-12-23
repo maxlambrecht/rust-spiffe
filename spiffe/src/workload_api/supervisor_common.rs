@@ -1,7 +1,4 @@
-//! Common supervisor utilities shared between X.509 and JWT source supervisors.
-//!
-//! This module contains reusable components for managing Workload API connections,
-//! error tracking, and backoff policies.
+//! Supervisor code shared by the X.509 and JWT sources.
 
 use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
@@ -111,14 +108,8 @@ impl SupervisorTask {
     }
 }
 
-/// Supervisor policy: number of consecutive identical failures logged at WARN before the
-/// rest are logged at DEBUG (and periodically at WARN again, see [`REWARN_INTERVAL`]).
-///
-/// Applies to:
-/// - client creation failures
-/// - stream connection failures and withdrawals
-/// - stream errors, stream ends and rejected responses that end a stream
-/// - update validation rejections
+/// Number of consecutive identical failures logged at WARN. The rest are logged at DEBUG, and
+/// periodically at WARN again; see [`REWARN_INTERVAL`].
 pub(crate) const MAX_CONSECUTIVE_SAME_ERROR: u32 = 3;
 
 /// While the same failure keeps repeating after the first [`MAX_CONSECUTIVE_SAME_ERROR`]
@@ -126,26 +117,18 @@ pub(crate) const MAX_CONSECUTIVE_SAME_ERROR: u32 = 3;
 /// outage duration, so a long outage stays visible at WARN.
 pub(crate) const REWARN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
-/// Stream connection phase for diagnostics (distinguishes initial sync from steady-state supervisor).
+/// Which part of a source opens the stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StreamPhase {
-    /// Initial sync phase during source construction.
     InitialSync,
-    /// Steady-state supervisor loop maintaining the stream.
     Supervisor,
 }
 
-/// Allocation-free key type for error tracking categories.
-///
-/// Used by `ErrorTracker` to group errors for log suppression without requiring
-/// string literals or heap allocation.
+/// What a failure is, for [`ErrorTracker`]: failures of the same kind share a count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ErrorKey {
-    /// Client creation failures.
     ClientCreation,
-    /// Stream connection failures.
     StreamConnect,
-    /// Update rejection failures.
     UpdateRejected,
     /// No identity issued (expected transient state).
     NoIdentityIssued,
@@ -168,10 +151,9 @@ struct Outage {
 
 /// Helper for tracking repeated errors to suppress log noise.
 ///
-/// This tracks consecutive occurrences of the same error kind. The first N consecutive
-/// occurrences of each kind are logged at WARN, the rest at DEBUG, except that a repeating
-/// failure is logged at WARN again once [`REWARN_INTERVAL`] has passed since the last WARN.
-/// A different kind is logged at WARN and restarts the count.
+/// The first N consecutive failures of the same kind are logged at WARN, the rest at DEBUG,
+/// except that a repeating failure is logged at WARN again once [`REWARN_INTERVAL`] has passed
+/// since the last WARN. A different kind is logged at WARN and restarts the count.
 ///
 /// The tracker also counts every failure since the last [`ErrorTracker::recover`] or
 /// [`ErrorTracker::reset`], across kinds, for the outage fields in log lines.
@@ -317,9 +299,7 @@ impl<F> ClientConfig<F> {
     }
 }
 
-/// A source's client factory and the endpoint it connects to, when the source resolved one.
-///
-/// The endpoint is `None` for a custom client factory.
+/// A borrowed [`ClientConfig`].
 pub(crate) struct ClientSetup<'a, F> {
     pub make_client: &'a F,
     pub endpoint: Option<&'a str>,
@@ -368,7 +348,6 @@ impl SupervisorLog {
         }
     }
 
-    /// Records whether the stream that just ended had become stable.
     pub(crate) const fn stream_closed(&mut self, stable: bool) {
         self.flapping = !stable;
     }
@@ -653,18 +632,12 @@ impl<E: std::fmt::Display> std::fmt::Display for LastError<'_, E> {
 pub(crate) const MIN_RECONNECT_BACKOFF: Duration = Duration::from_millis(MIN_RECONNECT_BACKOFF_MS);
 const MIN_RECONNECT_BACKOFF_MS: u64 = 1;
 
-/// Exponential backoff with small jitter.
-///
-/// Computes the next backoff duration by:
-/// 1. Doubling the current duration (exponential growth)
-/// 2. Clamping to the maximum duration
-/// 3. Adding small jitter (0-10% of the base) to prevent synchronized reconnect storms
-///
-/// The jitter is especially important in container fleets that start simultaneously.
+/// Doubles `current` up to `max`, less a random jitter of up to 10%, so a fleet that starts
+/// together doesn't reconnect in step.
 ///
 /// Durations are computed in whole milliseconds. `current` and `max` below
-/// [`MIN_RECONNECT_BACKOFF`] are raised to it, so the result is never below 1 ms and a
-/// sub-millisecond or zero configuration still grows instead of retrying with no delay.
+/// [`MIN_RECONNECT_BACKOFF`] are raised to it, so a sub-millisecond or zero configuration
+/// still grows instead of retrying with no delay.
 pub(crate) fn next_backoff(current: Duration, max: Duration) -> Duration {
     let cur = u64::try_from(current.as_millis())
         .unwrap_or(u64::MAX)
@@ -682,19 +655,14 @@ pub(crate) fn next_backoff(current: Duration, max: Duration) -> Duration {
         0
     };
 
-    // Subtract jitter range from base before adding random jitter, so the
-    // result stays within [base - jitter, base] instead of being clamped to
-    // exactly `max` when base == max.
+    // Subtract the jitter first, so the result varies also when `base` is `max`.
     let jitter_base = base.saturating_sub(jitter);
     Duration::from_millis(jitter_base.saturating_add(add))
 }
 
-/// Slower backoff policy for "no identity issued" condition.
+/// Slower backoff while no identity is issued, an expected transient state.
 ///
-/// This is an expected transient state (workload may not be registered yet),
-/// so we use a gentler backoff: starts at 1s, exponential up to the effective
-/// maximum (the lesser of the user-configured `max` and the default 10s cap),
-/// with jitter.
+/// It counts from at least 1 s, up to the lesser of `max` and 10 s.
 pub(crate) fn next_backoff_for_no_identity(current: Duration, max: Duration) -> Duration {
     const MIN_BACKOFF_MS: u64 = 1000; // 1 second
     const DEFAULT_MAX_BACKOFF_MS: u64 = 10000; // 10 seconds
@@ -858,17 +826,14 @@ mod tests {
         let max = Duration::from_secs(30);
         let lo = max.saturating_sub(max / 10);
 
-        // Run multiple times to exercise the random jitter path.
         for _ in 0..100 {
             let result = next_backoff(max, max);
-            // Result should be in [max - 10%, max].
             assert!(
                 result >= lo && result <= max,
                 "expected backoff in [{lo:?}, {max:?}], got {result:?}"
             );
         }
 
-        // Verify that not all values are identical (jitter is present).
         let mut results = std::collections::HashSet::new();
         for _ in 0..100 {
             results.insert(next_backoff(max, max).as_millis());
@@ -913,9 +878,7 @@ mod tests {
 
     #[test]
     fn no_identity_backoff_starts_at_minimum_1s() {
-        // Even with a very small current backoff, the minimum is clamped to 1s,
-        // then doubled to 2s by next_backoff. With jitter (0-10%), the result
-        // lands in [1.8s, 2.0s].
+        // At least 1 s, doubled to 2 s, less up to 10% jitter.
         let result =
             next_backoff_for_no_identity(Duration::from_millis(100), Duration::from_secs(30));
         assert!(
@@ -927,7 +890,6 @@ mod tests {
 
     #[test]
     fn no_identity_backoff_respects_default_10s_cap() {
-        // Even with a high user-configured max, the effective max is 10s.
         let result = next_backoff_for_no_identity(Duration::from_secs(8), Duration::from_secs(60));
         assert!(
             result <= Duration::from_secs(11),
@@ -938,7 +900,6 @@ mod tests {
 
     #[test]
     fn no_identity_backoff_respects_user_max_below_default() {
-        // If user-configured max is 3s (below the 10s default), that should be the cap.
         let result = next_backoff_for_no_identity(Duration::from_secs(2), Duration::from_secs(3));
         assert!(
             result <= Duration::from_millis(3300),
@@ -952,7 +913,6 @@ mod tests {
         let first = next_backoff_for_no_identity(Duration::from_secs(1), Duration::from_secs(30));
         let second = next_backoff_for_no_identity(first, Duration::from_secs(30));
 
-        // Second backoff should be larger than first (exponential growth)
         assert!(
             second > first,
             "expected growth: first={}ms, second={}ms",

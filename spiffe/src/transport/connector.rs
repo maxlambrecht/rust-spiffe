@@ -1,14 +1,7 @@
 //! gRPC channel connector for SPIFFE endpoints.
 //!
-//! Builds a `tonic::transport::Channel` from a parsed [`Endpoint`].
-//!
-//! Supported transports:
-//! - `unix:///path` or `unix:/path` (Unix domain sockets; Unix platforms only).
-//!   The path is the percent-decoded filesystem path from [`Endpoint::parse`](crate::transport::Endpoint::parse).
-//! - `tcp://1.2.3.4:port` or `tcp:1.2.3.4:port`
-//!
-//! Available when the `transport-grpc` feature is enabled (or any feature that enables it,
-//! such as `workload-api`).
+//! Builds a `tonic::transport::Channel` from a parsed [`Endpoint`]: a Unix domain socket, on
+//! Unix platforms only, or TCP.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -39,8 +32,7 @@ pub async fn connect(endpoint: &Endpoint) -> Result<Channel, TransportError> {
     }
 }
 
-/// Format a TCP URI for the given host and port, bracketing IPv6 addresses
-/// per RFC 2732.
+/// Formats the URI, with brackets around an IPv6 address.
 fn tcp_uri(host: IpAddr, port: u16) -> String {
     match host {
         IpAddr::V4(v4) => format!("http://{v4}:{port}"),
@@ -48,18 +40,8 @@ fn tcp_uri(host: IpAddr, port: u16) -> String {
     }
 }
 
-/// Connects over plaintext HTTP.
-///
-/// # Security
-///
-/// This transport does **not** use TLS. Private key material and JWT-SVIDs
-/// are transmitted in cleartext, and the caller trusts whatever answers at the
-/// address. The SPIFFE Workload Endpoint specification prefers Unix domain
-/// sockets and allows TCP only where the network lets the endpoint strongly
-/// authenticate the workload (loopback in a network namespace no other workload
-/// shares, or equivalent controls).
-/// The traffic must also be unobservable by anyone else, for example loopback.
-/// The public statement of this boundary is on [`Endpoint`].
+/// Connects over plaintext gRPC, without TLS. The public statement of when this is acceptable
+/// is the security note on [`Endpoint`].
 async fn connect_tcp(host: IpAddr, port: u16) -> Result<Channel, TransportError> {
     let uri = tcp_uri(host, port);
     TonicEndpoint::try_from(uri)

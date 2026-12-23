@@ -2,26 +2,26 @@
     not(feature = "x509-source"),
     doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
 )]
-//! Workload API client for fetching SPIFFE X.509 and JWT material.
+//! Client for the SPIFFE Workload API.
 //!
-//! `WorkloadApiClient` provides one-shot RPCs (fetch SVIDs/bundles) and streaming RPCs for
-//! receiving updates as material rotates. Higher-level types like [`crate::X509Source`] follow
-//! the agent's updates, reconnect, and keep the last accepted material while it is unreachable.
+//! [`WorkloadApiClient`] makes single requests and opens streams. Higher-level types like
+//! [`crate::X509Source`] follow the agent's updates, reconnect, and keep the last accepted
+//! material while it is unreachable.
 //!
-//! A single workload may be issued **multiple SVIDs** by the SPIFFE Workload API. When this
-//! happens, the agent may attach an optional **hint** to each SVID to help distinguish identities.
-//! Hints are **not part of the cryptographic material** and have no security meaning.
+//! When the agent issues several SVIDs to a workload, it may attach a **hint** to each to tell
+//! them apart. Hints are not part of the certificate or token and have no security meaning.
 //!
-//! Successful responses must contain the mandatory fields of their RPC contract.
-//! Required defaults return [`WorkloadApiError::MissingRequiredField`]; every SVID
-//! entry is checked before selection. Optional federation data remains optional.
-//! Bundle maps accept bare trust domain names and pathless SPIFFE IDs as keys.
-//! They reject path-bearing SPIFFE IDs and duplicate normalized trust domains.
-//! X.509 contexts also reject conflicts among local bundles and overlaps between
-//! local and federated bundles.
-//! Encoded certificate/token identities remain authoritative. JWT validation
-//! delegates cryptographic verification to the agent and checks its response
-//! structure before parsing the original token.
+//! # Response checks
+//!
+//! - A response must contain the mandatory fields of its RPC; a missing or empty one is
+//!   [`WorkloadApiError::MissingRequiredField`]. Every SVID entry is checked, even when a
+//!   method returns only one. Federated bundles are optional.
+//! - A bundle map key is a trust domain name or a SPIFFE ID without a path. A key with a path,
+//!   or two keys for one trust domain, is rejected.
+//! - An X.509 context is rejected if two SVIDs of one trust domain have different bundles, or
+//!   if a federated bundle is for the trust domain of one of the SVIDs.
+//! - The identity is the one in the certificate or token, not the one in the response's
+//!   `spiffe_id`.
 
 #[cfg(feature = "x509")]
 mod x509;
@@ -81,6 +81,8 @@ pub(crate) type JwtFetchTestHook = Arc<
 /// Makes single requests and opens streams for X.509 and JWT SVIDs and bundles, without
 /// caching, reconnecting or timeouts. To follow the agent's updates across reconnects, use
 /// [`X509Source`][crate::X509Source] or [`JwtSource`][crate::JwtSource].
+///
+/// Certificate revocation lists (CRLs) in responses are ignored.
 ///
 /// ```no_run
 /// # #[cfg(feature = "workload-api-x509")]
@@ -147,24 +149,17 @@ impl WorkloadApiClient {
         })
     }
 
-    /// Connects to the Workload API using the given endpoint string.
+    /// Connects to the Workload API using an endpoint string, such as
+    /// `unix:/tmp/spire-agent/public/api.sock` or `tcp://127.0.0.1:8081`.
     ///
-    /// Examples:
-    /// - `unix:/tmp/spire-agent/public/api.sock` or `unix:///tmp/spire-agent/public/api.sock`
-    /// - `tcp:127.0.0.1:8081` or `tcp://127.0.0.1:8081`
-    ///
-    /// Unix paths are percent-decoded by [`Endpoint::parse`](crate::transport::Endpoint::parse).
+    /// [`Endpoint::parse`](crate::transport::Endpoint::parse) has the full syntax.
     ///
     /// # Security
     ///
-    /// Prefer a Unix socket. A TCP endpoint is plaintext gRPC: private keys and
-    /// JWT-SVIDs travel in cleartext, and the client trusts whatever answers at
-    /// that address. Use TCP only where the network authenticates the workload
-    /// to the endpoint (loopback in a network namespace no other workload
-    /// shares, or equivalent controls), as the
-    /// SPIFFE Workload Endpoint specification requires, and no one else can
-    /// observe the traffic (for example, loopback). See the
-    /// [`Endpoint` security note](crate::transport::Endpoint#security).
+    /// Prefer a Unix socket. TCP is plaintext gRPC: private keys and JWT-SVIDs travel in
+    /// cleartext, and the client trusts whatever answers at that address. Use it only where
+    /// the network authenticates the workload to the endpoint and no one else can observe the
+    /// traffic; see the [`Endpoint` security note](crate::transport::Endpoint#security).
     ///
     /// # Errors
     ///
@@ -179,8 +174,8 @@ impl WorkloadApiClient {
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the endpoint socket is not set, cannot be
-    /// reached, or the gRPC connection fails.
+    /// Returns a [`WorkloadApiError`] if `SPIFFE_ENDPOINT_SOCKET` is not set or not a valid
+    /// endpoint, the endpoint cannot be reached, or the gRPC connection fails.
     ///
     /// # Security
     ///
@@ -193,17 +188,8 @@ impl WorkloadApiClient {
 
     /// Creates a client from an existing gRPC channel.
     ///
-    /// This is primarily intended for tests or advanced transport customization (e.g., custom TLS
-    /// configuration, load balancing, or connection pooling). The provided channel must be
-    /// configured to connect to the actual SPIFFE endpoint.
-    ///
-    /// For normal usage, use [`WorkloadApiClient::connect`] or [`WorkloadApiClient::connect_env`].
-    ///
-    /// Deprecated because it takes a `tonic` channel, which ties this crate's API to
-    /// `tonic`'s releases. For a Unix socket or plain TCP endpoint, use
-    /// [`WorkloadApiClient::connect_to`] or [`WorkloadApiClient::connect_env`]. For a custom
-    /// transport such as TLS, a client builder without `tonic` types is planned for a
-    /// 0.20.x release; this constructor is removed only after it ships.
+    /// This is for tests and custom transports, such as TLS, load balancing or connection
+    /// pooling. The channel must connect to the actual SPIFFE endpoint.
     ///
     /// # Example (TCP endpoint)
     ///
@@ -231,22 +217,11 @@ impl WorkloadApiClient {
         Self::from_channel(endpoint, channel, None)
     }
 
-    /// Creates a client from an existing gRPC channel with a custom
-    /// per-RPC metadata interceptor.
+    /// Creates a client from an existing gRPC channel with a custom per-RPC metadata
+    /// interceptor.
     ///
-    /// The `interceptor` is called on every RPC to inject custom metadata
-    /// (e.g. K8s service account tokens for identity-server authentication).
-    /// The standard `workload.spiffe.io: true` header is always added
-    /// automatically.
-    ///
-    /// This is the primary constructor for identity-server, which requires
-    /// per-RPC authentication metadata over TLS+TCP (unlike standard SPIRE
-    /// which uses Unix domain sockets with implicit OS-level auth).
-    ///
-    /// Deprecated because it takes `tonic` types, which tie this crate's API to
-    /// `tonic`'s releases. A client builder without `tonic` types, covering per-RPC
-    /// metadata and custom TLS, is planned for a 0.20.x release; this constructor is removed
-    /// only after it ships.
+    /// The `interceptor` runs on every RPC and can add metadata, such as an authentication
+    /// token. The required `workload.spiffe.io: true` header is always added after it.
     #[deprecated(
         since = "0.20.0",
         note = "takes `tonic` types; a client builder without them, covering per-RPC metadata \
@@ -298,7 +273,7 @@ impl WorkloadApiClient {
 impl WorkloadApiClient {
     /// Extracts the first message from a streaming gRPC response.
     ///
-    /// Returns `WorkloadApiError::EmptyResponse` if the stream ends without yielding a message.
+    /// Returns `WorkloadApiError::EmptyResponse` if the stream ends first.
     async fn first_message<T>(mut stream: tonic::Streaming<T>) -> Result<T, WorkloadApiError> {
         stream
             .message()

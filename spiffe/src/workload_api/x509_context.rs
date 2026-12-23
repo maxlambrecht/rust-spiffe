@@ -1,12 +1,9 @@
-//! Defines a type that holds all the X.509 materials for a workload (i.e. X.509 SVIDs and bundles)
+//! The X.509 materials of a workload: its SVIDs and bundles.
 
 use crate::{X509BundleSet, X509Svid};
 use std::sync::Arc;
 
-/// Represents all X.509 materials fetched from the Workload API.
-///
-/// An `X509Context` contains the set of X.509 SVIDs issued to the workload
-/// along with the corresponding trust bundles.
+/// The X.509-SVIDs issued to a workload, and the trust bundles that come with them.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X509Context {
     svids: Vec<Arc<X509Svid>>,
@@ -15,9 +12,6 @@ pub struct X509Context {
 
 impl X509Context {
     /// Creates a new [`X509Context`].
-    ///
-    /// The provided SVIDs are collected and stored internally.
-    /// The bundle set is shared internally via `Arc`.
     ///
     /// # Examples
     ///
@@ -47,9 +41,8 @@ impl X509Context {
         }
     }
 
-    /// Returns the default [`X509Svid`], if present.
-    ///
-    /// The default SVID is the first SVID returned by the Workload API.
+    /// Returns the default [`X509Svid`], if present: the first one, in the order of the
+    /// Workload API.
     ///
     /// # Examples
     ///

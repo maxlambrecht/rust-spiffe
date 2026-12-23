@@ -1,36 +1,23 @@
-//! JWT Source: high-level watcher/caching abstraction for JWT bundles.
+//! JWT bundles from the Workload API, kept current, and JWT-SVIDs fetched on demand (feature
+//! `jwt-source`).
 //!
-//! Provides the [`JwtSource`] type and related configuration types
-//! for automatic JWT bundle watching and caching, plus on-demand JWT SVID fetching.
+//! [`JwtSource`] is the entry point. Its documentation covers [updates, rejections and
+//! withdrawal](JwtSource#updates-rejections-and-withdrawal), shutdown and the runtime it
+//! needs. [`JwtSourceBuilder`] configures it.
 //!
-//! Available with the `jwt-source` feature.
-//!
-//! `JwtSource` performs an initial synchronization before becoming usable, then watches the
-//! Workload API for bundle rotations. Transient failures are handled by reconnecting with backoff.
-//!
-//! Unlike X.509 SVIDs which are streamed continuously, JWT SVIDs are fetched on-demand with
-//! specific audiences. Use [`JwtSource::fetch_jwt_svid`] to fetch JWT SVIDs as needed.
-//!
-//! Use [`JwtSource::updated`] to subscribe to bundle change notifications, and [`JwtSource::shutdown`]
-//! to stop background tasks.
-//!
-//! Permission denial on the monitored bundle RPC withdraws bundles until a valid complete
-//! bundle response reauthorizes it. Temporary transport failures and malformed/over-limit
-//! updates retain accepted permission and bundles. A response with an empty `bundles` map is
-//! rejected and drops the held bundles, and one with a zero-length value in it drops that
-//! trust domain's bundle, as the Workload API requires for empty values, so JWT-SVID
-//! validation for those trust domains fails closed until a valid complete response arrives. Denial of an
-//! independent JWT issuance request only fails that request; successful issuance cannot
-//! reauthorize the bundle stream. [`JwtSource::state`] exposes the coherent revision,
-//! permission, bundle material, update rejection, and terminal status.
+//! The main types are also at the crate root. Import the others, such as [`LimitKind`],
+//! [`MetricsErrorKind`] and [`MetricsRecorder`], from this module.
 //!
 //! # Startup
 //!
-//! Construction waits for an accepted JWT bundle set, so a ready source implies trust
-//! bundles only, not that a JWT-SVID can be issued to this workload: JWT-SVIDs are
-//! requested separately, on demand. For example, a SPIRE agent with
-//! `allow_unauthenticated_verifiers` enabled serves bundles to unregistered workloads.
-//! Applications that issue JWT-SVIDs should fetch one at startup:
+//! Construction waits for an accepted JWT bundle set. By default it waits indefinitely;
+//! [`JwtSourceBuilder::initial_sync_timeout`] bounds it.
+//!
+//! A ready source implies trust bundles only, not that this workload can be issued a JWT-SVID.
+//! For example, a SPIRE agent with `allow_unauthenticated_verifiers` enabled serves bundles to
+//! unregistered workloads, whose [`JwtSource::fetch_jwt_svid`] then fails with
+//! `FetchJwtSvid(NoIdentityIssued)` or `FetchJwtSvid(PermissionDenied(_))`. Applications that
+//! issue JWT-SVIDs should fetch one at startup:
 //!
 //! ```no_run
 //! # #[cfg(feature = "jwt-source")]
@@ -56,13 +43,6 @@
 //! # Ok(())
 //! # }
 //! ```
-//!
-//! [`JwtSourceBuilder::initial_sync_timeout`] bounds construction; on expiry the error
-//! carries the most recent recoverable failure as a diagnostic, without changing which
-//! failures are retried.
-//!
-//! Primary types are re-exported at the crate root. For advanced configuration types
-//! (e.g., `LimitKind`, `MetricsErrorKind`, `MetricsRecorder`), import from this module.
 //!
 //! # Example
 //!

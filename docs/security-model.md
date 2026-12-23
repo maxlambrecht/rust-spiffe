@@ -208,7 +208,7 @@ anchor is outside the protection this library can provide.
 - Typed results parse certificate, key, SPIFFE ID, JWT, and bundle data they
   consume through the same types used by direct callers. Missing required local
   X.509 bundle bytes reject the complete response; `X509Source` then also drops
-  the held bundle of that SVID's trust domain (below).
+  the held bundles it may replace (below).
 - Typed JWT-SVID fetches reject the complete response unless every value of
   every token's `aud` is one of the requested audiences (exact match) and, for
   the `_for` fetches, every token's `sub` equals the requested SPIFFE ID. A
