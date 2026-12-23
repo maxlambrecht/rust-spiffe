@@ -14,7 +14,7 @@
 ### Documentation
 
 - Correct the [JWT-SVID validation example](README.md#validate-a-token-you-receive): it needs a `jwt-verify-*` backend besides `jwt-source`, and now also authorizes the caller's SPIFFE ID.
-- Correct the [`JwtSource` quick start](README.md#jwt-svids) and the `x509_source` and `jwt_source` module examples, which could wait forever for the agent: startup and JWT-SVID fetches now have timeouts. `JwtSource::new()` and the fetch methods have none of their own.
+- Correct the [`JwtSource` quick start](README.md#jwt-svids) and the examples of `X509Source`, `JwtSource` and `WorkloadApiClient`, which could wait forever for the agent: startup and requests now have timeouts. `new()`, `WorkloadApiClient` and the fetch methods have none of their own.
 
 ## [0.20.0] - 2026-12-22
 

@@ -167,18 +167,25 @@ single requests and opens streams, without caching, reconnecting or timeouts:
 ```rust
 use futures_util::StreamExt;
 use spiffe::WorkloadApiClient;
+use std::time::Duration;
+use tokio::time::timeout;
+
+// An example limit for connecting and for each request.
+const LIMIT: Duration = Duration::from_secs(10);
 
 // Or `connect_to("unix:/tmp/spire-agent/public/api.sock")`.
-let client = WorkloadApiClient::connect_env().await?;
+let client = timeout(LIMIT, WorkloadApiClient::connect_env()).await??;
 
-let context = client.fetch_x509_context().await?;
+let context = timeout(LIMIT, client.fetch_x509_context()).await??;
 println!("{} SVIDs", context.svids().len());
 
-let mut updates = client.stream_x509_contexts().await?;
+let mut updates = timeout(LIMIT, client.stream_x509_contexts()).await??;
+// No timeout here: the stream is silent for as long as nothing changes.
 while let Some(update) = updates.next().await {
     let context = update?;
     // New SVIDs or bundles.
 }
+// The agent closed the stream, and the client doesn't reconnect.
 ```
 
 The stream example needs

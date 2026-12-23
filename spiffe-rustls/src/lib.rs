@@ -26,9 +26,8 @@
 //!
 //! type BoxError = Box<dyn Error + Send + Sync>;
 //!
-//! /// Accepts one client from the trust domain `example.org`. A server that keeps
-//! /// running loops over `accept`, continues after an accept error, and handles each
-//! /// connection in its own task.
+//! /// Accepts one client from the trust domain `example.org`. For a server that keeps
+//! /// running, with a connection limit, see the integration recipes linked below.
 //! async fn serve(source: X509Source, listener: TcpListener) -> Result<(), BoxError> {
 //!     let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 //!         .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
@@ -289,10 +288,15 @@ pub use verifier::{peer_spiffe_id, SpiffeClientCertVerifier, SpiffeServerCertVer
 /// new handshakes fail.
 ///
 /// ```no_run
+/// use spiffe::X509Source;
 /// use spiffe_rustls::{authorizer, tls_client};
+/// use std::time::Duration;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// let source = X509Source::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
 /// let config = tls_client(
 ///     source,
 ///     authorizer::exact(["spiffe://example.org/myservice"])?,
@@ -336,10 +340,15 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// # Examples
 ///
 /// ```no_run
+/// use spiffe::X509Source;
 /// use spiffe_rustls::{authorizer, mtls_client};
+/// use std::time::Duration;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// let source = X509Source::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
 ///
 /// // Clones share one source; keep one to shut it down.
 /// let client_config = mtls_client(
@@ -389,12 +398,18 @@ pub fn mtls_client<A: Authorizer>(
 /// # Examples
 ///
 /// ```no_run
+/// use spiffe::X509Source;
 /// use spiffe_rustls::{authorizer, mtls_server};
+/// use std::time::Duration;
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// let source = X509Source::builder()
+///     .initial_sync_timeout(Duration::from_secs(30))
+///     .build()
+///     .await?;
 ///
-/// // Clones share one source; keep one to shut it down.
+/// // Accepts every client in the trust domain `example.org`. Clones share one source;
+/// // keep one to shut it down.
 /// let server_config = mtls_server(
 ///     source.clone(),
 ///     authorizer::trust_domains(["example.org"])?,
@@ -443,8 +458,7 @@ pub fn mtls_server<A: Authorizer>(
 /// ```no_run
 /// use spiffe_rustls::{authorizer, server_cert_verifier};
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// let verifier = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
 ///     .build()?;
 /// # let _ = verifier;
@@ -478,8 +492,7 @@ pub fn server_cert_verifier<A: Authorizer>(
 /// ```no_run
 /// use spiffe_rustls::{authorizer, client_cert_verifier};
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// let verifier = client_cert_verifier(source, authorizer::trust_domains(["example.org"])?)
 ///     .build()?;
 /// # let _ = verifier;
@@ -512,8 +525,7 @@ pub fn client_cert_verifier<A: Authorizer>(
 /// ```no_run
 /// use spiffe_rustls::server_cert_resolver;
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// let resolver = server_cert_resolver(source).build()?;
 /// # let _ = resolver;
 /// # Ok(())
@@ -533,8 +545,7 @@ pub fn server_cert_resolver(source: spiffe::X509Source) -> ServerCertResolverBui
 /// ```no_run
 /// use spiffe_rustls::client_cert_resolver;
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// let resolver = client_cert_resolver(source).build()?;
 /// # let _ = resolver;
 /// # Ok(())

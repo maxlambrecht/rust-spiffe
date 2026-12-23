@@ -2075,7 +2075,6 @@ name = "spiffe-rustls-grpc-examples"
 version = "0.1.0"
 dependencies = [
  "axum",
- "env_logger",
  "futures",
  "hyper-util",
  "prost",

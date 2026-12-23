@@ -70,9 +70,7 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send + Sync>;
 /// ```no_run
 /// use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = spiffe::X509Source::new().await?;
-///
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// // Pass string literals directly - exact() and trust_domains() will convert them
 /// let allowed_server_ids = [
 ///     "spiffe://example.org/myservice",
@@ -132,9 +130,7 @@ impl ClientConfigBuilder {
     /// ```no_run
     /// use spiffe_rustls::{authorizer, ClientConfigBuilder};
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    ///
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// // Pass string literals directly
     /// let config = ClientConfigBuilder::new(
     ///     source.clone(),
@@ -204,13 +200,12 @@ impl ClientConfigBuilder {
     ///
     /// ```no_run
     /// # #[cfg(feature = "aws-lc-rs")]
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// use spiffe_rustls::{authorizer, mtls_client};
     /// use std::sync::Arc;
     ///
-    /// let source = spiffe::X509Source::new().await?;
     /// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    /// let config = mtls_client(source, authorizer::any())
+    /// let config = mtls_client(source, authorizer::exact(["spiffe://example.org/api"])?)
     ///     .crypto_provider(provider)
     ///     .build()?;
     /// # Ok(())
@@ -235,9 +230,8 @@ impl ClientConfigBuilder {
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_client};
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    /// let config = mtls_client(source, authorizer::any())
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
+    /// let config = mtls_client(source, authorizer::exact(["spiffe://example.org/api"])?)
     ///     .alpn_protocols(["h2"])
     ///     .build()?;
     /// # Ok(())
@@ -275,9 +269,9 @@ impl ClientConfigBuilder {
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_client};
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    /// let mut config = mtls_client(source, authorizer::any()).build()?;
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut config = mtls_client(source, authorizer::exact(["spiffe://example.org/api"])?)
+    ///     .build()?;
     /// // Cap the size of TLS records this side sends.
     /// config.max_fragment_size = Some(4096);
     /// # Ok(())

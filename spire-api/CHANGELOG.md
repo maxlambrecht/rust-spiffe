@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+
+- Correct the [quick start](README.md#quick-start) and the other examples, which could wait forever for the agent: each call now has a timeout, because `DelegatedIdentityClient` has none of its own.
+
 ## [0.12.0] - 2026-12-22
 
 Upgrading from 0.11: see [`spire-api` 0.12](../docs/migration-spiffe-0.20.md#7-spire-api-012) in the `spiffe` 0.20 migration guide.

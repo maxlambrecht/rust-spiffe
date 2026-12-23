@@ -40,7 +40,10 @@ identity. Each new handshake uses the current SVID and bundles, so rotation need
 [dependencies]
 spiffe = { version = "0.20", features = ["x509-source"] }
 spiffe-rustls = "0.12"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
+
+This is the body of an async function that returns `Result<(), Box<dyn std::error::Error>>`:
 
 ```rust
 use spiffe::X509Source;

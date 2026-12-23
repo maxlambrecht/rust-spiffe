@@ -15,16 +15,21 @@
 //! ```no_run
 //! use spire_api::{DelegatedIdentityClient, DelegateAttestationRequest};
 //! use spire_api::selectors;
+//! use std::time::Duration;
+//! use tokio::time::timeout;
 //!
-//! # async fn demo() -> Result<(), spire_api::DelegatedIdentityError> {
+//! // An example limit for connecting and for each request: the client has no timeouts.
+//! const LIMIT: Duration = Duration::from_secs(10);
+//!
+//! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //! // Reads the socket from SPIRE_ADMIN_ENDPOINT_SOCKET, or use
 //! // `connect_to("unix:/tmp/spire-agent/private/admin.sock")`.
-//! let client = DelegatedIdentityClient::connect_env().await?;
+//! let client = timeout(LIMIT, DelegatedIdentityClient::connect_env()).await??;
 //!
 //! let request = DelegateAttestationRequest::for_selectors(vec![
 //!     selectors::Selector::Unix(selectors::Unix::Uid(selectors::UnixId::new(1000))),
 //! ])?;
-//! let snapshot = client.fetch_x509_svids(request).await?;
+//! let snapshot = timeout(LIMIT, client.fetch_x509_svids(request)).await??;
 //! for svid in snapshot.svids() {
 //!     println!("SPIFFE ID: {}", svid.spiffe_id());
 //! }

@@ -11,10 +11,10 @@ workspace = true
 
 [dependencies]
 spiffe = { version = "0.20", path = "../spiffe", features = ["x509-source"] }
-# tonic-rustls enables rustls's `ring` backend, so use ring here too.
-spiffe-rustls = { version = "0.12", path = "../spiffe-rustls", default-features = false, features = ["ring"] }
+spiffe-rustls = { version = "0.12", path = "../spiffe-rustls" }
 
-# The examples pass rustls's ring provider explicitly.
+# The tonic-rustls examples pass rustls's ring provider, because tonic-rustls
+# always enables that backend. The others use the spiffe-rustls default.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 # gRPC stack
@@ -23,8 +23,7 @@ tonic-rustls = "0.3.0"
 tonic-prost = "0.14"
 prost = "0.14"
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
-env_logger = "0.11.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 
 # Recipes without a TLS crate for tonic or axum: the TLS handshake runs in
 # spiffe-rustls-tokio, and these crates connect it to the HTTP stack. tonic
@@ -37,9 +36,7 @@ axum = { version = "0.8", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
-# Turns on aws-lc-rs next to ring, as a repository-root build does through
-# feature unification, so the test sees both backends compiled in.
-spiffe-rustls = { version = "0.12", path = "../spiffe-rustls", default-features = false, features = ["aws-lc-rs"] }
+tokio = { version = "1", features = ["io-util", "test-util"] }
 futures = { version = "0.3", default-features = false }
 
 [build-dependencies]

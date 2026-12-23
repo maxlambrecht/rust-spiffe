@@ -40,8 +40,7 @@ use tokio::sync::Mutex;
 ///
 /// ```no_run
 /// # use spiffe::JwtSource;
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = JwtSource::new().await?;
+/// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
 /// let mut updates = source.updated();
 ///
 /// // Wait for an update
@@ -128,12 +127,14 @@ impl JwtSourceUpdates {
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe::JwtSource;
 /// use std::time::Duration;
+/// use tokio::time::timeout;
 ///
 /// let source = JwtSource::builder()
 ///     .initial_sync_timeout(Duration::from_secs(30))
 ///     .build()
 ///     .await?;
-/// let svid = source.fetch_jwt_svid(&["https://api.example.org"]).await?;
+/// let fetch = source.fetch_jwt_svid(&["https://api.example.org"]);
+/// let svid = timeout(Duration::from_secs(10), fetch).await??;
 /// let bearer_token: &str = svid.token();
 /// # let _ = bearer_token;
 /// source.shutdown().await?;
@@ -539,8 +540,7 @@ impl JwtSource {
     ///
     /// ```no_run
     /// # use spiffe::JwtSource;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = JwtSource::new().await?;
+    /// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
     /// let mut updates = source.updated();
     /// // Wait for the first update notification
     /// updates.changed().await?;
@@ -590,9 +590,7 @@ impl JwtSource {
     ///
     /// ```no_run
     /// # use spiffe::JwtSource;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = JwtSource::new().await?;
-    ///
+    /// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
     /// if source.is_healthy() {
     ///     println!("Source appears healthy");
     /// } else {
@@ -657,8 +655,7 @@ impl JwtSource {
     ///
     /// ```no_run
     /// # use spiffe::{TrustDomain, JwtSource};
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = JwtSource::new().await?;
+    /// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
     /// let trust_domain = TrustDomain::new("example.org")?;
     ///
     /// if let Some(bundle) = source.try_bundle_for_trust_domain(&trust_domain) {
@@ -703,13 +700,14 @@ impl JwtSource {
     ///
     /// ```no_run
     /// # use spiffe::JwtSource;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = JwtSource::new().await?;
+    /// use std::time::Duration;
+    /// use tokio::time::timeout;
     ///
-    /// // Fetch a JWT SVID for specific audiences
-    /// let jwt_svid = source.fetch_jwt_svid(&["service-a", "service-b"]).await?;
+    /// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
+    /// // Fetch a JWT-SVID for specific audiences
+    /// let fetch = source.fetch_jwt_svid(&["service-a", "service-b"]);
+    /// let jwt_svid = timeout(Duration::from_secs(10), fetch).await??;
     /// println!("SPIFFE ID: {}", jwt_svid.spiffe_id());
-    ///
     /// # Ok(())
     /// # }
     /// ```
@@ -748,11 +746,13 @@ impl JwtSource {
     ///
     /// ```no_run
     /// # use spiffe::JwtSource;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = JwtSource::new().await?;
+    /// use std::time::Duration;
+    /// use tokio::time::timeout;
     ///
+    /// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
     /// let spiffe_id = "spiffe://example.org/myservice".parse()?;
-    /// let jwt_svid = source.fetch_jwt_svid_for(&["service-a"], &spiffe_id).await?;
+    /// let fetch = source.fetch_jwt_svid_for(&["service-a"], &spiffe_id);
+    /// let jwt_svid = timeout(Duration::from_secs(10), fetch).await??;
     /// # Ok(())
     /// # }
     /// ```
@@ -971,10 +971,9 @@ impl JwtSource {
     /// # Examples
     ///
     /// ```no_run
-    /// use spiffe::JwtSource;
+    /// # use spiffe::JwtSource;
     /// use std::time::Duration;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = JwtSource::new().await?;
+    /// # async fn example(source: JwtSource) -> Result<(), Box<dyn std::error::Error>> {
     /// // Shutdown with 10 second timeout (graceful, then abort if needed)
     /// source.shutdown_with_timeout(Duration::from_secs(10)).await?;
     /// # Ok(())

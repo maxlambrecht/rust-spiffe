@@ -171,7 +171,7 @@ Related changes:
 // 0.11
 impl Authorizer for ApiOnly {
     fn authorize(&self, peer: &SpiffeId) -> bool {
-        peer.path().starts_with("/api/")
+        peer.trust_domain_name() == "example.org" && peer.path().starts_with("/api/")
     }
 }
 
@@ -180,7 +180,8 @@ use spiffe_rustls::{AuthorizationError, Authorizer, PeerContext};
 
 impl Authorizer for ApiOnly {
     fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError> {
-        if peer.spiffe_id().path().starts_with("/api/") {
+        let id = peer.spiffe_id();
+        if id.trust_domain_name() == "example.org" && id.path().starts_with("/api/") {
             Ok(())
         } else {
             Err(AuthorizationError::new("only API workloads are accepted"))
@@ -188,6 +189,9 @@ impl Authorizer for ApiOnly {
     }
 }
 ```
+
+A rule that checks only the path also accepts matching IDs from federated trust domains,
+so check the trust domain too.
 
 `PeerContext` gives the peer's SPIFFE ID, its leaf certificate (`leaf()`, already
 validated against the bundle of the peer's trust domain) and its role (`role()`,

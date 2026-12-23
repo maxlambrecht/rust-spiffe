@@ -1,10 +1,6 @@
-//! The example binaries choose their crypto provider instead of relying on the
-//! `spiffe-rustls` backend fallback.
-//!
-//! The dev-dependency on `spiffe-rustls` enables `aws-lc-rs` next to the `ring`
-//! feature of the normal dependency, as a repository-root `cargo build` does
-//! through feature unification. With both backends compiled in, a builder with
-//! no chosen provider returns `Error::AmbiguousCryptoProvider`.
+//! The `tonic-rustls` server example starts with both rustls backends compiled
+//! in: `ring`, which `tonic-rustls` always enables, and `aws-lc-rs`, the
+//! `spiffe-rustls` default. rustls then has no process default to fall back on.
 #![allow(unused_crate_dependencies, reason = "shared with the example binaries")]
 
 #[cfg(test)]

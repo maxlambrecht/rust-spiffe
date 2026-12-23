@@ -53,11 +53,10 @@ impl ResolverSettings {
 ///
 /// ```no_run
 /// # #[cfg(feature = "aws-lc-rs")]
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, client_cert_verifier, server_cert_resolver};
 /// use std::sync::Arc;
 ///
-/// let source = spiffe::X509Source::new().await?;
 /// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let resolver = server_cert_resolver(source.clone())
@@ -179,11 +178,10 @@ impl ServerCertResolverBuilder {
 ///
 /// ```no_run
 /// # #[cfg(feature = "aws-lc-rs")]
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, client_cert_resolver, server_cert_verifier};
 /// use std::sync::Arc;
 ///
-/// let source = spiffe::X509Source::new().await?;
 /// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let resolver = client_cert_resolver(source.clone())
