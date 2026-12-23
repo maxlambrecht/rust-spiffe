@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Constants
+# CONTRIBUTING.md names the folder this version unpacks into.
 spire_version="1.16.0"
 spire_folder="spire-${spire_version}"
 spire_archive="${spire_folder}-linux-amd64-musl.tar.gz"
@@ -24,6 +25,25 @@ spire_agent_federated_workload_socket_path="/tmp/spire-agent-federated/public/ap
 # Join-token workload aliases used as registration parent IDs, not attested agent IDs.
 agent_id="spiffe://example.org/myagent"
 agent_federated_id="spiffe://example-federated.org/myagent"
+
+platform="$(uname -sm)"
+if [ "${platform}" != "Linux x86_64" ]; then
+  echo "run-spire.sh supports only Linux x86_64, not ${platform}. Nothing was changed." >&2
+  exit 1
+fi
+
+if [ "${1:-}" != "--yes" ]; then
+  cat >&2 <<EOF
+run-spire.sh is written for CI. Nothing was changed. On this machine, it would:
+- kill every process whose command line contains "spire-server run" or "spire-agent run"
+- delete /tmp/spire-server, /tmp/spire-server-federated, /tmp/spire-agent and
+  /tmp/spire-agent-federated
+- download SPIRE and unpack it into ${PWD}/${spire_folder}
+- leave two SPIRE servers and two agents running
+To accept this, run it again with --yes.
+EOF
+  exit 1
+fi
 
 # Clean up prior runs
 pkill -f "spire-server run" 2>/dev/null || true

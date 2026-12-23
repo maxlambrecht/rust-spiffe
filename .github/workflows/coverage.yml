@@ -58,7 +58,7 @@ jobs:
             --locked
 
       - name: Start SPIRE
-        run: .github/workflows/scripts/run-spire.sh
+        run: .github/workflows/scripts/run-spire.sh --yes
 
       - name: Generate LCOV coverage report
         run: |
@@ -73,4 +73,4 @@ jobs:
 
       - name: Clean up SPIRE
         if: always()
-        run: .github/workflows/scripts/cleanup-spire.sh
+        run: .github/workflows/scripts/cleanup-spire.sh --yes
