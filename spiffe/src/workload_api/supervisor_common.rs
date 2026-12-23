@@ -7,6 +7,7 @@ use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
 use crate::transport::Endpoint;
 use crate::workload_api::error::WorkloadApiError;
+use crate::workload_api::source_publication::Lifecycle;
 use futures::future::{Map, Shared};
 use futures::FutureExt as _;
 use std::future::Future;
@@ -20,14 +21,14 @@ use tokio_util::sync::CancellationToken;
 /// Public-owner cleanup is independent of the supervisor's references to Inner.
 #[derive(Debug)]
 pub(crate) struct SourceOwner {
-    cancel: CancellationToken,
+    lifecycle: Arc<Lifecycle>,
     abort: OnceLock<AbortHandle>,
 }
 
 impl SourceOwner {
-    pub(crate) const fn new(cancel: CancellationToken) -> Self {
+    pub(crate) const fn new(lifecycle: Arc<Lifecycle>) -> Self {
         Self {
-            cancel,
+            lifecycle,
             abort: OnceLock::new(),
         }
     }
@@ -41,7 +42,7 @@ impl SourceOwner {
 
 impl Drop for SourceOwner {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.lifecycle.close();
         if let Some(abort) = self.abort.get() {
             abort.abort();
         }

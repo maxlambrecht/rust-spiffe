@@ -29,7 +29,8 @@ pub enum TerminalSourcePolicy {
     ///
     /// The retained SVID and bundles no longer receive rotations or bundle
     /// removals, so new handshakes may use trust that the Workload API has since
-    /// changed, until the SVID expires.
+    /// changed, until the SVID expires. That includes a withdrawal: the source discards
+    /// one that arrives after it closed, like any other update.
     RetainFinal,
     /// Deny new acquisitions when refresh permanently ends. This is the default.
     #[default]

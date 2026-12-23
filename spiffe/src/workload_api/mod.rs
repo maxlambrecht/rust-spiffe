@@ -39,6 +39,8 @@ pub(crate) mod lifecycle_test_support;
 mod protobuf_debug;
 #[cfg(test)]
 mod secret_debug_tests;
+#[cfg(any(feature = "jwt-source", feature = "x509-source"))]
+pub(crate) mod source_publication;
 #[cfg(all(test, any(feature = "jwt-source", feature = "x509-source")))]
 pub(crate) mod startup_test_support;
 #[cfg(any(feature = "jwt-source", feature = "x509-source"))]

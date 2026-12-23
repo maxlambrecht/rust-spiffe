@@ -541,6 +541,8 @@ impl Inner {
 
             match item.map(|item| item.map_err(Into::into)) {
                 Some(Ok(ctx)) => match self.apply_update(Arc::new(ctx)) {
+                    // The source has closed; the loop ends at its next iteration.
+                    Ok(ApplyUpdateResult::Discarded) => {}
                     Ok(result) => {
                         let applied = result == ApplyUpdateResult::Applied;
                         log.update_accepted(MATERIAL, applied);

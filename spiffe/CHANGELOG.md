@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `X509Source` and `JwtSource` no longer publish an update after they report that they are closed. When a source closed while it was applying an update, for example during a slow SVID picker, `changed()` could return `Closed` and later a new sequence number, and `state()` could still change. An update not yet published at the closure, a withdrawal included, is now discarded and not counted by `MetricsRecorder::record_update`. `changed()` still returns the last update published before the closure once, if that handle hasn't already seen it, then always `Closed`.
 - `JwtSource::shutdown()` and `shutdown_with_timeout()` drop the source's cached JWT-SVID client, so its connection to the Workload API closes while other handles to the source are still alive; a fetch in progress keeps its client until it returns. Before, the connection stayed open until the last handle dropped, and a fetch that was creating a client when shutdown started cached it afterwards; that fetch now returns `JwtSourceError::Closed`. With a custom `client_factory`, the source only drops its references to the clients it got, and keeps the factory, and anything it captures, until the last handle drops.
 
 ### Security
