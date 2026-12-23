@@ -1765,9 +1765,8 @@ fn assert_no_token<T: std::fmt::Debug>(result: &Result<T, WorkloadApiError>, tok
     }
 }
 
-// A buggy agent that accepts a token for another receiver must not make the
-// method return Ok. The token must contain the requested audience; other values
-// are allowed, as go-spiffe allows them.
+// A buggy agent that accepts a token for another receiver must not make the method return Ok.
+// The token must contain the requested audience; other values are allowed.
 #[cfg(feature = "jwt")]
 #[tokio::test]
 async fn validate_jwt_rejects_token_without_requested_audience() {
@@ -1941,8 +1940,7 @@ fn claims_with(extra: &str) -> String {
     format!(r#"{{"sub":"{WORKLOAD}","aud":"receiver","exp":{FAR_EXP}{extra}}}"#)
 }
 
-// A buggy agent that accepts a token before its `nbf` must not make the method
-// return Ok. go-spiffe's re-parse checks `nbf` too.
+// A buggy agent that accepts a token before its `nbf` must not make the method return Ok.
 #[cfg(feature = "jwt")]
 #[tokio::test]
 async fn validate_jwt_rejects_token_not_yet_valid() {

@@ -13,26 +13,27 @@ use std::sync::Arc;
 /// the picker has been consulted about the current response, so don't use a picker to
 /// keep an SVID from being presented.
 ///
-/// When an accepted response changes the source's material, the source publishes that
-/// material before it calls the picker. Until the picker returns, the current selection
-/// stays selected only if the response contains an equal SVID (same certificate chain,
-/// private key and hint); otherwise nothing is selected and
-/// [`X509Source::svid`](crate::X509Source::svid) returns `NoSuitableSvid`. The source
-/// publishes a further revision only if the picker selects a different SVID. A rejected
-/// response with an empty certificate or key works the same way: the source publishes
-/// the drop, keeping the selection only if it wasn't dropped, then calls the picker on
-/// the SVIDs left. If the source closes while the picker runs, its selection is discarded.
+/// The source calls the picker during the initial synchronization, for each accepted response,
+/// and after a rejected response with an [empty certificate or
+/// key](crate::X509Source#empty-values) removed an SVID. After the initial synchronization:
 ///
-/// A withdrawn source doesn't call the picker. A response that reauthorizes it restores
-/// trust and, until the picker returns, the selection made before the withdrawal, if the
-/// response still contains it and no empty value removed it in the meantime. The picker
-/// then runs as above.
+/// - The source publishes what the response changed before it calls the picker, so a slow
+///   picker doesn't delay a removal.
+/// - Until the picker returns, the current selection stays only if the source still holds an
+///   equal SVID (same certificate chain, private key and hint). Otherwise nothing is selected,
+///   and [`X509Source::svid`](crate::X509Source::svid) returns `NoSuitableSvid`.
+/// - If the picker's selection differs from the current one, the source publishes a further
+///   revision.
+/// - If the source closes while the picker runs, the selection is discarded, and what was
+///   published before stays.
+/// - A withdrawn source doesn't call the picker. A response that reauthorizes it restores
+///   trust and, until the picker returns, the selection made before the withdrawal, if the
+///   response still contains it and no empty value removed it in the meantime.
 ///
-/// Implementations must not panic. Implementations must be deterministic for a given
-/// slice of SVIDs, because the selection and its expiry are cached with that context.
-/// Returning `None` or an out-of-range index makes the identity unavailable; the source
-/// never falls back to another SVID. Valid trust updates are still published when
-/// selection fails.
+/// Implementations must not panic, and must be deterministic for a given slice of SVIDs,
+/// because the selection and its expiry are cached. Returning `None` or an out-of-range index
+/// selects nothing: the source never falls back to another SVID, and still publishes valid
+/// trust updates.
 ///
 /// # Example
 ///
@@ -54,10 +55,7 @@ use std::sync::Arc;
 /// }
 /// ```
 pub trait SvidPicker: Send + Sync + 'static {
-    /// Selects an SVID from the provided slice by returning its index.
-    ///
-    /// Returning `None` indicates that no suitable SVID could be selected.
-    /// Returning `Some(index)` selects the SVID at the given index in the slice.
+    /// Returns the index in `svids` of the SVID to present, or `None` if none is suitable.
     fn pick_svid(&self, svids: &[Arc<X509Svid>]) -> Option<usize>;
 }
 

@@ -1,9 +1,7 @@
 //! Workload API endpoint handling.
 //!
-//! SPIFFE Workload API clients discover the endpoint via the
-//! `SPIFFE_ENDPOINT_SOCKET` environment variable.
-//!
-//! Wires that environment variable to the shared [`Endpoint`] parser.
+//! Clients find the endpoint in the `SPIFFE_ENDPOINT_SOCKET` environment variable, which is
+//! parsed with [`Endpoint::parse`].
 
 use crate::transport::Endpoint;
 use crate::workload_api::error::WorkloadApiError;
@@ -11,16 +9,15 @@ use crate::workload_api::error::WorkloadApiError;
 /// Environment variable holding the Workload API endpoint.
 pub const WORKLOAD_API_ENDPOINT_ENV: &str = "SPIFFE_ENDPOINT_SOCKET";
 
-/// Load and parse the Workload API endpoint from `SPIFFE_ENDPOINT_SOCKET`.
+/// Reads and parses the Workload API endpoint in `SPIFFE_ENDPOINT_SOCKET`.
 ///
-/// The value is parsed with [`Endpoint::parse`](crate::transport::Endpoint::parse),
-/// including Unix percent-decoding. It is not a separate path grammar.
+/// [`Endpoint::parse`](crate::transport::Endpoint::parse) has the syntax, which includes
+/// percent-decoding of Unix paths.
 ///
 /// ## Errors
 ///
-/// Returns a [`WorkloadApiError`] if:
-/// - the `SPIFFE_ENDPOINT_SOCKET` environment variable is not set, or
-/// - the value of `SPIFFE_ENDPOINT_SOCKET` is not a valid SPIFFE endpoint URI.
+/// Returns a [`WorkloadApiError`] if the variable is not set, not Unicode, or not a valid
+/// SPIFFE endpoint URI.
 pub fn from_env() -> Result<Endpoint, WorkloadApiError> {
     let raw = std::env::var_os(WORKLOAD_API_ENDPOINT_ENV)
         .ok_or(WorkloadApiError::MissingEndpointSocket)?;

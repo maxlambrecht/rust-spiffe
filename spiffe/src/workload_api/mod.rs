@@ -6,17 +6,12 @@
     not(feature = "jwt-source"),
     doc = crate::doc_links::docs_rs_link!("`crate::JwtSource`", "struct.JwtSource.html")
 )]
-//! A client to interact with the SPIFFE Workload API to fetch X.509 and JWT materials.
+//! Client, endpoint and errors of the SPIFFE Workload API.
 //!
-//! Higher-level types like [`crate::X509Source`] and [`crate::JwtSource`] provide automatic caching
-//! and reconnection. Source construction rejects invalid endpoint configuration, fixed or
-//! from `SPIFFE_ENDPOINT_SOCKET`, and `UNIMPLEMENTED` from the required material RPC
-//! before initial synchronization succeeds.
-//! Transient transport, provisioning, and rejected response failures remain retriable.
-//! After initialization, unsupported RPC statuses retain the existing reconnect policy.
-//! Low-level client calls return errors directly and do not apply source retry policy.
-//!
-//! [`crate::WorkloadApiClient`] provides direct access to one-shot RPCs and streaming updates.
+//! [`crate::WorkloadApiClient`] makes single requests and opens streams. It returns errors
+//! directly and doesn't retry. [`crate::X509Source`] and [`crate::JwtSource`] cache the
+//! material, reconnect, and retry; their documentation says which failures end construction
+//! instead.
 
 // Generated protobuf bindings.
 // Regenerate with: `cargo run -p xtask -- gen spiffe` from the repo root.

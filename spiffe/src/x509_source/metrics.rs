@@ -1,10 +1,10 @@
 use super::errors::MetricsErrorKind;
 
-/// Trait for recording metrics from `X509Source`.
+/// Receives the metrics of an `X509Source`.
 ///
-/// Implement this trait to integrate with your metrics system (e.g., Prometheus, `StatsD`).
-/// Prefer stable, low-cardinality labels when recording metrics.
-/// Implementations must not panic.
+/// Implement this trait to integrate with your metrics system (e.g., Prometheus, `StatsD`),
+/// with stable, low-cardinality labels such as [`MetricsErrorKind::as_str`]. Implementations
+/// must not panic.
 ///
 /// # Example
 ///
@@ -33,19 +33,15 @@ use super::errors::MetricsErrorKind;
 /// // Pass to `X509SourceBuilder::metrics`.
 /// ```
 pub trait MetricsRecorder: Send + Sync {
-    /// Records that an X.509 context update occurred.
+    /// Records an applied X.509 context update.
     fn record_update(&self);
 
-    /// Records that a reconnection attempt is about to occur.
+    /// Records a reconnect: once before each backoff sleep, after the initial synchronization.
     ///
-    /// This metric is recorded exactly once per backoff sleep cycle in steady-state
-    /// operation (not during initial sync). It indicates that the source is about to
-    /// sleep/backoff and retry after a failure in steady-state operation.
-    ///
-    /// **Note:** This is NOT recorded during initial synchronization, which uses
-    /// the `InitialSyncFailed` umbrella metric instead.
+    /// Failed attempts of the initial synchronization record
+    /// [`MetricsErrorKind::InitialSyncFailed`] instead.
     fn record_reconnect(&self);
 
-    /// Records an error with a structured error kind.
+    /// Records an error of the given kind.
     fn record_error(&self, kind: MetricsErrorKind);
 }

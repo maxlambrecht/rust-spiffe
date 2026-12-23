@@ -9,14 +9,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Reconnect/backoff configuration.
-///
-/// When the Workload API connection fails, the source will retry with exponential
-/// backoff between `min_backoff` and `max_backoff`. The backoff includes small jitter
-/// to prevent synchronized reconnect storms in high-concurrency scenarios.
-///
-/// If `min_backoff > max_backoff`, they will be swapped to ensure valid configuration.
-/// A `min_backoff` below 1 ms is raised to 1 ms, and `max_backoff` to at least `min_backoff`.
+/// Range of the exponential reconnect backoff. See [`Self::normalize`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReconnectConfig {
     /// Initial delay before retrying.
@@ -35,11 +28,8 @@ impl Default for ReconnectConfig {
 }
 
 impl ReconnectConfig {
-    /// Creates a `ReconnectConfig` with explicit backoff bounds.
-    ///
-    /// `min_backoff` is the initial retry delay and `max_backoff` is the cap. If
-    /// `min_backoff > max_backoff`, the values are swapped when the source is built, and
-    /// values below 1 ms are raised to 1 ms.
+    /// Creates a configuration with the given bounds, which [`Self::normalize`] adjusts when
+    /// the source is built.
     #[must_use]
     pub(crate) const fn new(min_backoff: Duration, max_backoff: Duration) -> Self {
         Self {
@@ -48,12 +38,8 @@ impl ReconnectConfig {
         }
     }
 
-    /// Normalizes the configuration to ensure `1 ms <= min_backoff <= max_backoff`.
-    ///
-    /// If `min_backoff > max_backoff`, they are swapped. A `min_backoff` below 1 ms is then
-    /// raised to 1 ms, so a failing agent is never retried with no delay, and `max_backoff`
-    /// is raised to at least `min_backoff`. This ensures valid configuration regardless of
-    /// how the config was constructed.
+    /// Ensures `1 ms <= min_backoff <= max_backoff`: swaps inverted bounds, then raises
+    /// `min_backoff` to 1 ms, so a failing agent is never retried with no delay.
     pub(crate) fn normalize(mut self) -> Self {
         if self.min_backoff > self.max_backoff {
             std::mem::swap(&mut self.min_backoff, &mut self.max_backoff);
@@ -64,20 +50,15 @@ impl ReconnectConfig {
     }
 }
 
-/// Normalizes a `ReconnectConfig` to ensure `1 ms <= min_backoff <= max_backoff`.
-///
-/// This is the single authoritative normalization function used by `JwtSource::build_with()`.
-/// All construction paths should normalize through this function to ensure consistency.
+/// Every way to construct a source normalizes its configuration here.
 pub(super) fn normalize_reconnect(reconnect: ReconnectConfig) -> ReconnectConfig {
     reconnect.normalize()
 }
 
-/// Resource limits for defense-in-depth security.
+/// Limits on the bundles a [`JwtSource`] accepts.
 ///
-/// These are best-effort limits intended to prevent accidental or malicious resource exhaustion.
-/// Limits are enforced before a new bundle set is published to consumers.
-///
-/// Use `None` for unlimited (no limit enforced), or `Some(usize)` for a specific limit.
+/// A response over a limit is rejected before any of it is published. This is best-effort
+/// protection against accidental or malicious resource exhaustion. `None` means no limit.
 ///
 /// # Examples
 ///
@@ -102,17 +83,10 @@ pub(super) fn normalize_reconnect(reconnect: ReconnectConfig) -> ReconnectConfig
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceLimits {
-    /// Maximum number of bundles allowed in a bundle set.
-    ///
-    /// `None` means unlimited (no limit enforced).
+    /// Maximum number of bundles in a bundle set.
     pub max_bundles: Option<usize>,
-    /// Maximum bundle JWKS size in bytes (per bundle).
-    ///
-    /// Definition: for each bundle, this is the sum of JWK JSON byte lengths of all
-    /// JWT authorities contained in that bundle. The limit is enforced
-    /// independently per bundle.
-    ///
-    /// `None` means unlimited (no limit enforced).
+    /// Maximum size of each bundle: the sum of the JWK JSON lengths of its JWT authorities, in
+    /// bytes.
     pub max_bundle_jwks_bytes: Option<usize>,
 }
 
@@ -127,10 +101,7 @@ impl Default for ResourceLimits {
 }
 
 impl ResourceLimits {
-    /// Creates a `ResourceLimits` with explicit limits.
-    ///
-    /// Use `None` for unlimited (no limit enforced), or `Some(usize)` for a
-    /// specific limit.
+    /// Creates limits from the given values. `None` means no limit.
     #[must_use]
     pub const fn new(max_bundles: Option<usize>, max_bundle_jwks_bytes: Option<usize>) -> Self {
         Self {
@@ -139,7 +110,7 @@ impl ResourceLimits {
         }
     }
 
-    /// Creates a `ResourceLimits` with all limits set to unlimited (no limits enforced).
+    /// Creates limits that restrict nothing.
     ///
     /// # Examples
     ///
@@ -157,9 +128,7 @@ impl ResourceLimits {
         }
     }
 
-    /// Creates a `ResourceLimits` with default conservative limits.
-    ///
-    /// This is equivalent to `ResourceLimits::default()` but provided for clarity.
+    /// Creates the default limits, like `ResourceLimits::default()`.
     ///
     /// # Examples
     ///
@@ -174,18 +143,9 @@ impl ResourceLimits {
     }
 }
 
-/// Builder for [`JwtSource`].
+/// Configures and builds a [`JwtSource`].
 ///
-/// Use this when you need explicit configuration (socket path, backoff, resource limits).
-/// By default, `build()` waits until initial synchronization succeeds or returns a
-/// terminal startup error. Invalid fixed endpoint syntax, gRPC `INVALID_ARGUMENT`,
-/// and `UNIMPLEMENTED` from the required material RPC fail immediately. Use
-/// [`JwtSourceBuilder::initial_sync_timeout`] to opt into bounding only that construction-time
-/// initial sync.
-///
-/// Construction may succeed even if the current bundle set contains no JWT signing
-/// authorities. In that case, [`JwtSource::is_healthy`] may immediately report `false`
-/// until the agent publishes usable authorities.
+/// [`JwtSourceBuilder::build`] describes what it waits for and which failures it returns.
 ///
 /// # Example
 ///
@@ -243,7 +203,7 @@ impl Default for JwtSourceBuilder {
 }
 
 impl JwtSourceBuilder {
-    /// Creates a new `JwtSourceBuilder`.
+    /// Creates a builder with the default settings.
     ///
     /// # Examples
     ///
@@ -270,24 +230,21 @@ impl JwtSourceBuilder {
 
     /// Sets the Workload API endpoint.
     ///
-    /// Accepts a SPIFFE endpoint URI, such as `unix:///tmp/spire-agent/public/api.sock`
-    /// or `tcp://127.0.0.1:8081`. Syntax is checked once by `build()`, before
-    /// connection attempts or initial synchronization. Invalid fixed configuration
-    /// fails immediately; an unavailable valid endpoint is retried with backoff.
-    /// The last call to `endpoint()` or `client_factory()` selects the client setup.
-    /// When neither is called, `build()` reads `SPIFFE_ENDPOINT_SOCKET` once, with the
-    /// same validation, and uses that endpoint for the life of the source.
+    /// Accepts a SPIFFE endpoint URI, such as `unix:///tmp/spire-agent/public/api.sock` or
+    /// `tcp://127.0.0.1:8081`; [`Endpoint::parse`] has the full syntax. Without `endpoint()`
+    /// or `client_factory()`, the source uses `SPIFFE_ENDPOINT_SOCKET`. If both are called,
+    /// the last call wins.
+    ///
+    /// `build()` reads and parses the endpoint once, and the source uses it for its whole
+    /// life. An invalid endpoint fails at once; a valid one that is unavailable is retried
+    /// with backoff.
     ///
     /// # Security
     ///
-    /// Prefer a Unix socket. A TCP endpoint is plaintext gRPC: JWT-SVIDs
-    /// travel in cleartext, and the source trusts whatever answers at that
-    /// address. Use TCP only where the network authenticates the workload to the
-    /// endpoint (loopback in a network namespace no other workload shares, or
-    /// equivalent controls), as the SPIFFE
-    /// Workload Endpoint specification requires, and no one else can observe
-    /// the traffic (for example, loopback). See the
-    /// [`Endpoint` security note](crate::transport::Endpoint#security).
+    /// Prefer a Unix socket. TCP is plaintext gRPC: JWT-SVIDs travel in cleartext, and the
+    /// source trusts whatever answers at that address. Use it only where the network
+    /// authenticates the workload to the endpoint and no one else can observe the traffic; see
+    /// the [`Endpoint` security note](crate::transport::Endpoint#security).
     ///
     /// # Examples
     ///
@@ -305,18 +262,18 @@ impl JwtSourceBuilder {
         self
     }
 
-    /// Sets a custom client factory.
+    /// Sets a custom client factory, called for every connection attempt and to create the
+    /// client for JWT-SVID fetches.
     ///
-    /// Supervisor setup may drop the returned future on cancellation. Factories
-    /// must tolerate abandonment and yield during asynchronous work; invoking the
-    /// callback or polling its future must not block synchronously. Tasks spawned
-    /// by a custom factory remain that factory's responsibility.
+    /// The returned future can be dropped before it completes: when the source closes, when
+    /// [`Self::initial_sync_timeout`] expires, or when the caller drops `build()` or a JWT-SVID
+    /// fetch. The factory must tolerate that. Neither the call nor a poll of the future may
+    /// block; asynchronous work must yield. Tasks that the factory spawns remain its own
+    /// responsibility.
     ///
-    /// The source drops the clients it gets from the factory when it no longer needs
-    /// them, and on [`JwtSource::shutdown`]; it never closes them. A fetch in progress
-    /// keeps its client until it returns. A factory that returns clones of a client the
-    /// caller keeps leaves that client usable after shutdown. The source keeps the
-    /// factory, and anything it captures, until the last handle to the source drops.
+    /// The source drops the clients it gets when it no longer needs them, and never closes
+    /// them, so a factory can return clones of a client the caller keeps.
+    /// [`JwtSource::shutdown`] describes what is released when.
     #[must_use]
     pub fn client_factory(mut self, factory: ClientFactory) -> Self {
         self.make_client = Some(factory);
@@ -324,11 +281,10 @@ impl JwtSourceBuilder {
         self
     }
 
-    /// Sets the reconnect backoff range.
+    /// Sets the range of the exponential backoff between connection attempts.
     ///
-    /// When the Workload API connection fails, the source will retry with exponential
-    /// backoff between `min_backoff` and `max_backoff`. If `min_backoff > max_backoff`,
-    /// the values are swapped. Values below 1 ms are raised to 1 ms.
+    /// If `min_backoff > max_backoff`, the values are swapped. Values below 1 ms are raised to
+    /// 1 ms.
     ///
     /// The backoff returns to `min_backoff` only after a stream is stable: it applied an
     /// update, or stayed open for `max_backoff`. A stream that re-delivers the held material
@@ -346,16 +302,13 @@ impl JwtSourceBuilder {
     /// ```
     #[must_use]
     pub const fn reconnect_backoff(mut self, min_backoff: Duration, max_backoff: Duration) -> Self {
-        // Normalization happens at the authoritative boundary in JwtSource::build_with().
-        // This setter stores the raw values; normalization ensures 1 ms <= min <= max.
+        // Stored as given: `normalize_reconnect` adjusts them when the source is built.
         self.reconnect = ReconnectConfig::new(min_backoff, max_backoff);
         self
     }
 
-    /// Sets resource limits for defense-in-depth security.
-    ///
-    /// These limits prevent resource exhaustion from malicious or misconfigured agents.
-    /// Default limits are reasonable for most use cases.
+    /// Sets the resource limits for received bundles, against malicious or misconfigured
+    /// agents.
     ///
     /// # Examples
     ///
@@ -378,9 +331,7 @@ impl JwtSourceBuilder {
         self
     }
 
-    /// Sets an optional metrics recorder for observability.
-    ///
-    /// The metrics recorder will be called to record updates, reconnections, and errors.
+    /// Sets a recorder for updates, reconnects and errors.
     ///
     /// # Examples
     ///
@@ -406,14 +357,11 @@ impl JwtSourceBuilder {
         self
     }
 
-    /// Sets the graceful deadline used by [`JwtSource::shutdown`].
+    /// Sets the grace period of [`JwtSource::shutdown`], 30 seconds by default.
     ///
-    /// On expiry, shutdown requests supervisor abort and then waits for actual
-    /// termination. This is not an absolute bound on synchronous callbacks or
-    /// destructors. With `None`, shutdown waits indefinitely and never aborts.
-    /// An explicit [`JwtSource::shutdown_with_timeout`] call uses its own argument.
-    ///
-    /// Default is 30 seconds.
+    /// When it expires, shutdown aborts the background task and still waits for it to end, so
+    /// this is not a hard limit; see [`JwtSource::shutdown_with_timeout`], which takes its
+    /// own. With `None`, shutdown waits indefinitely and never aborts.
     ///
     /// # Examples
     ///
@@ -431,28 +379,18 @@ impl JwtSourceBuilder {
         self
     }
 
-    /// Sets an optional timeout for the initial synchronization performed by `build()`.
+    /// Bounds how long `build()` waits for the initial synchronization. By default, there is
+    /// no limit.
     ///
-    /// By default this is `None`: recoverable transport, provisioning, and response
-    /// failures retry until initial sync succeeds, so `build()` can wait indefinitely,
-    /// including for a workload that is not registered (`NoIdentityIssued`). Invalid
-    /// endpoint configuration (fixed or from `SPIFFE_ENDPOINT_SOCKET`), gRPC
-    /// `INVALID_ARGUMENT`, and `UNIMPLEMENTED` from the required material RPC return
-    /// immediately without waiting for this timeout.
+    /// This is a single deadline for the whole synchronization, including pending attempts and
+    /// backoff. When it expires, `build()` returns [`JwtSourceError::InitialSyncTimeout`] with
+    /// the most recent recoverable failure, or `None` if there was none. It doesn't change
+    /// which failures are retried, terminal failures don't wait for it, and it doesn't apply
+    /// to reconnects after construction.
     ///
-    /// When configured, the timeout is a single deadline around the whole initial sync,
-    /// including pending attempts and backoff sleeps. On timeout `build()` returns
-    /// [`JwtSourceError::InitialSyncTimeout`] carrying the most recent recoverable failure
-    /// observed before the timeout was returned, or `None` if none was observed.
-    /// That failure is a diagnostic; the timeout does not change which failures retry.
-    ///
-    /// Each wake-up advances the sync before checking the deadline. If the task is
-    /// polled late, that poll can still complete `build()` with a source or a terminal
-    /// error, or record a newer failure before the timeout is returned.
-    ///
-    /// The timeout bounds only the initial sync performed during source construction.
-    /// It does not bound background reconnects or update retries after the source has
-    /// been constructed.
+    /// The deadline is not a hard cutoff: each wake-up advances the synchronization before
+    /// checking it. If the task is polled late, that poll can still complete `build()` with a
+    /// source or a terminal error, or record a newer failure.
     ///
     /// # Examples
     ///
@@ -470,47 +408,40 @@ impl JwtSourceBuilder {
         self
     }
 
-    /// Builds a ready-to-use [`JwtSource`].
+    /// Connects to the Workload API, waits for the first JWT bundles, and starts the
+    /// background task that keeps them current.
     ///
-    /// On success, the returned source has completed an initial synchronization with
-    /// the Workload API and will continue updating in the background.
-    /// Readiness means JWT bundles only: it does not imply that a JWT-SVID can be
-    /// issued to this workload. For example, a SPIRE agent with
-    /// `allow_unauthenticated_verifiers` enabled serves bundles to unregistered
-    /// workloads, whose [`JwtSource::fetch_jwt_svid`] then fails with
-    /// `FetchJwtSvid(NoIdentityIssued)` or `FetchJwtSvid(PermissionDenied(_))`.
-    /// Applications that issue JWT-SVIDs should fetch one at startup.
-    /// The initial bundle set may contain no JWT signing authorities; in that case,
-    /// [`JwtSource::is_healthy`] may report `false` until usable authorities arrive.
-    /// The on-demand JWT SVID client is created lazily on the first
-    /// [`JwtSource::fetch_jwt_svid`] call, so client-creation failures for on-demand
-    /// JWT SVID fetching are reported by `fetch_jwt_svid` rather than `build`.
+    /// Failures that can go away are retried with backoff until
+    /// [`JwtSourceBuilder::initial_sync_timeout`] expires, or without limit if it isn't set.
+    /// These include an unreachable endpoint, a denied request and a rejected response.
+    ///
+    /// A ready source doesn't mean that the workload can be issued a JWT-SVID; see
+    /// [Startup](crate::jwt_source#startup). The bundles may also hold no JWT authorities yet,
+    /// and [`JwtSource::is_healthy`] is `false` until some arrive. The client for JWT-SVID
+    /// fetches is created on the first fetch, which reports a failure to create it.
     ///
     /// # Errors
     ///
-    /// Returns a [`JwtSourceError`] if the endpoint configuration is invalid, the
-    /// initial synchronization fails with a terminal error, or the optional
-    /// initial synchronization timeout elapses. An unreachable endpoint is retried, not
-    /// returned.
-    /// Invalid fixed endpoint syntax returns `Source(WorkloadApiError::Endpoint(_))`
-    /// before initialization. Without `endpoint()` or `client_factory()`,
-    /// `SPIFFE_ENDPOINT_SOCKET` is read once: unset, non-Unicode, or invalid values
-    /// return `Source(_)` before initialization, and the resolved endpoint is used for
-    /// the life of the source. The required material RPC returning `UNIMPLEMENTED`
-    /// returns `UnsupportedRpc`; the original status remains its diagnostic cause.
-    /// Transient connection and provisioning failures retry, subject to the optional
-    /// initial synchronization timeout. After correcting a terminal failure, build
-    /// a new source.
+    /// After fixing the cause of an error, build a new source.
+    ///
+    /// - [`JwtSourceError::Source`], before any connection attempt, if the endpoint is not
+    ///   valid: the one passed to `endpoint()`, or, without `endpoint()` or
+    ///   `client_factory()`, the one in `SPIFFE_ENDPOINT_SOCKET`, which must also be set and
+    ///   be Unicode.
+    /// - [`JwtSourceError::Source`] if the agent answers `FetchJWTBundles` with gRPC
+    ///   `INVALID_ARGUMENT`, or a client factory returns that status. Other errors of a client
+    ///   factory are retried.
+    /// - [`JwtSourceError::UnsupportedRpc`] if the agent answers `FetchJWTBundles` with
+    ///   `UNIMPLEMENTED`.
+    /// - [`JwtSourceError::InitialSyncTimeout`] if the timeout expires first.
     ///
     /// # Panics
     ///
-    /// Panics if the current Tokio runtime has no time driver; see the `# Runtime` section
-    /// of [`JwtSource`].
+    /// Panics if there is no current Tokio runtime, or if it has no time driver; see
+    /// [Runtime](JwtSource#runtime).
     pub async fn build(self) -> Result<JwtSource, JwtSourceError> {
-        // Endpoint configuration is resolved and validated once, before any connection
-        // attempt. Invalid configuration is terminal; an unavailable valid endpoint is
-        // retried. The resolved endpoint is reused for the source's lifetime. Custom
-        // factories are called on every attempt and keep their own retry behavior.
+        // Resolved once, before any connection attempt, and reused for the source's lifetime.
+        // A custom factory is called on every attempt instead.
         let client = if let Some(raw) = self.endpoint {
             fixed_endpoint_client(Endpoint::parse(&raw).map_err(WorkloadApiError::from)?)
         } else if let Some(factory) = self.make_client {
@@ -552,7 +483,6 @@ mod tests {
 
     #[test]
     fn reconnect_config_normalization() {
-        // Test that normalization swaps min/max when min > max
         let config = ReconnectConfig {
             min_backoff: Duration::from_secs(10),
             max_backoff: Duration::from_secs(1),
@@ -561,7 +491,6 @@ mod tests {
         assert_eq!(normalized.min_backoff, Duration::from_secs(1));
         assert_eq!(normalized.max_backoff, Duration::from_secs(10));
 
-        // Test that normalization preserves valid config
         let config = ReconnectConfig {
             min_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(10),
@@ -570,7 +499,6 @@ mod tests {
         assert_eq!(normalized.min_backoff, Duration::from_millis(200));
         assert_eq!(normalized.max_backoff, Duration::from_secs(10));
 
-        // Test that normalization handles equal values
         let config = ReconnectConfig {
             min_backoff: Duration::from_secs(5),
             max_backoff: Duration::from_secs(5),
@@ -615,11 +543,8 @@ mod tests {
 
     #[test]
     fn reconnect_config_setter_does_not_normalize() {
-        // Test that reconnect_backoff is a pure setter and does NOT normalize.
-        // Normalization happens at the authoritative boundary in JwtSource::build_with().
         let builder = JwtSourceBuilder::new()
             .reconnect_backoff(Duration::from_secs(10), Duration::from_secs(1));
-        // Builder stores raw values; normalization happens later at the boundary
         assert_eq!(builder.reconnect.min_backoff, Duration::from_secs(10));
         assert_eq!(builder.reconnect.max_backoff, Duration::from_secs(1));
     }
@@ -638,7 +563,6 @@ mod tests {
 
     #[test]
     fn normalize_reconnect_authoritative_boundary() {
-        // This test verifies that normalize_reconnect() is the single authoritative boundary.
         let inverted = ReconnectConfig {
             min_backoff: Duration::from_secs(10),
             max_backoff: Duration::from_secs(1),
@@ -647,7 +571,6 @@ mod tests {
         assert_eq!(normalized.min_backoff, Duration::from_secs(1));
         assert_eq!(normalized.max_backoff, Duration::from_secs(10));
 
-        // Verify that valid configs are preserved
         let valid = ReconnectConfig {
             min_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(10),

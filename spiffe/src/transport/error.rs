@@ -280,11 +280,9 @@ impl TransportError {
 
     /// Creates a gRPC status error with a diagnostic source.
     ///
-    /// The supplied code determines the classification, and the formatted error
-    /// shows only the code. The source provides diagnostic context without
-    /// overriding the code or message. It is returned by
-    /// [`std::error::Error::source`] and formatted as given, so don't pass a source
-    /// whose `Display` or `Debug` includes the message.
+    /// The code determines the classification, and `Display` shows only the code. The source
+    /// adds diagnostic context: [`std::error::Error::source`] returns it, formatted as given,
+    /// so don't pass a source whose `Display` or `Debug` includes the message.
     pub fn status_with_source(
         code: GrpcStatusCode,
         message: impl Into<Box<str>>,
@@ -302,13 +300,7 @@ impl TransportError {
 
     /// Creates a gRPC status error from a status received over gRPC.
     ///
-    /// The code and message are copied into the error. The message stays available
-    /// through [`GrpcStatusError::message`] and is omitted from `Display` and
-    /// `Debug`. [`std::error::Error::source`] returns the status's own cause, if
-    /// any, instead of the status: the status's message, details and metadata are
-    /// not reachable through the error. A cause whose source chain reaches another
-    /// gRPC status is dropped, and a status without a cause keeps only its code and
-    /// message.
+    /// [`GrpcStatusError`] describes what is kept of the status and what is dropped.
     ///
     /// Hidden: it exists for `spire-api`, which shares this crate's transport, and
     /// isn't covered by the stability policy.

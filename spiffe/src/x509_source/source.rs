@@ -25,16 +25,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::WorkloadApiError;
 
-/// Handle for receiving update notifications from an [`X509Source`].
+/// Receives update notifications from an [`X509Source`].
 ///
-/// This type wraps the underlying notification mechanism and provides a clean
-/// API for detecting when the X.509 context has been updated.
-///
-/// Cloning this handle creates another receiver that shares the same update
-/// stream. Each receiver observes the latest sequence number; if a receiver
-/// is slow to consume updates, intermediate sequence numbers may be skipped
-/// (this is the standard behavior of `watch` channels).
-///
+/// A clone is another receiver of the same updates. Each receiver sees the latest sequence
+/// number, so a slow one can skip intermediate numbers.
 /// # Examples
 ///
 /// ```no_run
@@ -58,24 +52,17 @@ pub struct X509SourceUpdates {
 }
 
 impl X509SourceUpdates {
-    /// Waits for the next update and returns the new sequence number.
+    /// Waits for the next update and returns its sequence number.
     ///
-    /// This method waits for the next rotation after initial synchronization.
-    /// The initial sync does not trigger a notification; only subsequent updates
-    /// are notified.
-    ///
-    /// This method will return an error if the source has been closed or
-    /// the internal update task has terminated (e.g., due to shutdown or
-    /// an internal error). An update published before closure that this handle
-    /// has not seen yet is returned first, including after the last source handle
-    /// is dropped; the next call returns the error, and so does every call after it.
+    /// The initial sync isn't an update, and one published before [`X509Source::updated`] was
+    /// called counts as seen. If this receiver hasn't seen the latest update published before
+    /// the source closed, that update is still returned, once, even after the last source
+    /// handle is dropped. After that, every call returns the error.
     ///
     /// # Errors
     ///
-    /// Returns [`X509SourceError::Closed`] if the source has been shut down
-    /// or the internal update task has terminated. This can occur due to:
-    /// - Explicit shutdown via [`X509Source::shutdown`] or [`X509Source::shutdown_with_timeout`]
-    /// - Internal task termination (e.g., supervisor task panic)
+    /// Returns [`X509SourceError::Closed`] once the source has closed, by shutdown or because
+    /// its background task ended, for example after a panic.
     pub async fn changed(&mut self) -> Result<u64, X509SourceError> {
         self.updates
             .changed()
@@ -83,27 +70,20 @@ impl X509SourceUpdates {
             .map_err(|SourceClosed| X509SourceError::Closed)
     }
 
-    /// Returns the last sequence number without waiting.
-    ///
-    /// This method never blocks and always returns immediately with the
-    /// current sequence number.
+    /// Returns the current sequence number without waiting.
     pub fn last(&self) -> u64 {
         self.updates.last()
     }
 
-    /// Waits for the sequence number to satisfy a predicate.
+    /// Waits for a sequence number that satisfies `f`, starting with the current one.
     ///
-    /// This method first checks whether the source is closed, then checks the
-    /// current sequence number; if the predicate is already satisfied, it returns
-    /// immediately without waiting and marks that sequence number seen, so the next
-    /// `changed()` waits for a newer one. Otherwise, it repeatedly calls `changed()`
-    /// until the predicate returns `true`. Every sequence number passed to the predicate
-    /// counts as seen, even if the returned future is dropped before it completes, so a
-    /// later `changed()` doesn't return it.
+    /// Every number passed to `f` counts as seen, even if the returned future is dropped
+    /// before it completes, so a later [`changed`](Self::changed) doesn't return it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the source has been closed.
+    /// Returns [`X509SourceError::Closed`] if the source is closed, even if the current number
+    /// satisfies `f`, or if it closes before a number does.
     pub async fn wait_for<F>(&mut self, f: F) -> Result<u64, X509SourceError>
     where
         F: FnMut(&u64) -> bool,
@@ -143,68 +123,78 @@ impl X509SourceUpdates {
 ///
 /// # Startup
 ///
-/// During initial sync, `InvalidArgument` from the client factory or the
-/// material stream RPC fails construction without retry. `Unimplemented`
-/// from the material stream RPC also fails construction, while a factory
-/// `Unimplemented` is retried with backoff.
+/// Construction retries failures with backoff, except the ones that
+/// [`X509SourceBuilder::build`] returns. [`X509SourceBuilder::initial_sync_timeout`] bounds
+/// it.
 ///
-/// After readiness, both statuses trigger reconnection with backoff and leave
-/// the snapshot and its permission unchanged. Existing withdrawals and normal
-/// usability checks, including expiry where applicable, still apply.
-/// Retrying `InvalidArgument` after readiness is a deliberate exception to
-/// [SPIFFE Workload Endpoint §6].
+/// During construction, `InvalidArgument` from the client factory or the material RPC
+/// (`FetchX509SVID`) and `Unimplemented` from the material RPC fail without retry.
+/// `Unimplemented` from the client factory is retried.
+///
+/// After construction, both statuses are retried with backoff and change neither the held
+/// material nor its permission. An earlier withdrawal and the SVID's expiry still apply.
+/// Retrying `InvalidArgument` then is a deliberate exception to [SPIFFE Workload Endpoint §6].
 ///
 /// [SPIFFE Workload Endpoint §6]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#6-error-codes
 ///
 /// # Updates, rejections and withdrawal
 ///
-/// Updates are applied atomically. A valid complete response replaces the trust view even
-/// when the picker selects no SVID or the selected SVID is expired; [`X509Source::svid`]
-/// then returns `NoSuitableSvid` and never falls back. `PermissionDenied` and
-/// `NoIdentityIssued` on the material RPC withdraw the material until a valid complete
-/// response reauthorizes it.
+/// Each response is a complete update, and is applied atomically or rejected. What the source
+/// holds changes as follows:
 ///
-/// Malformed and over-limit updates are rejected and retain the current material and
-/// revision. A response whose SVID has an empty `bundle` is also rejected (Workload API
-/// §4.5), but drops the held bundles it may replace (§4.4), federated or local: those of the
-/// trust domain of that SVID's leaf certificate and of the one its `spiffe_id` names. The
-/// source then holds empty bundles for them, so peers of those trust domains fail validation
-/// until a valid complete response arrives. If the leaf is not one X.509-SVID parsing
-/// accepts (the private key aside), the bundles of all held SVIDs' trust domains are dropped
-/// too. A response whose SVID has an empty `x509_svid` or `x509_svid_key` is rejected the
-/// same way and drops the held SVIDs it may replace: those with the SPIFFE ID of that SVID's
-/// leaf certificate or the one its `spiffe_id` names, or every held SVID if neither can be
-/// read. A configured picker then selects among the SVIDs left; without one,
-/// [`X509Source::svid`] returns `NoSuitableSvid` if the selected SVID was dropped, until a
-/// valid complete response arrives. [`X509Context::default_svid`] still names the first
-/// remaining SVID, so present [`X509Source::svid`], not `context().default_svid()`. The rest of the response, including its
-/// `federated_bundles`, is not applied, and the held bundles stay. Read
-/// [`X509Source::state`] to see the latest rejection and count since the last accepted
-/// response, including when the material revision stays the same.
+/// | Event | SVIDs and bundles |
+/// |-------|-------------------|
+/// | Valid complete response | Replaced, even if the picker selects no SVID or the selected SVID is expired |
+/// | `PermissionDenied` or `NoIdentityIssued` on the material RPC | Withdrawn until a valid complete response reauthorizes it |
+/// | Malformed or over-limit response | Kept |
+/// | Response with an empty SVID bundle, certificate or key | Rejected, and what the [empty value](#empty-values) may replace is removed. The rest is kept |
+/// | Any other connection or stream failure | Kept, while the source reconnects with backoff |
 ///
-/// A configured picker runs only after the source publishes what an accepted update or an
-/// empty value removes, so a slow picker doesn't delay the removal. Until the picker
-/// returns, the selected SVID stays selected only if the source still holds it, and
-/// [`X509Source::svid`] otherwise returns `NoSuitableSvid`. A withdrawn source doesn't call
-/// the picker, so a response that reauthorizes it keeps only the SVID selected before the
-/// withdrawal. If the picker then selects another SVID, that selection is published as a
-/// further revision.
+/// While the source is open and its material is permitted, [`X509Source::svid`] returns
+/// `NoSuitableSvid` if no unexpired SVID is selected. It never falls back to another SVID.
+///
+/// [`X509Source::state`] reports the withdrawal reason, the latest rejection, and the number
+/// of rejections since the last accepted response, including when the material revision stays
+/// the same.
+///
+/// A configured picker runs only after the source has published what a response removes, so a
+/// slow picker doesn't delay the removal. [`SvidPicker`] describes what is selected until it
+/// returns.
+///
+/// ## Empty values
+///
+/// The Workload API requires these SVID fields. A response in which one is empty is rejected
+/// (Workload API §4.5), and the values received before must not be kept (§4.4). Until a valid
+/// complete response arrives:
+///
+/// - An empty `bundle` replaces with empty ones the held bundles, local or federated, of the
+///   trust domain of that SVID's leaf certificate and of the one its `spiffe_id` names. If the
+///   leaf is not one X.509-SVID parsing accepts (the private key aside), this includes the
+///   bundles of all held SVIDs' trust domains. Peers of those trust domains fail validation.
+/// - An empty `x509_svid` or `x509_svid_key` removes the held SVIDs with the SPIFFE ID of that
+///   SVID's leaf certificate or the one its `spiffe_id` names, or every held SVID if neither
+///   can be read. A configured picker then selects among the SVIDs left. Without one,
+///   [`X509Source::svid`] returns `NoSuitableSvid` if the selected SVID was removed.
+///   [`X509Context::default_svid`] still names the first remaining SVID, so present
+///   [`X509Source::svid`], not `context().default_svid()`.
+///
+/// Nothing else in the rejected response is applied, its `federated_bundles` included, and the
+/// other held SVIDs and bundles stay.
 ///
 /// # Shutdown
 ///
-/// Use [`X509Source::shutdown`] to stop the supervisor within the builder's
-/// shutdown deadline, or [`X509Source::shutdown_with_timeout`] for an explicit one.
+/// [`X509Source::shutdown`] stops the background task with the builder's grace period, and
+/// [`X509Source::shutdown_with_timeout`] with an explicit one.
 ///
-/// Closure is final, however the source closes: an update it hasn't published by then,
-/// a withdrawal included, is discarded, and [`X509Source::state`] no longer changes. If a
-/// picker is still running, its selection is discarded and what was published before it
-/// ran stays.
+/// Closure is final, however the source closes: an update it hasn't published by then, a
+/// withdrawal included, is discarded, and [`X509Source::state`] no longer changes.
 ///
 /// # Runtime
 ///
 /// Build and use the source under Tokio with the I/O and time drivers enabled
 /// (`#[tokio::main]` and `Builder::enable_all()` do). `build()` panics in the caller if
-/// the current runtime has no time driver, before contacting the Workload API.
+/// there is no current runtime, or if it has no time driver, before contacting the
+/// Workload API.
 ///
 /// The supervisor is spawned onto the runtime that is current when `build()` runs. That
 /// runtime must outlive the source and keep being polled: a current-thread runtime that
@@ -217,13 +207,15 @@ pub struct X509Source {
     _shutdown_guard: Arc<SourceOwner>,
 }
 
-/// One coherent authoritative X.509 observation, including final state after closure.
+/// One coherent observation of an [`X509Source`], including its final state after closure.
 ///
-/// The revision changes on accepted material changes, withdrawal, recovery, and a rejected
-/// empty SVID bundle, certificate or key that drops permitted material. Other rejections change only the
-/// diagnostics, at the same revision. Diagnostics clear on any accepted response. Closure
-/// is separate: `context()` and `svid()` describe final permission, while source getters
-/// additionally reject closure. Previously acquired credentials remain caller-owned.
+/// The revision advances on an accepted change, a withdrawal, a recovery, and a rejected empty
+/// SVID bundle, certificate or key that removes permitted material. Other rejections change
+/// only the diagnostics, and any accepted response clears those.
+///
+/// [`Self::context`] and [`Self::svid`] also work after closure, when the source's own getters
+/// fail. Credentials you already obtained stay yours: a later withdrawal or closure doesn't
+/// revoke them.
 #[derive(Clone, Debug)]
 pub struct X509SourceState {
     ctx: Arc<X509Context>,
@@ -237,25 +229,21 @@ pub struct X509SourceState {
 }
 
 impl X509SourceState {
-    /// Authoritative material revision (initial synchronization is revision zero).
+    /// Revision of the material. The initial synchronization is revision zero.
     pub const fn revision(&self) -> u64 {
         self.revision
     }
-    /// Whether refresh has permanently ended or shutdown was requested.
+    /// Whether the source has closed, or its shutdown was requested.
     pub const fn is_closed(&self) -> bool {
         self.closed
     }
-    /// Permission error that withdrew this material RPC, if any.
+    /// The permission error that withdrew the material, if it is withdrawn.
     pub const fn withdrawal(&self) -> Option<&Arc<WorkloadApiError>> {
         self.withdrawal.as_ref()
     }
-    /// Reason for the latest rejected response since the last accepted response, if any.
+    /// Why the latest rejected response since the last accepted one was rejected, if any.
     ///
-    /// Most rejections keep the last accepted material. An empty SVID bundle
-    /// ([`X509UpdateRejection::MissingRequiredField`] for `X509SVID.bundle`) also drops the
-    /// bundle of that SVID's trust domain, and an empty SVID certificate or key (for
-    /// `X509SVID.x509_svid` or `X509SVID.x509_svid_key`) drops the held SVID it replaces;
-    /// see [`X509UpdateRejection`].
+    /// Most rejections keep the held material; see [`X509UpdateRejection`].
     pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
         self.last_rejection
     }
@@ -266,7 +254,7 @@ impl X509SourceState {
     pub const fn consecutive_rejections(&self) -> u64 {
         self.consecutive_rejections
     }
-    /// Current permitted context, independent of local identity selectability and closure.
+    /// The held SVIDs and bundles, whether or not an SVID is selected or the source is closed.
     ///
     /// # Errors
     /// Returns `Withdrawn` until a valid complete response reauthorizes the RPC.
@@ -274,10 +262,11 @@ impl X509SourceState {
         self.assert_permitted()?;
         Ok(Arc::clone(&self.ctx))
     }
-    /// Picker-selected identity, if permitted and unexpired at acquisition time.
+    /// The selected SVID, if the material is permitted and the SVID is unexpired now.
     ///
     /// # Errors
-    /// Returns `Withdrawn` or `NoSuitableSvid`. An unavailable wall clock fails closed.
+    /// Returns `Withdrawn` or `NoSuitableSvid`. If the wall clock can't be read, it fails
+    /// closed.
     pub fn svid(&self) -> Result<Arc<X509Svid>, X509SourceError> {
         self.svid_at(unix_timestamp_now())
     }
@@ -288,7 +277,7 @@ impl X509SourceState {
         }
         self.selected.clone().ok_or(X509SourceError::NoSuitableSvid)
     }
-    /// Whether this observation currently permits a usable local identity.
+    /// Whether [`Self::svid`] returns an SVID now.
     pub fn is_usable(&self) -> bool {
         self.svid().is_ok()
     }
@@ -377,17 +366,12 @@ impl X509Source {
         &self.inner
     }
 
-    /// Creates an `X509Source` using the default Workload API endpoint.
+    /// Creates an `X509Source` with the default settings and the endpoint in
+    /// `SPIFFE_ENDPOINT_SOCKET`.
     ///
-    /// The endpoint is resolved from `SPIFFE_ENDPOINT_SOCKET`. The source selects the default
-    /// X.509 SVID when multiple SVIDs are available.
-    ///
-    /// This waits until the first successful synchronization, with no timeout; go-spiffe's
-    /// `NewX509Source` also waits for the first update unless its context is cancelled. An
-    /// agent that is not running, a socket that does not exist, and a workload that is not
-    /// registered yet are all retried with backoff, so `new()` does not return in those
-    /// cases. To bound the wait, build the source with
-    /// [`X509SourceBuilder::initial_sync_timeout`]:
+    /// This waits for the first SVID with no timeout. An agent that isn't running, a socket
+    /// that doesn't exist, and a workload that isn't registered yet are retried with backoff.
+    /// To bound the wait, use [`X509SourceBuilder::initial_sync_timeout`]:
     ///
     /// ```no_run
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -402,35 +386,21 @@ impl X509Source {
     /// # }
     /// ```
     ///
-    /// On success, the returned source is already synchronized with the agent and will keep
-    /// updating in the background until it is closed. The
-    /// [module documentation](crate::x509_source#startup) describes startup in full.
+    /// The [module documentation](crate::x509_source#startup) describes startup in full.
     ///
     /// # Errors
     ///
-    /// Returns an [`X509SourceError`] only for failures that retrying can't fix:
-    /// - `SPIFFE_ENDPOINT_SOCKET` is unset, not Unicode, or not a valid endpoint URI
-    ///   ([`X509SourceError::Source`], before any connection attempt),
-    /// - the agent answers `FetchX509SVID` with gRPC `INVALID_ARGUMENT`
-    ///   ([`X509SourceError::Source`]),
-    /// - or the agent doesn't implement `FetchX509SVID` ([`X509SourceError::UnsupportedRpc`]).
-    ///
-    /// Failing to connect to the endpoint, and receiving no usable SVID, are retried
-    /// rather than returned.
+    /// Returns only failures that retrying can't fix, listed in [`X509SourceBuilder::build`].
     ///
     /// # Panics
     ///
-    /// Panics if the current Tokio runtime has no time driver; see the `# Runtime` section
-    /// of [`X509Source`].
+    /// Panics like [`X509SourceBuilder::build`].
     pub async fn new() -> Result<Self, X509SourceError> {
         X509SourceBuilder::new().build().await
     }
 
-    /// Creates a builder for configuring an [`X509Source`].
-    ///
-    /// The builder allows customizing how the source connects to the SPIFFE
-    /// Workload API and how X.509 material is managed (e.g. endpoint selection,
-    /// reconnection behavior, resource limits).
+    /// Creates a builder, to configure the endpoint, picker, backoff, limits, metrics and
+    /// timeouts.
     ///
     /// # Examples
     ///
@@ -452,19 +422,18 @@ impl X509Source {
 
     /// Returns a handle for receiving update notifications.
     ///
-    /// The handle yields a monotonically increasing sequence number on each
-    /// authoritative material change, withdrawal, or recovery. This can be used to detect when
-    /// the context has changed without polling.
+    /// The sequence number starts at 0 and advances on each accepted change, withdrawal and
+    /// recovery, and when a rejected empty SVID bundle, certificate or key removes permitted
+    /// material.
     ///
-    /// **Note:** The initial sequence number is 0. Notifications are sent when the selected
-    /// SVID or the order-insensitive SVID/bundle material changes. Reordering non-selected
-    /// SVIDs or bundle authorities does not notify. The initial sync does not trigger a
-    /// notification, and neither do re-deliveries of unchanged material (e.g. on reconnect
-    /// after a dropped stream or agent restart). A byte-identical valid response following
-    /// withdrawal restores permission and advances the sequence. An empty SVID bundle,
-    /// certificate or key that drops permitted material also advances it.
-    /// Observe rejection diagnostics through [`Self::state`]. Diagnostic changes alone leave
-    /// this sequence unchanged.
+    /// An accepted response is a change if the selected SVID, the Workload API's default SVID,
+    /// or the set of SVIDs or bundles differs. The order of the other SVIDs and of bundle
+    /// authorities doesn't matter. After a withdrawal, a response with the same material is a
+    /// recovery.
+    ///
+    /// The initial sync, a re-delivery of unchanged material (for example after a reconnect),
+    /// and a rejection that removes nothing don't advance it. Read rejections from
+    /// [`Self::state`].
     ///
     /// # Examples
     ///
@@ -484,36 +453,25 @@ impl X509Source {
         }
     }
 
-    /// Returns `true` if the source appears healthy and can likely provide an SVID.
+    /// Returns `true` if the source is running and can provide an SVID.
     ///
-    /// This method checks that:
-    /// - The source is not closed or cancelled
-    /// - The update supervisor is still running
-    /// - The most recently accepted update produced a selectable SVID
-    /// - That selected SVID's leaf certificate `notAfter` is still in the future
-    /// - The bundle for that SVID's trust domain has at least one authority
+    /// All of these must hold:
     ///
-    /// As for `JwtSource::is_healthy`, rejected updates alone do not change the result: a
-    /// malformed or over-limit update keeps the last accepted material. An empty SVID bundle
-    /// for the selected SVID's trust domain drops that bundle, so this method then returns
-    /// `false` until a valid complete response arrives; one for another trust domain doesn't
-    /// change the result. An empty SVID certificate or key that drops the selected SVID
-    /// also makes it return `false`. Use
+    /// - The source isn't closed, and its background task is running.
+    /// - The material isn't withdrawn.
+    /// - An SVID is selected, and its leaf certificate's `notAfter` is in the future.
+    /// - The bundle for that SVID's trust domain has at least one authority.
+    ///
+    /// A rejected update that keeps the material doesn't change the result; use
     /// [`X509SourceState::last_rejection`] and [`X509SourceState::consecutive_rejections`] to
-    /// alert on rejected updates.
+    /// alert on those. An [empty value](X509Source#empty-values) can turn it `false`.
     ///
-    /// **Note:** This check is inherently racy. Between calling `is_healthy()` and
-    /// `svid()`, the source may be shut down or the context may change. Use this
-    /// for best-effort health checks (e.g., monitoring), not for synchronization.
-    /// If you need a guaranteed check, call `svid()` directly and handle the error.
-    /// `build()` / builder `build()` only indicates that initial sync completed successfully;
-    /// `is_healthy()` is a runtime health signal, not a construction-success signal. There
-    /// may be a brief scheduler-dependent window immediately after construction where this
-    /// method returns `false` until the background supervisor task is first polled.
+    /// Use this for monitoring, not for synchronization: the source can change before the next
+    /// call, so handle the error of [`Self::svid`] instead of checking first. It can briefly
+    /// be `false` right after construction, until the background task is first polled.
     ///
-    /// If a [`MetricsRecorder`] or picker callback panics, the supervisor task terminates,
-    /// update handles close, and this method reports `false` afterward. Rebuild the source
-    /// to resume updates.
+    /// If a [`MetricsRecorder`] or picker callback panics, the background task ends and the
+    /// source closes. Build a new source to resume updates.
     ///
     /// # Examples
     ///
@@ -534,9 +492,7 @@ impl X509Source {
         }
 
         let Some(now) = unix_timestamp_now() else {
-            // If the wall clock is unavailable, health is reported conservatively as
-            // unhealthy. Validation is more optimistic to avoid rejecting otherwise
-            // usable initial sync data.
+            // As for `svid()`, an unavailable wall clock fails closed.
             return false;
         };
 
@@ -554,27 +510,22 @@ impl X509Source {
         }
     }
 
-    /// Returns the current X.509 context (SVID + bundles) as a single value.
-    ///
-    /// A change to the Workload API default SVID advances the material revision
-    /// even if the configured picker still selects the same SVID for [`Self::svid`].
-    /// A reorder that preserves both SVIDs and all other material is suppressed.
+    /// Returns the current SVIDs and bundles as one coherent value.
     ///
     /// # Errors
     ///
-    /// Returns an [`X509SourceError`] if the X.509 context is not available or
-    /// cannot be constructed.
+    /// Returns [`X509SourceError::Closed`], or [`X509SourceError::Withdrawn`] while the
+    /// material is withdrawn.
     pub fn x509_context(&self) -> Result<Arc<X509Context>, X509SourceError> {
         self.assert_open()?;
         self.state().context()
     }
 
-    /// Acquires one coherent security view. The atomic snapshot load is the material
-    /// acquisition linearization point. On a closed source, the snapshot is loaded after
-    /// the closure is observed, so it is the final one: nothing is published after the
-    /// closure. This accessor also works after terminal closure
-    /// so consumers can apply an explicit final-material policy without resurrecting trust.
-    /// The returned observation is immutable; reacquire it for current authorization.
+    /// Returns one coherent observation of the source.
+    ///
+    /// The observation doesn't change; call this again for the current state. After closure,
+    /// it returns the final state, so an application can apply its own policy to the last
+    /// material.
     pub fn state(&self) -> X509SourceState {
         self.observe(|| self.inner.is_closed())
     }
@@ -584,8 +535,8 @@ impl X509Source {
     fn observe(&self, is_closed: impl FnOnce() -> bool) -> X509SourceState {
         let snapshot = self.inner.published.load();
         let closed = is_closed();
-        // The source may have published a newer snapshot before closing. Reload it: nothing
-        // is published after the closure, so a closed observation carries the final one.
+        // The source may have published a newer snapshot before closing. Nothing is published
+        // after the closure, so the reloaded one is final.
         let snapshot = if closed {
             self.inner.published.load()
         } else {
@@ -600,20 +551,15 @@ impl X509Source {
     ///
     /// # Errors
     ///
-    /// Returns [`X509SourceError`] if the source is closed or no SVID is available.
+    /// Returns [`X509SourceError::Closed`], [`X509SourceError::Withdrawn`] while the material
+    /// is withdrawn, or [`X509SourceError::NoSuitableSvid`] if no unexpired SVID is selected.
     pub fn svid(&self) -> Result<Arc<X509Svid>, X509SourceError> {
         self.assert_open()?;
         self.state().svid()
     }
 
-    /// Returns the current SVID, or `None` if unavailable.
-    ///
-    /// Returns `None` instead of an error
-    /// when the SVID cannot be retrieved. Use this when `None` is an acceptable
-    /// value for your use case.
-    ///
-    /// **Note:** This method swallows all errors, including `Closed`. If you need
-    /// to detect shutdown, use [`X509Source::svid`] instead.
+    /// Returns the current SVID, or `None` if [`X509Source::svid`] fails for any reason,
+    /// closure included.
     ///
     /// # Examples
     ///
@@ -636,20 +582,18 @@ impl X509Source {
     ///
     /// # Errors
     ///
-    /// Returns [`X509SourceError`] if the source is closed.
+    /// Returns [`X509SourceError::Closed`], or [`X509SourceError::Withdrawn`] while the
+    /// material is withdrawn.
     pub fn bundle_set(&self) -> Result<Arc<X509BundleSet>, X509SourceError> {
         self.assert_open()?;
         Ok(Arc::clone(self.state().context()?.bundle_set()))
     }
 
-    /// Returns the current bundle for the trust domain, or `None` if unavailable.
+    /// Returns the current bundle for the trust domain, or `None` if there is none or the
+    /// source can't provide it.
     ///
-    /// Returns `None` instead of an error
-    /// when the bundle cannot be retrieved. Use this when `None` is an acceptable
-    /// value for your use case.
-    ///
-    /// **Note:** This method swallows all errors, including `Closed`. If you need
-    /// to detect shutdown, use [`X509Source::bundle_for_trust_domain`] instead.
+    /// This hides every error, closure included; [`X509Source::bundle_for_trust_domain`]
+    /// returns them.
     ///
     /// # Examples
     ///
@@ -670,28 +614,18 @@ impl X509Source {
         self.bundle_for_trust_domain(td).ok().flatten()
     }
 
-    /// Requests cancellation and waits for the source supervisor to terminate,
-    /// using the builder's graceful deadline.
+    /// Stops the source and waits for its background task to end.
     ///
-    /// The deadline is set by
-    /// [`X509SourceBuilder::shutdown_timeout`](crate::X509SourceBuilder::shutdown_timeout)
-    /// and defaults to 30 seconds. When it expires, this requests supervisor
-    /// abort and continues waiting for actual completion, with the same
-    /// guarantees as [`X509Source::shutdown_with_timeout`]. With
-    /// `shutdown_timeout(None)`, this waits indefinitely and never aborts.
-    ///
-    /// The first poll closes admission and requests cancellation. Dropping this
-    /// shutdown future preserves that request and the source's join ownership.
-    /// Concurrent and repeated callers all observe actual supervisor completion.
-    ///
-    /// Completion covers the source supervisor, including destruction of its
-    /// directly owned futures. It does not join dependency-owned transport workers.
+    /// The grace period is the builder's
+    /// [`shutdown_timeout`](crate::X509SourceBuilder::shutdown_timeout), 30 seconds by
+    /// default. When it expires, this aborts the task and still waits for it to end, as
+    /// [`X509Source::shutdown_with_timeout`] describes. With `shutdown_timeout(None)`, it
+    /// waits indefinitely and never aborts.
     ///
     /// # Errors
     ///
-    /// Returns [`X509SourceError::ShutdownTimeout`] after joining if the configured
-    /// grace period expired. Supervisor panic counts as termination under the
-    /// existing error contract.
+    /// Returns [`X509SourceError::ShutdownTimeout`], once the task has ended, if the grace
+    /// period expired. A panic in the task is not reported as an error.
     ///
     /// # Examples
     ///
@@ -735,22 +669,23 @@ impl X509Source {
         timed_out
     }
 
-    /// Requests cancellation, then aborts and joins after a graceful deadline.
+    /// Stops the source like [`X509Source::shutdown`], with an explicit grace period.
     ///
-    /// Each caller has its own `timeout`. When its grace period expires, it
-    /// requests abort and continues waiting for actual supervisor completion.
-    /// Another caller can observe that completion within its own grace period
-    /// and return `Ok(())`. Repeated calls after completion return promptly.
-    ///
-    /// Dropping a shutdown future never loses join ownership. The grace period
-    /// is not an absolute wall-clock bound: abort cannot preempt synchronous
-    /// callbacks or destructors, and this method waits for them to finish.
+    /// - The first poll closes the source. Dropping the future afterwards doesn't undo that,
+    ///   and another call can still wait for the task.
+    /// - When `timeout` expires, this requests an abort and keeps waiting. An abort can't
+    ///   interrupt a synchronous callback or destructor, so `timeout` is not a hard limit on
+    ///   the call.
+    /// - Each caller has its own `timeout`. One that sees the task end within it returns
+    ///   `Ok(())`, even if another caller requested the abort. Once the task has ended, calls
+    ///   return promptly.
+    /// - The wait covers the background task and the futures it owns directly, not workers
+    ///   spawned by dependencies, such as the gRPC transport.
     ///
     /// # Errors
     ///
-    /// Returns [`X509SourceError::ShutdownTimeout`] after joining if this caller's
-    /// grace period expired. Supervisor panic counts as termination under the
-    /// existing error contract.
+    /// Returns [`X509SourceError::ShutdownTimeout`], once the task has ended, if this caller's
+    /// grace period expired. A panic in the task is not reported as an error.
     ///
     /// # Examples
     ///
@@ -771,10 +706,8 @@ impl X509Source {
         }
     }
 
-    /// Shuts down the supervisor using the builder's graceful deadline.
-    ///
-    /// Deprecated alias for [`X509Source::shutdown`], which now honors the
-    /// configured deadline.
+    /// Shuts down with the builder's grace period: a deprecated alias for
+    /// [`X509Source::shutdown`].
     ///
     /// # Errors
     ///
@@ -867,10 +800,7 @@ impl X509Source {
         })
     }
 
-    /// Test-only constructor that creates an `X509Source` with a provided initial context
-    /// without spawning the supervisor task or performing initial sync.
-    ///
-    /// This allows deterministic unit tests without requiring a real Workload API client.
+    /// Creates a source that holds `initial_ctx`, without a supervisor or an initial sync.
     #[cfg(test)]
     pub(super) fn new_for_test(
         initial_ctx: Arc<X509Context>,
@@ -879,7 +809,6 @@ impl X509Source {
         metrics: Option<Arc<dyn MetricsRecorder>>,
         svid_picker: Option<Box<dyn SvidPicker>>,
     ) -> Self {
-        // Normalize reconnect config at the boundary (same as new_with)
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
         let lifecycle = Arc::new(Lifecycle::default());
@@ -972,12 +901,10 @@ pub(super) struct EmptyValueDrops {
 }
 
 impl EmptyValueDrops {
-    /// Whether held SVIDs were removed.
     pub(super) const fn svids(self) -> bool {
         self.svids
     }
 
-    /// Whether held bundle authorities were dropped.
     pub(super) const fn bundles(self) -> bool {
         self.bundles
     }
@@ -1055,8 +982,7 @@ impl Inner {
             current.withdrawal.is_some() || !same_context_material(&current.ctx, &new_ctx);
         let mut revision = current.revision;
         // The picker is caller code and may take any time. Changed material is published
-        // before it runs, so readers stop seeing what the update drops; until it returns,
-        // the selected SVID stays only if the update still holds it.
+        // before it runs, so readers stop seeing what the update drops.
         let published = if self.svid_picker.is_some() && changed {
             let held = current
                 .selected
@@ -1142,31 +1068,17 @@ impl Inner {
 
     /// Rejects a response with an empty `X509SVID.bundle`, `X509SVID.x509_svid` or
     /// `X509SVID.x509_svid_key`, and drops the held SVIDs and bundles those values replace.
+    /// The `X509Source` documentation says which (Workload API §4.4, §4.5).
     ///
-    /// The fields are required (Workload API §5.1), so the response is reported as rejected
-    /// (§4.5: report an error and discard the message), with the field direct callers see.
-    /// Previously received values must not be retained after an empty value (§4.4):
-    ///
-    /// - An empty `bundle` makes the held bundle of each trust domain in its targets an empty
-    ///   bundle until a valid complete response, whether it is a held SVID's trust domain or
-    ///   only a federated one. The targets are the trust domains of the leaf certificates of
-    ///   the entries whose bundle arrived empty, which key the bundle on the accepted path,
-    ///   and the ones their `spiffe_id` fields name. When a leaf is not valid, the trust
-    ///   domains of all held SVIDs are targets too. A target the source holds no bundle for
-    ///   gets none.
-    /// - An empty `x509_svid` or `x509_svid_key` removes every held SVID whose SPIFFE ID is
-    ///   in its targets: the SPIFFE IDs of the entries' leaf certificates, read as the
-    ///   accepted path reads them, and of their `spiffe_id` fields. When an entry has neither,
-    ///   every held SVID is removed. The selection stays only if the selected SVID is left,
-    ///   since another SVID is not the agent's default. A picker then selects among the
-    ///   SVIDs left.
-    ///
-    /// Both drops are computed from the held material and published together, before the
-    /// picker runs. The rest of the response is not adopted: the other SVIDs and bundles
-    /// stay. Dropping permitted material advances the revision and notifies; a picker
-    /// selection that differs from the one kept advances it and notifies again. A
-    /// withdrawal stays in place: an empty value does not reauthorize, and the material it
-    /// hid is dropped without a new revision or a picker call.
+    /// - Both drops are computed from the held material and published together, before the
+    ///   picker runs.
+    /// - The selection stays only if the selected SVID is left, since another SVID is not the
+    ///   agent's default.
+    /// - A target the source holds no bundle for gets none.
+    /// - Dropping permitted material advances the revision and notifies. A picker selection
+    ///   that differs from the one kept does so again.
+    /// - A withdrawal stays in place: an empty value does not reauthorize. The material it hid
+    ///   is dropped without a new revision or a picker call.
     pub(super) fn reject_empty_values(&self, targets: &EmptyValueTargets) -> EmptyValueDrops {
         let current = self.published.load();
         let mut rejected = current.as_ref().clone();
@@ -1209,9 +1121,8 @@ impl Inner {
         if !self.publish_drop(&mut rejected, notify) {
             return EmptyValueDrops::default();
         }
-        // The picker is caller code and may take any time: it selects among the SVIDs left
-        // after readers stop seeing the dropped ones. A withdrawn source doesn't select:
-        // reauthorization keeps only a selection made before the withdrawal.
+        // The picker runs after readers stop seeing the dropped SVIDs. A withdrawn source
+        // doesn't select: reauthorization keeps only a selection made before the withdrawal.
         let reselect = svids_dropped && current.withdrawal.is_none();
         if let Some(picker) = self.svid_picker.as_deref().filter(|_| reselect) {
             let selected = select_svid(&rejected.ctx, Some(picker));
@@ -1267,15 +1178,8 @@ impl Inner {
     }
 }
 
-/// Returns true when two contexts have the same default and selected SVIDs, SVID multiset,
-/// and bundle set.
-///
-/// Exercises the update equality rules in tests: re-delivery that only reshuffles
-/// non-selected SVIDs or bundle authority order is unchanged. A reorder that changes
-/// the default or picker-selected SVID remains material.
-///
-/// SVID equality includes the full certificate chain: intermediate differences are treated as
-/// material changes because TLS presentation uses the complete chain.
+/// Whether an update would be suppressed as unchanged: the same default and selected SVIDs,
+/// SVID multiset and bundle set.
 #[cfg(test)]
 fn same_material_for_update(
     current: &X509Context,
@@ -1290,6 +1194,9 @@ fn same_material_for_update(
     same_context_material(current, incoming)
 }
 
+/// Whether two contexts hold the same material. A different default SVID is a change, and so
+/// is a different certificate chain, since TLS presents all of it. The order of the other
+/// SVIDs and of bundle authorities is not.
 fn same_context_material(current: &X509Context, incoming: &X509Context) -> bool {
     if current.default_svid() != incoming.default_svid() {
         return false;
@@ -1499,15 +1406,12 @@ mod tests {
         let (tx, rx) = watch::channel(5u64);
         let mut updates = updates_for_test(rx);
 
-        // Predicate is already satisfied (current value is 5, which is > 3)
         let result = updates.wait_for(|&seq| seq > 3).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 5);
 
-        // Update the value
         let _unused: Result<_, _> = tx.send(10);
 
-        // Wait for predicate to be satisfied again (should return immediately with new value)
         let result = updates.wait_for(|&seq| seq > 8).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 10);
@@ -1518,15 +1422,12 @@ mod tests {
         let (tx, rx) = watch::channel(1u64);
         let mut updates = updates_for_test(rx);
 
-        // Spawn a task to update the value after a short delay
         let tx_clone = tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let _unused: Result<_, _> = tx_clone.send(5);
         });
 
-        // Predicate is not satisfied initially (1 is not > 3)
-        // Should wait and then return when value becomes 5
         let result = tokio::time::timeout(Duration::from_secs(1), updates.wait_for(|&seq| seq > 3))
             .await
             .expect("Should complete within timeout");
@@ -1536,20 +1437,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_updated_only_notifies_on_rotations_after_initial_sync() {
-        // Verify that updated().changed() only notifies on rotations after initial sync,
-        // not on the initial sync itself. The initial sequence number is 0.
         let (tx, rx) = watch::channel(0u64);
         let mut updates = updates_for_test(rx.clone());
 
-        // Initial value is 0, so changed() should wait for an update
         let tx_clone = tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            // Simulate first rotation after initial sync
             let _unused: Result<_, _> = tx_clone.send(1);
         });
 
-        // Should wait and then return when value becomes 1 (first rotation)
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
             .await
             .expect("Should complete within timeout");
@@ -1560,7 +1456,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_updated_initial_sequence_is_zero() {
-        // Verify that the initial sequence number is 0
         let (_tx, rx) = watch::channel(0u64);
         let updates = updates_for_test(rx);
         assert_eq!(updates.last(), 0);
@@ -2119,9 +2014,8 @@ mod tests {
 
     #[test]
     fn test_apply_update_skips_notify_for_unchanged_context() {
-        // The Workload API re-delivers the current context as the first item on every
-        // new stream (initial sync, reconnect after a dropped stream, agent restart, etc.).
-        // apply_update must not treat re-delivery of an identical context as a rotation.
+        // The Workload API re-delivers the current context first on every new stream. That is
+        // not a rotation.
         let metrics = Arc::new(OrderingMetricsRecorder::new());
         let source = X509Source::new_for_test(
             test_x509_context(),
@@ -2132,7 +2026,6 @@ mod tests {
         );
         metrics.set_updates(source.updated());
 
-        // Same context (by value) delivered again, e.g. on reconnect.
         let result = source.inner.apply_update(test_x509_context());
 
         assert_eq!(
@@ -2149,8 +2042,7 @@ mod tests {
             "record_update should not be called for an unchanged context"
         );
 
-        // A genuine rotation must still notify, even if it only changes the bundle set
-        // (e.g. a new federated trust bundle) while keeping the same SVID.
+        // A rotation must still notify, even if it only changes the bundle set.
         let mut rotated_bundle_set = X509BundleSet::new();
         rotated_bundle_set.add_bundle(X509Bundle::new(TrustDomain::new("example.org").unwrap()));
         let rotated_ctx = Arc::new(X509Context::new(
@@ -2606,14 +2498,11 @@ mod tests {
 
     #[test]
     fn test_metrics_recorded_exactly_once_per_rejected_update() {
-        // Verify that UpdateRejected and limit metrics are recorded exactly once
-        // per rejected update, with no double-counting.
         use super::super::builder::{ReconnectConfig, ResourceLimits};
         use crate::workload_api::x509_context::X509Context;
         use crate::{TrustDomain, X509Bundle, X509BundleSet, X509Svid};
         use std::sync::Arc;
 
-        // Load test fixture SVID
         let cert_bytes = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
         let key_bytes = include_bytes!("../../tests/testdata/svid/x509/1-key.der");
         let svid = Arc::new(X509Svid::parse_from_der(cert_bytes, key_bytes).unwrap());
@@ -2625,7 +2514,6 @@ mod tests {
             max_bundle_der_bytes: Some(1000),
         };
 
-        // Create a context with 1 bundle (exceeds max_bundles=0)
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let bundle = X509Bundle::new(trust_domain);
         let mut bundle_set = X509BundleSet::new();
@@ -2633,7 +2521,6 @@ mod tests {
 
         let ctx = X509Context::new([svid], Arc::new(bundle_set));
 
-        // Create source using test seam
         let source = {
             let metrics = Arc::clone(&metrics);
             X509Source::new_for_test(
@@ -2645,10 +2532,8 @@ mod tests {
             )
         };
 
-        // Apply update that should be rejected due to max_bundles limit
         let result = source.inner.apply_update(Arc::new(ctx));
 
-        // Should fail with ResourceLimitExceeded
         assert!(matches!(
             result,
             Err(X509SourceError::ResourceLimitExceeded {
@@ -2657,7 +2542,6 @@ mod tests {
             })
         ));
 
-        // Verify metrics recorded exactly once
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundles), 1);
         assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 1);
         assert_eq!(
@@ -2667,7 +2551,6 @@ mod tests {
             })
         );
         assert_eq!(source.state().consecutive_rejections(), 1);
-        // Verify no other limit metrics were recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxSvids), 0);
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundleDerBytes), 0);
     }
@@ -2727,28 +2610,23 @@ mod tests {
 
     #[test]
     fn test_new_with_normalizes_reconnect_config() {
-        // Verify that X509Source::new_with() normalizes reconnect config at the authoritative boundary.
         use super::super::builder::{ReconnectConfig, ResourceLimits};
         use crate::workload_api::x509_context::X509Context;
         use crate::{X509BundleSet, X509Svid};
         use std::sync::Arc;
         use std::time::Duration;
 
-        // Load test fixture SVID
         let cert_bytes = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
         let key_bytes = include_bytes!("../../tests/testdata/svid/x509/1-key.der");
         let svid = Arc::new(X509Svid::parse_from_der(cert_bytes, key_bytes).unwrap());
 
-        // Create a context with valid SVID and bundle
         let ctx = X509Context::new([svid], Arc::new(X509BundleSet::new()));
 
-        // Create reconnect config with inverted min/max (min > max)
         let inverted_reconnect = ReconnectConfig {
             min_backoff: Duration::from_secs(10),
             max_backoff: Duration::from_secs(1),
         };
 
-        // Create source using test seam with inverted reconnect config
         let source = X509Source::new_for_test(
             Arc::new(ctx),
             inverted_reconnect,
@@ -2757,22 +2635,19 @@ mod tests {
             None,
         );
 
-        // Verify that reconnect config was normalized (swapped)
         assert_eq!(source.inner.reconnect.min_backoff, Duration::from_secs(1));
         assert_eq!(source.inner.reconnect.max_backoff, Duration::from_secs(10));
     }
 
     #[test]
     fn test_initial_sync_validation_records_correct_metrics() {
-        // Verify that validation records limit metrics and NoSuitableSvid,
-        // but does NOT record UpdateRejected (that's recorded by apply_update).
+        // Only `apply_update` records `UpdateRejected`.
         use super::super::builder::ResourceLimits;
         use super::super::limits::validate_context;
         use crate::workload_api::x509_context::X509Context;
         use crate::{TrustDomain, X509Bundle, X509BundleSet, X509Svid};
         use std::sync::Arc;
 
-        // Load test fixture SVID
         let cert_bytes = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");
         let key_bytes = include_bytes!("../../tests/testdata/svid/x509/1-key.der");
         let svid = Arc::new(X509Svid::parse_from_der(cert_bytes, key_bytes).unwrap());
@@ -2784,7 +2659,6 @@ mod tests {
             max_bundle_der_bytes: Some(1000),
         };
 
-        // Create a context with 1 bundle (exceeds max_bundles=0)
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let bundle = X509Bundle::new(trust_domain);
         let mut bundle_set = X509BundleSet::new();
@@ -2792,7 +2666,6 @@ mod tests {
 
         let ctx = X509Context::new([svid], Arc::new(bundle_set));
 
-        // Validate context (simulating validation used in both initial sync and updates)
         let result = validate_context(
             &ctx,
             None, // No picker
@@ -2801,7 +2674,6 @@ mod tests {
             true,
         );
 
-        // Should fail with ResourceLimitExceeded
         assert!(matches!(
             result,
             Err(X509SourceError::ResourceLimitExceeded {
@@ -2810,18 +2682,14 @@ mod tests {
             })
         ));
 
-        // Verify limit metric was recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundles), 1);
-        // Verify UpdateRejected was NOT recorded (that's recorded by apply_update, not validate_context)
         assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 0);
-        // Verify no other limit metrics were recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxSvids), 0);
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundleDerBytes), 0);
     }
 
     #[test]
     fn test_resource_limits_unlimited() {
-        // Verify that ResourceLimits::unlimited() creates limits with all fields set to None.
         use super::super::builder::ResourceLimits;
 
         let unlimited = ResourceLimits::unlimited();
@@ -2832,7 +2700,6 @@ mod tests {
 
     #[test]
     fn test_resource_limits_default_limits() {
-        // Verify that ResourceLimits::default_limits() creates limits with conservative defaults.
         use super::super::builder::ResourceLimits;
 
         let limits = ResourceLimits::default_limits();
@@ -2843,7 +2710,6 @@ mod tests {
 
     #[test]
     fn test_resource_limits_mixed() {
-        // Verify that ResourceLimits can have mixed unlimited and limited fields.
         use super::super::builder::ResourceLimits;
 
         let mixed = ResourceLimits {

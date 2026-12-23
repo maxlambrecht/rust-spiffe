@@ -1,12 +1,8 @@
-//! Crate-internal observability macros.
+//! Crate-internal logging macros.
 //!
-//! Behavior:
-//! - `tracing` feature => emit `tracing::*` events (preferred when enabled)
-//! - `logging` feature (without `tracing`) => emit `log::*` records
-//! - Neither enabled => macros consume variables via `format_args!` but produce no output
-//!
-//! This ensures that variables passed to logging macros are always consumed,
-//! preventing `unused_variable` warnings when observability features are disabled.
+//! They emit `tracing` events with the `tracing` feature, `log` records with only `logging`,
+//! and nothing with neither. Then they still use their arguments, so that those don't trigger
+//! unused-variable warnings.
 
 #[expect(clippy::allow_attributes, reason = "might be used at any given time")]
 #[allow(unused_macros, reason = "might not be used at any given time")]

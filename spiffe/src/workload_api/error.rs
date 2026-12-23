@@ -31,22 +31,17 @@ pub enum WorkloadApiError {
     #[error("SPIFFE endpoint socket path is not a valid UTF-8 string")]
     NotUnicodeEndpointSocket(std::ffi::OsString),
 
-    /// The Workload API returned an empty response.
+    /// The Workload API ended the response stream before sending a message.
     ///
-    /// This error can occur when:
-    /// - The gRPC stream ends unexpectedly
-    /// - A response carries no SVIDs or bundles for the request
-    /// - A non-conforming Workload API implementation omits the requested material
-    ///
-    /// An unregistered workload, or one whose selectors match no registration entry,
-    /// is reported by SPIRE as [`Self::NoIdentityIssued`], not as an empty response.
+    /// A response without SVIDs or bundles is [`Self::MissingRequiredField`] instead. SPIRE
+    /// reports a workload that no registration entry matches as [`Self::NoIdentityIssued`].
     #[error("empty Workload API response")]
     EmptyResponse,
 
-    /// The Workload API response omitted a field required by the SPIFFE Workload API.
+    /// The Workload API response omitted a mandatory field, or left it empty.
     ///
-    /// This indicates malformed response material from a non-conforming Workload API
-    /// implementation, not a transport failure.
+    /// The Workload API implementation doesn't conform to the specification; this isn't a
+    /// transport failure.
     #[error("Workload API response is missing required field: {field}")]
     #[non_exhaustive]
     MissingRequiredField {
@@ -54,9 +49,9 @@ pub enum WorkloadApiError {
         field: &'static str,
     },
 
-    /// A present Workload API response field violates a structure or consistency requirement.
+    /// A Workload API response field violates a structure or consistency requirement.
     ///
-    /// Only the field path is reported; response values may contain credentials.
+    /// Only the field path is reported, because response values may contain credentials.
     #[error("Workload API response has invalid field: {field}")]
     #[non_exhaustive]
     InvalidResponseField {
@@ -87,21 +82,18 @@ pub enum WorkloadApiError {
     #[error("invalid workload api endpoint: {0}")]
     Endpoint(#[from] EndpointError),
 
-    /// The Workload API denied issuing an identity for this workload (e.g. selectors do not match).
+    /// The Workload API issues no identity to this workload. In SPIRE, no registration entry
+    /// matches the workload's selectors. On Kubernetes, the entry may be created after the
+    /// workload starts.
     ///
-    /// This error occurs when the SPIRE agent cannot match the workload to any
-    /// registration entry based on the workload's selectors. On Kubernetes, the entry
-    /// may be created after the workload starts.
+    /// It is mapped from a gRPC `PERMISSION_DENIED` status whose message contains "no identity
+    /// issued". That message is SPIRE-specific: the SPIFFE Workload API specifies only
+    /// `PERMISSION_DENIED`, and other implementations surface [`Self::PermissionDenied`]
+    /// instead.
     ///
-    /// It is mapped from a gRPC `PERMISSION_DENIED` status whose message contains
-    /// "no identity issued". The SPIFFE Workload API specifies only `PERMISSION_DENIED`;
-    /// the message is SPIRE-specific, and other implementations surface
-    /// [`Self::PermissionDenied`] instead.
-    ///
-    /// `X509Source` and `JwtSource` retry this error during construction, so an
-    /// unbounded `build()` keeps waiting; set `initial_sync_timeout` to bound it. After
-    /// construction, receiving it on the monitored stream withdraws the affected
-    /// material until a valid complete response reauthorizes it.
+    /// `X509Source` and `JwtSource` retry this error during construction, without limit unless
+    /// `initial_sync_timeout` is set. After construction, receiving it on the monitored stream
+    /// withdraws the affected material until a valid complete response reauthorizes it.
     #[error("no identity issued")]
     NoIdentityIssued,
 
@@ -200,10 +192,10 @@ impl fmt::Debug for WorkloadApiError {
 impl WorkloadApiError {
     /// Returns `true` for a gRPC `INVALID_ARGUMENT` status.
     ///
-    /// Backoff alone does not correct an invalid request. `X509Source` and
-    /// `JwtSource` fail initial synchronization on this status from their client
-    /// factory or material stream RPC. After readiness, their supervisors retry
-    /// with backoff while preserving the current snapshot and its permission.
+    /// Retrying the same request doesn't help. `X509Source` and `JwtSource` fail construction
+    /// on this status from their client factory or material RPC. After construction, their
+    /// background task retries it with backoff, and the current material and its permission
+    /// stay.
     #[must_use]
     pub fn is_invalid_argument(&self) -> bool {
         matches!(
@@ -226,10 +218,9 @@ impl WorkloadApiError {
         if status.code() == tonic::Code::PermissionDenied {
             let msg = status.message();
 
-            // SPIFFE only specifies PermissionDenied for this condition; this string is
-            // SPIRE-specific. Other conforming implementations may use different wording and
-            // will fall through to PermissionDenied, preserving correctness with less specific
-            // logs/backoff.
+            // This wording is SPIRE-specific; the specification only has `PermissionDenied`.
+            // An implementation with other wording gets that error, with less specific logs
+            // and backoff.
             if msg.contains("no identity issued") {
                 return Self::NoIdentityIssued;
             }

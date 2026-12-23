@@ -9,34 +9,31 @@ use thiserror::Error;
 pub enum JwtSourceError {
     /// Failed to retrieve or refresh JWT material from the source.
     ///
-    /// During the initial synchronization performed by [`JwtSource::new`](crate::JwtSource::new)/
-    /// [`JwtSourceBuilder::build`](crate::JwtSourceBuilder::build), most underlying
-    /// [`WorkloadApiError`]s (e.g. transient connectivity failures, `NoIdentityIssued`)
-    /// are retried with backoff rather than surfaced immediately. Endpoint configuration,
-    /// fixed or from `SPIFFE_ENDPOINT_SOCKET`, is validated before synchronization. gRPC `INVALID_ARGUMENT` fails initial sync
-    /// immediately; an unsupported `FetchJWTBundles` returns [`Self::UnsupportedRpc`].
-    /// Steady-state reconnects continue retrying after successful initial sync.
+    /// [`JwtSourceBuilder::build`](crate::JwtSourceBuilder::build) says which failures it
+    /// returns and which it retries. After construction, the source reconnects with backoff
+    /// whenever it can't open the bundle stream, or the stream fails or ends.
+    ///
+    /// [`JwtSource::fetch_jwt_svid`](crate::JwtSource::fetch_jwt_svid) also returns this if it
+    /// can't create a client. A fetch is retried at most once, without backoff, and only after
+    /// some failures.
     #[error("jwt source error: {0}")]
     Source(#[from] WorkloadApiError),
 
     /// The required `FetchJWTBundles` RPC returned gRPC `UNIMPLEMENTED` during initial sync.
     ///
-    /// Includes failures in response headers or trailers before the first accepted
-    /// item. The original Workload API error, status code, and diagnostic cause are
-    /// retained. Correct the server/profile configuration and build a new source.
-    /// After successful initialization, this status continues to be retried.
+    /// This covers the status at any point before the first accepted response. The source
+    /// error is the original one, with its status code. Fix the agent's configuration and
+    /// build a new source. After construction, this status is retried instead.
     #[error("required Workload API RPC FetchJWTBundles is unsupported during initial synchronization: {0}")]
     UnsupportedRpc(#[source] WorkloadApiError),
 
-    /// Failed to fetch a JWT SVID.
-    ///
-    /// This can occur when:
-    /// - The Workload API returns no SVIDs for the requested audience
-    /// - The SVID cannot be parsed
+    /// A JWT-SVID fetch failed: the audience is invalid, the request failed, or the response
+    /// was rejected.
     #[error("failed to fetch jwt svid: {0}")]
     FetchJwtSvid(WorkloadApiError),
 
-    /// The monitored material RPC denied permission. Recovery requires a valid complete response.
+    /// The agent denied permission for the JWT bundles. Only a valid complete response
+    /// restores them.
     #[error("material withdrawn: {0}")]
     Withdrawn(#[source] std::sync::Arc<WorkloadApiError>),
 
@@ -47,12 +44,11 @@ pub enum JwtSourceError {
     /// Initial synchronization did not complete within the configured
     /// [`JwtSourceBuilder::initial_sync_timeout`](crate::JwtSourceBuilder::initial_sync_timeout).
     ///
-    /// `last_error` is the latest recoverable failure seen before the timeout was
-    /// returned, or `None`. A poll after the deadline can still record a newer one.
-    /// Match the field to read it. A gRPC status in it is shown by its code only; read
-    /// the agent's text with [`GrpcStatusError::message`](crate::transport::error::GrpcStatusError::message).
+    /// `last_error` is the latest recoverable failure seen before the timeout was returned, or
+    /// `None`. Terminal failures are returned directly, without waiting for the deadline.
     ///
-    /// Terminal failures are returned directly, without waiting for the deadline.
+    /// A gRPC status in it is shown by its code only; read the agent's text with
+    /// [`GrpcStatusError::message`](crate::transport::error::GrpcStatusError::message).
     #[error("initial synchronization timed out{}", LastError::new(.last_error.as_deref()))]
     #[non_exhaustive]
     InitialSyncTimeout {
@@ -61,28 +57,11 @@ pub enum JwtSourceError {
         last_error: Option<Box<Self>>,
     },
 
-    /// The workload API stream ended.
-    ///
-    /// This error occurs when the gRPC stream from the Workload API terminates
-    /// normally (returns `None`). This is distinct from `Source(WorkloadApiError)`,
-    /// which represents actual errors during stream operations.
-    ///
-    /// **When this occurs:**
-    /// - The stream reaches end-of-stream (normal termination)
-    /// - The connection is closed by the server
-    ///
-    /// **Not to be confused with:**
-    /// - `Source(WorkloadApiError::EmptyResponse)` - occurs when the API returns
-    ///   empty data, not when the stream ends
-    /// - `Source(WorkloadApiError::Transport(...))` - occurs for transport-level errors
+    /// The Workload API ended the stream without an error status.
     #[error("workload api stream ended")]
     StreamEnded,
 
-    /// Resource limit exceeded.
-    ///
-    /// This error indicates that a received JWT bundle set exceeds one of the configured
-    /// resource limits. The error includes the kind of limit, the configured limit, and
-    /// the actual value that exceeded it.
+    /// A received JWT bundle set exceeds one of the configured resource limits.
     #[error("resource limit exceeded: {kind} (limit={limit}, actual={actual})")]
     #[non_exhaustive]
     ResourceLimitExceeded {
@@ -94,11 +73,8 @@ pub enum JwtSourceError {
         actual: usize,
     },
 
-    /// Shutdown timeout exceeded.
-    ///
-    /// Returned by `shutdown()` and `shutdown_with_timeout()` when the background
-    /// task does not complete within the grace period. The task has been aborted
-    /// and joined by the time this is returned.
+    /// The background task didn't end within the grace period of a shutdown. It has been
+    /// aborted and has ended by the time this is returned.
     #[error("shutdown timeout exceeded")]
     ShutdownTimeout,
 }
@@ -125,8 +101,6 @@ pub enum LimitKind {
 
 impl LimitKind {
     /// Returns a stable string representation of the limit kind.
-    ///
-    /// This is useful for error messages, metrics labels, and logging.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MaxBundles => "max_bundles",
@@ -143,13 +117,9 @@ impl fmt::Display for LimitKind {
 
 /// Reason a JWT bundle response was rejected after initial synchronization.
 ///
-/// A rejected response keeps the held bundles, with one exception: `MissingRequiredField` for
-/// `JWTBundlesResponse.bundles` (an empty bundle map, or a zero-length value in it) also drops
-/// the held bundles it replaces: all of them, or that value's trust domain's. The Workload API
-/// says to report and discard a response whose mandatory field is empty (§4.5), and forbids
-/// keeping previously received values after an empty one (§4.4). Check
-/// [`JwtSourceState::is_usable`](crate::jwt_source::JwtSourceState::is_usable) to tell the cases
-/// apart.
+/// Most rejections keep the held bundles. An empty bundle map, or a zero-length value in it,
+/// also removes the bundles it replaces; see [empty values](crate::JwtSource#empty-values).
+/// Both are reported as `MissingRequiredField` for `JWTBundlesResponse.bundles`.
 ///
 /// This diagnostic contains only a reason category, protocol field name, or limit kind.
 ///
@@ -199,17 +169,15 @@ pub enum JwtUpdateRejection {
     },
 }
 
-/// Error kinds for structured metrics reporting.
+/// Kinds of errors, for metrics.
 ///
-/// Use these stable, low-cardinality labels when recording metrics.
+/// Label with [`MetricsErrorKind::as_str`], which is stable and has low cardinality.
+/// Discriminant values are not stable: don't convert a kind with `as` or use it as an index.
 ///
 /// Each event records one specific kind. `InitialSyncFailed` and `UpdateRejected` are also
 /// umbrella kinds: a failed initial synchronization attempt records its specific kind and
 /// `InitialSyncFailed`, and an update over a resource limit records the `Limit*` kind and
 /// `UpdateRejected`.
-///
-/// Label with [`MetricsErrorKind::as_str`]. Discriminant values are not stable: don't
-/// convert a kind with `as` or use it as an index.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum MetricsErrorKind {
@@ -248,8 +216,6 @@ pub enum MetricsErrorKind {
 
 impl MetricsErrorKind {
     /// Returns a string representation of the error kind.
-    ///
-    /// This is useful for metrics systems that require string labels.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ClientCreation => "client_creation",

@@ -1,9 +1,7 @@
 //! SPIFFE endpoint parsing and validation.
 //!
-//! Defines a SPIFFE-specific endpoint abstraction used by SPIFFE-related APIs
-//! (SPIFFE Workload API, SPIRE Agent Admin API). Not a general-purpose networking endpoint.
-//!
-//! Unix paths are percent-decoded once into filesystem paths. See [`Endpoint::parse`].
+//! An [`Endpoint`] is the address of a SPIFFE Workload API or SPIRE Agent API, not a
+//! general-purpose network endpoint.
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -140,15 +138,14 @@ pub enum EndpointError {
 impl Endpoint {
     /// Parse and validate a SPIFFE endpoint URI.
     ///
-    /// `SPIFFE_ENDPOINT_SOCKET` and `SPIRE_ADMIN_ENDPOINT_SOCKET` use this
-    /// grammar. There is one Unix path rule for both.
+    /// `SPIFFE_ENDPOINT_SOCKET` and `SPIRE_ADMIN_ENDPOINT_SOCKET` use this syntax.
     ///
     /// ## Unix
     ///
     /// Accepted forms, with a case-insensitive `unix` scheme:
     ///
-    /// - `unix:///absolute/path` — empty authority, as in the Workload Endpoint example
-    /// - `unix:/absolute/path` — the same absolute path with the authority omitted
+    /// - `unix:///absolute/path`: empty authority, as in the Workload Endpoint example
+    /// - `unix:/absolute/path`: the same absolute path with the authority omitted
     ///
     /// The path component is an absolute filesystem path. After the structural
     /// checks, `%XX` is decoded once and that UTF-8 string becomes the
@@ -176,13 +173,12 @@ impl Endpoint {
     /// - `tcp://<ip>:<port>`
     /// - `tcp:<ip>:<port>` (accepted in practice)
     ///
-    /// The host must be an IP address. An empty path is allowed. Any other
-    /// path, user info, query, or fragment is rejected. A percent-encoded host
-    /// that is not an IP address is rejected. TCP parsing is otherwise unchanged.
+    /// The host must be an IP address. An empty path is allowed. Any other path, user info,
+    /// query, or fragment is rejected. A percent-encoded host that is not an IP address is
+    /// rejected.
     ///
-    /// Parsing accepts any IP address; it doesn't check that the network
-    /// authenticates the workload. See the [security note](Endpoint#security)
-    /// before using a TCP endpoint.
+    /// Parsing accepts any IP address; it doesn't check that the network authenticates the
+    /// workload. See the [security note](Endpoint#security) before using a TCP endpoint.
     ///
     /// ## Errors
     ///
@@ -585,8 +581,7 @@ mod tests {
 
     #[test]
     fn parse_unix_missing_slash_after_scheme() {
-        // `unix:tmp/sock` (missing slash after scheme) should fail deterministically
-        // because the path is not absolute (doesn't start with "/").
+        // The path is not absolute.
         let err = Endpoint::parse("unix:tmp/sock").unwrap_err();
         assert!(matches!(err, EndpointError::UnixMissingPath));
         assert_eq!(
@@ -597,7 +592,6 @@ mod tests {
 
     #[test]
     fn parse_tcp_with_root_path() {
-        // `tcp://127.0.0.1:8080/` should be accepted (path "/")
         let ep = Endpoint::parse("tcp://127.0.0.1:8080/").unwrap();
         let expected_host: IpAddr = "127.0.0.1".parse().unwrap();
         assert_eq!(
@@ -611,7 +605,6 @@ mod tests {
 
     #[test]
     fn parse_tcp_shorthand_missing_port() {
-        // `tcp:127.0.0.1` should return TcpMissingPort
         let err = Endpoint::parse("tcp:127.0.0.1").unwrap_err();
         assert!(matches!(err, EndpointError::TcpMissingPort));
         assert_eq!(
@@ -622,7 +615,6 @@ mod tests {
 
     #[test]
     fn parse_tcp_ipv6_missing_port() {
-        // `tcp://[::1]` should return TcpMissingPort
         let err = Endpoint::parse("tcp://[::1]").unwrap_err();
         assert!(matches!(err, EndpointError::TcpMissingPort));
         assert_eq!(

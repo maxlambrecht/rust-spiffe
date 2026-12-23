@@ -12,8 +12,6 @@ use std::sync::Arc;
 impl WorkloadApiClient {
     /// Fetches the default X.509 SVID for the calling workload from the SPIFFE Workload API.
     ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
-    ///
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if the gRPC request fails, the response stream
@@ -33,8 +31,6 @@ impl WorkloadApiClient {
     }
 
     /// Fetches all X.509 SVIDs available to the calling workload from the SPIFFE Workload API.
-    ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
     ///
     /// # Errors
     ///
@@ -56,8 +52,6 @@ impl WorkloadApiClient {
 
     /// Fetches the current X.509 bundle set from the SPIFFE Workload API.
     ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
-    ///
     /// # Errors
     ///
     /// Returns a [`WorkloadApiError`] if the gRPC request fails, the response stream
@@ -78,8 +72,6 @@ impl WorkloadApiClient {
     }
 
     /// Fetches the current X.509 context (SVIDs and bundles).
-    ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
     ///
     /// # Errors
     ///
@@ -106,17 +98,13 @@ impl WorkloadApiClient {
     )]
     /// Streams X.509 context updates from the Workload API.
     ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
-    ///
-    /// The stream ends when the server closes the connection. This stream does not
-    /// automatically reconnect; if you need resilience and automatic reconnection,
-    /// use [`crate::X509Source`].
+    /// The stream ends when the server closes the connection, and doesn't reconnect;
+    /// [`crate::X509Source`] does.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the Workload API stream cannot be
-    /// established or the initial request fails.
-    ///
+    /// Returns a [`WorkloadApiError`] if the stream can't be opened. A message that can't be
+    /// received or parsed is an `Err` item.
     pub async fn stream_x509_contexts(
         &self,
     ) -> Result<
@@ -145,16 +133,13 @@ impl WorkloadApiClient {
     )]
     /// Streams default X.509 SVID updates from the Workload API.
     ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
-    ///
-    /// The stream ends when the server closes the connection. This stream does not
-    /// automatically reconnect; if you need resilience and automatic reconnection,
-    /// use [`crate::X509Source`].
+    /// The stream ends when the server closes the connection, and doesn't reconnect;
+    /// [`crate::X509Source`] does.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the stream cannot be established or if a
-    /// stream item fails to be received or parsed.
+    /// Returns a [`WorkloadApiError`] if the stream can't be opened. A message that can't be
+    /// received or parsed is an `Err` item.
     pub async fn stream_x509_svids(
         &self,
     ) -> Result<
@@ -182,16 +167,13 @@ impl WorkloadApiClient {
     )]
     /// Streams X.509 bundle set updates from the Workload API.
     ///
-    /// Certificate revocation lists (CRLs) in the response are ignored.
-    ///
-    /// The stream ends when the server closes the connection. This stream does not
-    /// automatically reconnect; if you need resilience and automatic reconnection,
-    /// use [`crate::X509Source`].
+    /// The stream ends when the server closes the connection, and doesn't reconnect;
+    /// [`crate::X509Source`] does.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorkloadApiError`] if the Workload API stream cannot be
-    /// established or the initial request fails.
+    /// Returns a [`WorkloadApiError`] if the stream can't be opened. A message that can't be
+    /// received or parsed is an `Err` item.
     pub async fn stream_x509_bundles(
         &self,
     ) -> Result<
@@ -240,7 +222,7 @@ pub(crate) enum X509ContextUpdateError {
 #[cfg(feature = "x509-source")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmptyValueTargets {
-    /// The missing field direct callers see.
+    /// The missing field direct callers see: the first one the client checks.
     field: &'static str,
     /// The held bundles replaced by entries with an empty `bundle`, if there are any.
     bundles: Option<EmptySvidBundleTargets>,
@@ -263,8 +245,7 @@ impl EmptyValueTargets {
         }
     }
 
-    /// Targets for an empty value whose response is unknown, as a client error reports it:
-    /// every held SVID, or every held SVID's bundle.
+    /// Targets when only the error is known, not the response: every held SVID, or its bundle.
     fn from_missing_field(field: &'static str) -> Option<Self> {
         match field {
             X509_SVID_BUNDLE_FIELD => Some(Self::new(
@@ -281,18 +262,14 @@ impl EmptyValueTargets {
         }
     }
 
-    /// The missing field direct callers see: the first one the client checks.
     pub(crate) const fn field(&self) -> &'static str {
         self.field
     }
 
-    /// The held bundles the empty `bundle` values replace, if any arrived.
     pub(crate) const fn bundles(&self) -> Option<&EmptySvidBundleTargets> {
         self.bundles.as_ref()
     }
 
-    /// The held SVIDs the empty `x509_svid` and `x509_svid_key` values replace, if any
-    /// arrived.
     pub(crate) const fn svids(&self) -> Option<&EmptySvidTargets> {
         self.svids.as_ref()
     }
@@ -329,12 +306,10 @@ impl EmptySvidBundleTargets {
         Self::new(BTreeSet::new(), true)
     }
 
-    /// Trust domains of the entries' leaf certificates and of their `spiffe_id` fields.
     pub(crate) const fn trust_domains(&self) -> &BTreeSet<crate::TrustDomain> {
         &self.trust_domains
     }
 
-    /// Whether the trust domains of all held SVIDs are targets too.
     pub(crate) const fn includes_held_svids(&self) -> bool {
         self.held_svids
     }
@@ -350,8 +325,7 @@ impl EmptySvidBundleTargets {
         if let Ok(named) = crate::SpiffeId::new(entry.spiffe_id.as_str()) {
             self.add(named.trust_domain());
         }
-        // The leaf is read as the accepted path reads it. A leaf that path rejects can't say
-        // which trust domain the bundle was for.
+        // A leaf the accepted path rejects can't say which trust domain the bundle was for.
         match crate::svid::x509::leaf_spiffe_id(entry.x509_svid.as_ref()) {
             Ok(spiffe_id) => self.add(spiffe_id.trust_domain()),
             Err(_) => self.held_svids = true,
@@ -390,15 +364,13 @@ impl EmptySvidTargets {
         Self::new(BTreeSet::new(), true)
     }
 
-    /// SPIFFE IDs of the entries' leaf certificates and of their `spiffe_id` fields.
-    // Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
+    /// Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
     #[cfg(all(fuzzing, feature = "workload-api-jwt"))]
     pub(crate) const fn spiffe_ids(&self) -> &BTreeSet<crate::SpiffeId> {
         &self.spiffe_ids
     }
 
-    /// Whether every held SVID is a target.
-    // Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
+    /// Read only by the `fuzzing` module, which also needs `workload-api-jwt`.
     #[cfg(all(fuzzing, feature = "workload-api-jwt"))]
     pub(crate) const fn includes_held_svids(&self) -> bool {
         self.held_svids
@@ -593,7 +565,7 @@ impl WorkloadApiClient {
                 field: "X509SVIDResponse.svids",
             });
         }
-        // Retain the existing required-bundle check before other entry checks.
+        // Checked first, so that an empty bundle is reported ahead of any other empty field.
         if response.svids.iter().any(|svid| svid.bundle.is_empty()) {
             return Err(WorkloadApiError::MissingRequiredField {
                 field: X509_SVID_BUNDLE_FIELD,

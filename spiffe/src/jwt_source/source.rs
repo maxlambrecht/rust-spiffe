@@ -26,15 +26,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-/// Handle for receiving update notifications from a [`JwtSource`].
+/// Receives update notifications from a [`JwtSource`].
 ///
-/// This type wraps the underlying notification mechanism and provides a clean
-/// API for detecting when the JWT bundle set has been updated.
-///
-/// Cloning this handle creates another receiver that shares the same update
-/// stream. Each receiver observes the latest sequence number; if a receiver
-/// is slow to consume updates, intermediate sequence numbers may be skipped
-/// (this is the standard behavior of `watch` channels).
+/// A clone is another receiver of the same updates. Each receiver sees the latest sequence
+/// number, so a slow one can skip intermediate numbers.
 ///
 /// # Examples
 ///
@@ -59,24 +54,17 @@ pub struct JwtSourceUpdates {
 }
 
 impl JwtSourceUpdates {
-    /// Waits for the next update and returns the new sequence number.
+    /// Waits for the next update and returns its sequence number.
     ///
-    /// This method waits for the next rotation after initial synchronization.
-    /// The initial sync does not trigger a notification; only subsequent updates
-    /// are notified.
-    ///
-    /// This method will return an error if the source has been closed or
-    /// the internal update task has terminated (e.g., due to shutdown or
-    /// an internal error). An update published before closure that this handle
-    /// has not seen yet is returned first, including after the last source handle
-    /// is dropped; the next call returns the error, and so does every call after it.
+    /// The initial sync isn't an update, and one published before [`JwtSource::updated`] was
+    /// called counts as seen. If this receiver hasn't seen the latest update published before
+    /// the source closed, that update is still returned, once, even after the last source
+    /// handle is dropped. After that, every call returns the error.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtSourceError::Closed`] if the source has been shut down
-    /// or the internal update task has terminated. This can occur due to:
-    /// - Explicit shutdown via [`JwtSource::shutdown`] or [`JwtSource::shutdown_with_timeout`]
-    /// - Internal task termination (e.g., supervisor task panic)
+    /// Returns [`JwtSourceError::Closed`] once the source has closed, by shutdown or because
+    /// its background task ended, for example after a panic.
     pub async fn changed(&mut self) -> Result<u64, JwtSourceError> {
         self.updates
             .changed()
@@ -84,27 +72,20 @@ impl JwtSourceUpdates {
             .map_err(|SourceClosed| JwtSourceError::Closed)
     }
 
-    /// Returns the last sequence number without waiting.
-    ///
-    /// This method never blocks and always returns immediately with the
-    /// current sequence number.
+    /// Returns the current sequence number without waiting.
     pub fn last(&self) -> u64 {
         self.updates.last()
     }
 
-    /// Waits for the sequence number to satisfy a predicate.
+    /// Waits for a sequence number that satisfies `f`, starting with the current one.
     ///
-    /// This method first checks whether the source is closed, then checks the
-    /// current sequence number; if the predicate is already satisfied, it returns
-    /// immediately without waiting and marks that sequence number seen, so the next
-    /// `changed()` waits for a newer one. Otherwise, it repeatedly calls `changed()`
-    /// until the predicate returns `true`. Every sequence number passed to the predicate
-    /// counts as seen, even if the returned future is dropped before it completes, so a
-    /// later `changed()` doesn't return it.
+    /// Every number passed to `f` counts as seen, even if the returned future is dropped
+    /// before it completes, so a later [`changed`](Self::changed) doesn't return it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the source has been closed.
+    /// Returns [`JwtSourceError::Closed`] if the source is closed, even if the current number
+    /// satisfies `f`, or if it closes before a number does.
     pub async fn wait_for<F>(&mut self, f: F) -> Result<u64, JwtSourceError>
     where
         F: FnMut(&u64) -> bool,
@@ -148,59 +129,67 @@ impl JwtSourceUpdates {
 ///
 /// # Startup
 ///
-/// During initial sync, `InvalidArgument` from the client factory or the
-/// material stream RPC fails construction without retry. `Unimplemented`
-/// from the material stream RPC also fails construction, while a factory
-/// `Unimplemented` is retried with backoff.
+/// Construction retries failures with backoff, except the ones that
+/// [`JwtSourceBuilder::build`] returns. [`JwtSourceBuilder::initial_sync_timeout`] bounds it.
 ///
-/// After readiness, both statuses trigger reconnection with backoff and leave
-/// the snapshot and its permission unchanged. Existing withdrawals and normal
-/// usability checks, including expiry where applicable, still apply.
-/// Retrying `InvalidArgument` after readiness is a deliberate exception to
-/// [SPIFFE Workload Endpoint §6].
+/// During construction, `InvalidArgument` from the client factory or the material RPC
+/// (`FetchJWTBundles`) and `Unimplemented` from the material RPC fail without retry.
+/// `Unimplemented` from the client factory is retried.
+///
+/// After construction, the background task retries both statuses with backoff, and they
+/// change neither the held bundles nor their permission. An earlier withdrawal still applies.
+/// Retrying `InvalidArgument` then is a deliberate exception to [SPIFFE Workload Endpoint §6].
 ///
 /// [SPIFFE Workload Endpoint §6]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#6-error-codes
 ///
 /// # Updates, rejections and withdrawal
 ///
-/// Updates are applied atomically. `PermissionDenied` on the bundle stream withdraws the
-/// bundles until a valid complete response reauthorizes it; a denied JWT-SVID fetch does
-/// not.
+/// Each response is a complete update, and is applied atomically or rejected. What the source
+/// holds changes as follows:
 ///
-/// Malformed and over-limit updates are rejected and retain the current bundles and
-/// revision. A response with an empty `bundles` map is also rejected (Workload API §4.5),
-/// but drops the held bundles (§4.4): the source then holds an empty set, so JWT-SVID
-/// validation fails closed until a valid complete response arrives. A zero-length value in
-/// the map is rejected the same way and drops only the held bundle of its trust domain, or
-/// every held bundle if its key isn't a valid trust domain. Read [`JwtSource::state`] to see
-/// the latest rejection and count since the last accepted response, including when the bundle
-/// revision stays the same.
+/// | Event | JWT bundles |
+/// |-------|-------------|
+/// | Valid complete response | Replaced |
+/// | `PermissionDenied` or `NoIdentityIssued` on the bundle stream | Withdrawn until a valid complete response reauthorizes it |
+/// | Malformed or over-limit response | Kept |
+/// | Response with an empty bundle map, or a zero-length value in it | Rejected, and what the [empty value](#empty-values) replaces is removed. The rest is kept |
+/// | Any other connection or stream failure | Kept, while the source reconnects with backoff |
+///
+/// JWT-SVID fetches are independent of the bundle stream: a denied fetch doesn't withdraw the
+/// bundles, and a successful one doesn't reauthorize them.
+///
+/// [`JwtSource::state`] reports the withdrawal reason, the latest rejection, and the number of
+/// rejections since the last accepted response, including when the bundle revision stays the
+/// same.
+///
+/// ## Empty values
+///
+/// The Workload API requires the `bundles` map. A response in which it is empty, or holds a
+/// zero-length value, is rejected (Workload API §4.5), and the bundles received before must
+/// not be kept (§4.4). Until a valid complete response arrives:
+///
+/// - An empty map removes every held bundle.
+/// - A zero-length value removes the held bundle of its trust domain, or every held bundle if
+///   its key isn't a trust domain name or a SPIFFE ID without a path.
+///
+/// JWT-SVID validation then fails closed for those trust domains. Nothing else in the rejected
+/// response is applied, and the other held bundles stay.
 ///
 /// # Shutdown
 ///
-/// Use [`JwtSource::shutdown`] to stop the supervisor within the builder's
-/// shutdown deadline, or [`JwtSource::shutdown_with_timeout`] for an explicit one.
+/// [`JwtSource::shutdown`] stops the background task with the builder's grace period, and
+/// [`JwtSource::shutdown_with_timeout`] with an explicit one. Both release the source's
+/// Workload API clients.
 ///
-/// Closure is final, however the source closes: an update it hasn't published by then,
-/// a withdrawal included, is discarded, and [`JwtSource::state`] no longer changes.
-///
-/// Shutdown releases the Workload API clients the source holds, even while other
-/// handles to it are alive: the supervisor's bundle stream client, and the cached
-/// client for JWT-SVID fetches. When the source creates its clients itself, without a
-/// custom client factory, their connections to the agent close. A fetch in progress
-/// keeps its client until it returns. The source's remaining state, such as its last
-/// bundles, is freed when the last handle drops.
-///
-/// Clients from a custom
-/// [`client_factory`](crate::JwtSourceBuilder::client_factory) stay the caller's: the
-/// source only drops its own references to them. The source keeps the factory itself,
-/// and anything the factory captures, until the last handle drops.
+/// Closure is final, however the source closes: an update it hasn't published by then, a
+/// withdrawal included, is discarded, and [`JwtSource::state`] no longer changes.
 ///
 /// # Runtime
 ///
 /// Build and use the source under Tokio with the I/O and time drivers enabled
 /// (`#[tokio::main]` and `Builder::enable_all()` do). `build()` panics in the caller if
-/// the current runtime has no time driver, before contacting the Workload API.
+/// there is no current runtime, or if it has no time driver, before contacting the
+/// Workload API.
 ///
 /// The supervisor is spawned onto the runtime that is current when `build()` runs. That
 /// runtime must outlive the source and keep being polled: a current-thread runtime that
@@ -213,11 +202,12 @@ pub struct JwtSource {
     _shutdown_guard: Arc<SourceOwner>,
 }
 
-/// Coherent JWT bundle permission and revision, independent of JWT issuance RPCs.
+/// One coherent observation of a [`JwtSource`]'s bundles, including its final state after
+/// closure.
 ///
-/// The revision changes on accepted material changes, withdrawal, recovery, and a rejected
-/// empty bundle response that drops permitted bundles. Other rejections change only the
-/// diagnostics, at the same revision. Diagnostics clear on any accepted response.
+/// The revision advances on an accepted change, a withdrawal, a recovery, and a rejected empty
+/// bundle map or value that removes permitted bundles. Other rejections change only the
+/// diagnostics, and any accepted response clears those. JWT-SVID fetches don't affect it.
 #[derive(Clone, Debug)]
 pub struct JwtSourceState {
     bundles: Arc<JwtBundleSet>,
@@ -228,23 +218,21 @@ pub struct JwtSourceState {
     closed: bool,
 }
 impl JwtSourceState {
-    /// Authoritative bundle revision (initial synchronization is revision zero).
+    /// Revision of the bundles. The initial synchronization is revision zero.
     pub const fn revision(&self) -> u64 {
         self.revision
     }
-    /// Whether refresh has permanently ended or shutdown was requested.
+    /// Whether the source has closed, or its shutdown was requested.
     pub const fn is_closed(&self) -> bool {
         self.closed
     }
-    /// Permission error withdrawing the bundle RPC, if any.
+    /// The permission error that withdrew the bundles, if they are withdrawn.
     pub const fn withdrawal(&self) -> Option<&Arc<WorkloadApiError>> {
         self.withdrawal.as_ref()
     }
-    /// Reason for the latest rejected response since the last accepted response, if any.
+    /// Why the latest rejected response since the last accepted one was rejected, if any.
     ///
-    /// Most rejections keep the last accepted bundles. An empty bundle map
-    /// ([`JwtUpdateRejection::MissingRequiredField`]) also drops them; see
-    /// [`JwtUpdateRejection`].
+    /// Most rejections keep the held bundles; see [`JwtUpdateRejection`].
     pub const fn last_rejection(&self) -> Option<JwtUpdateRejection> {
         self.last_rejection
     }
@@ -255,7 +243,7 @@ impl JwtSourceState {
     pub const fn consecutive_rejections(&self) -> u64 {
         self.consecutive_rejections
     }
-    /// Current permitted bundles, including after terminal closure.
+    /// The held bundles, whether or not the source is closed.
     ///
     /// # Errors
     /// Returns `Withdrawn` until a valid complete bundle response reauthorizes the RPC.
@@ -265,7 +253,7 @@ impl JwtSourceState {
         }
         Ok(Arc::clone(&self.bundles))
     }
-    /// Whether this view permits bundles containing at least one authority.
+    /// Whether the bundles are permitted and at least one of them has a JWT authority.
     pub fn is_usable(&self) -> bool {
         self.withdrawal.is_none()
             && self
@@ -281,9 +269,8 @@ pub(super) struct Inner {
     published: Published<JwtSourceState>,
     limits: ResourceLimits,
 
-    // Cached client for on-demand SVID fetching (recreated on failure).
-    // Uses Option to allow lazy initialization.
-    // Protected by Mutex to prevent concurrent creation.
+    // Client for JWT-SVID fetches, created on the first one and replaced on failure. The mutex
+    // serializes its creation.
     cached_client: ArcSwap<Option<Arc<WorkloadApiClient>>>,
     client_creation_mutex: Mutex<()>,
     // Orders storing a client against shutdown releasing it. Held only for the closed
@@ -318,39 +305,29 @@ impl Inner {
         self.published.lifecycle().is_closed()
     }
 
-    /// Gets the cached client or creates a new one if not available.
-    ///
-    /// This method is safe to call concurrently. If multiple tasks call this
-    /// simultaneously when the cache is empty, only one will create the client;
-    /// the others will wait and reuse the newly created client.
+    /// Returns the cached client, or creates it. Concurrent callers share one creation.
     pub(super) async fn get_or_recreate_client(
         &self,
     ) -> Result<Arc<WorkloadApiClient>, JwtSourceError> {
-        // Fast path: check cache first
         let cached = self.cached_client.load();
         if let Some(client) = cached.as_ref() {
             return Ok(Arc::clone(client));
         }
 
-        // Slow path: serialize client creation to avoid races
         let _guard = self.client_creation_mutex.lock().await;
 
-        // Double-check: another task might have created it while we waited
+        // Another task may have created it meanwhile.
         let cached = self.cached_client.load();
         if let Some(client) = cached.as_ref() {
             return Ok(Arc::clone(client));
         }
 
-        // We're the first, create the client
         self.recreate_client_inner().await
     }
 
-    /// Replaces `failed` with a new cached client, stored atomically.
+    /// Replaces `failed`, which returned a retryable error, with a new cached client.
     ///
-    /// This method should be called when `failed` returned a retryable error.
-    /// It serializes creation to avoid concurrent recreation: if another task
-    /// already replaced `failed` while this one waited, the cached replacement
-    /// is returned instead of building another client.
+    /// If another task already replaced it, its replacement is returned.
     pub(super) async fn recreate_client(
         &self,
         failed: &Arc<WorkloadApiClient>,
@@ -367,8 +344,7 @@ impl Inner {
         self.recreate_client_inner().await
     }
 
-    /// Internal helper that actually creates and stores the client.
-    /// Must be called while holding `client_creation_mutex`.
+    /// Creates and caches a client. The caller must hold `client_creation_mutex`.
     ///
     /// Returns `Closed` when the source closed while the factory ran, whether the
     /// factory succeeded or failed; a created client is dropped without being cached.
@@ -448,15 +424,12 @@ impl Debug for Inner {
 }
 
 impl JwtSource {
-    /// Creates a `JwtSource` using the default Workload API endpoint.
+    /// Creates a `JwtSource` with the default settings and the endpoint in
+    /// `SPIFFE_ENDPOINT_SOCKET`.
     ///
-    /// The endpoint is resolved from `SPIFFE_ENDPOINT_SOCKET`.
-    ///
-    /// This waits until `FetchJWTBundles` returns an accepted bundle set, with no timeout;
-    /// go-spiffe's `NewJWTSource` also waits for the first update unless its context is
-    /// cancelled. An agent that is not running, a socket that does not exist, and a denied
-    /// `FetchJWTBundles` are retried with backoff, so `new()` does not return in those cases.
-    /// To bound the wait, build the source with [`JwtSourceBuilder::initial_sync_timeout`]:
+    /// This waits for the first JWT bundles with no timeout. An agent that isn't running, a
+    /// socket that doesn't exist, and a denied `FetchJWTBundles` are retried with backoff. To
+    /// bound the wait, use [`JwtSourceBuilder::initial_sync_timeout`]:
     ///
     /// ```no_run
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -471,38 +444,21 @@ impl JwtSource {
     /// # }
     /// ```
     ///
-    /// On success, the returned source is already synchronized with the agent and will keep
-    /// updating in the background until it is closed. Readiness means JWT bundles only: an
-    /// agent that serves bundles to unregistered workloads (SPIRE's
-    /// `allow_unauthenticated_verifiers`) lets `new()` return, and
-    /// [`JwtSource::fetch_jwt_svid`] then fails with `FetchJwtSvid(NoIdentityIssued)` or
-    /// `FetchJwtSvid(PermissionDenied(_))`. The
-    /// [module documentation](crate::jwt_source#startup) describes startup in full.
+    /// A ready source doesn't mean that the workload can be issued a JWT-SVID. The [module
+    /// documentation](crate::jwt_source#startup) describes this, and startup in full.
     ///
     /// # Errors
     ///
-    /// Returns a [`JwtSourceError`] only for failures that retrying can't fix:
-    /// - `SPIFFE_ENDPOINT_SOCKET` is unset, not Unicode, or not a valid endpoint URI
-    ///   ([`JwtSourceError::Source`], before any connection attempt),
-    /// - the agent answers `FetchJWTBundles` with gRPC `INVALID_ARGUMENT`
-    ///   ([`JwtSourceError::Source`]),
-    /// - or the agent doesn't implement `FetchJWTBundles` ([`JwtSourceError::UnsupportedRpc`]).
-    ///
-    /// Failing to connect to the endpoint is retried rather than returned.
+    /// Returns only failures that retrying can't fix, listed in [`JwtSourceBuilder::build`].
     ///
     /// # Panics
     ///
-    /// Panics if the current Tokio runtime has no time driver; see the `# Runtime` section
-    /// of [`JwtSource`].
+    /// Panics like [`JwtSourceBuilder::build`].
     pub async fn new() -> Result<Self, JwtSourceError> {
         JwtSourceBuilder::new().build().await
     }
 
-    /// Creates a builder for configuring a [`JwtSource`].
-    ///
-    /// The builder allows customizing how the source connects to the SPIFFE
-    /// Workload API and how JWT material is managed (e.g. endpoint selection,
-    /// reconnection behavior, resource limits).
+    /// Creates a builder, to configure the endpoint, backoff, limits, metrics and timeouts.
     ///
     /// # Examples
     ///
@@ -524,18 +480,13 @@ impl JwtSource {
 
     /// Returns a handle for receiving update notifications.
     ///
-    /// The handle yields a monotonically increasing sequence number on each
-    /// authoritative bundle change, withdrawal, or recovery. This can be used to detect when
-    /// the bundle set has changed without polling.
+    /// The sequence number starts at 0 and advances on each change of the bundles, withdrawal
+    /// and recovery, and when a rejected empty bundle map or value removes permitted bundles.
+    /// After a withdrawal, a response with the same bundles is a recovery.
     ///
-    /// **Note:** The initial sequence number is 0. Notifications are sent for changed
-    /// bundle material, permission withdrawal, and recovery.
-    /// The initial sync does not trigger a notification, and neither do re-deliveries
-    /// of an unchanged bundle set (e.g. on reconnect after a dropped stream or agent
-    /// restart). A byte-identical valid response after withdrawal restores permission
-    /// and advances the sequence. An empty bundle response that drops permitted bundles
-    /// also advances it. Observe rejection diagnostics through [`Self::state`]. Diagnostic
-    /// changes alone leave this sequence unchanged.
+    /// The initial sync, a re-delivery of unchanged bundles (for example after a reconnect),
+    /// and a rejection that removes nothing don't advance it. Read rejections from
+    /// [`Self::state`].
     ///
     /// # Examples
     ///
@@ -555,37 +506,26 @@ impl JwtSource {
         }
     }
 
-    /// Returns `true` if the source appears healthy and can likely provide usable JWT
-    /// bundle material (at least one bundle with at least one JWT authority).
+    /// Returns `true` if the source is running and holds usable JWT bundles.
     ///
-    /// This method checks that:
-    /// - The source is not closed or cancelled
-    /// - The update supervisor is still running
-    /// - The cached [`JwtBundleSet`] has at least one bundle with at least one JWT authority
-    ///   (see `JwtBundle::jwt_authorities`)
+    /// All of these must hold:
     ///
-    /// As for `X509Source::is_healthy`, rejected updates alone do not
-    /// change the result: a malformed or over-limit update keeps the last accepted bundles.
-    /// An empty bundle response drops them, so this method then returns `false` until a
-    /// valid complete response arrives. Use [`JwtSourceState::last_rejection`] and
-    /// [`JwtSourceState::consecutive_rejections`] to alert on rejected updates.
+    /// - The source isn't closed, and its background task is running.
+    /// - The bundles aren't withdrawn.
+    /// - At least one bundle has at least one JWT authority.
     ///
-    /// This does not perform network probes, does not validate that your Workload API client
-    /// is still connected or responsive, and does not verify client liveness. It reflects
-    /// local, cached state only.
+    /// This reads local state only: it doesn't probe the agent or the connection to it. A
+    /// rejected update that keeps the bundles doesn't change the result; use
+    /// [`JwtSourceState::last_rejection`] and [`JwtSourceState::consecutive_rejections`] to
+    /// alert on those. An [empty value](JwtSource#empty-values) turns it `false` if no
+    /// authority is left.
     ///
-    /// **Note:** This check is inherently racy. Between calling `is_healthy()` and
-    /// `bundle_set()`, the source may be shut down or the bundle set may change. Use this
-    /// for best-effort health checks (e.g., monitoring), not for synchronization.
-    /// If you need a guaranteed check, call `bundle_set()` directly and handle the error.
-    /// `build()` / builder `build()` only indicates that initial sync completed successfully;
-    /// `is_healthy()` is a runtime health signal, not a construction-success signal. There
-    /// may be a brief scheduler-dependent window immediately after construction where this
-    /// method returns `false` until the background supervisor task is first polled.
+    /// Use this for monitoring, not for synchronization: the source can change before the next
+    /// call, so handle the error of [`Self::bundle_set`] instead of checking first. It can
+    /// briefly be `false` right after construction, until the background task is first polled.
     ///
-    /// If a [`MetricsRecorder`] callback panics, the supervisor task terminates, update
-    /// handles close, and this method reports `false` afterward. Rebuild the source to
-    /// resume updates.
+    /// If a [`MetricsRecorder`] callback panics, the background task ends and the source
+    /// closes. Build a new source to resume updates.
     ///
     /// # Examples
     ///
@@ -608,10 +548,10 @@ impl JwtSource {
         self.state().is_usable()
     }
 
-    /// Acquires a coherent bundle permission/revision observation, including final state.
-    /// On a closed source, the snapshot is loaded after the closure is observed, so it is
-    /// the final one: nothing is published after the closure.
-    /// This immutable observation remains caller-owned; reacquire for current authorization.
+    /// Returns one coherent observation of the source.
+    ///
+    /// The observation doesn't change; call this again for the current state. After closure,
+    /// it returns the final state.
     pub fn state(&self) -> JwtSourceState {
         self.observe(|| self.inner.is_closed())
     }
@@ -621,8 +561,8 @@ impl JwtSource {
     fn observe(&self, is_closed: impl FnOnce() -> bool) -> JwtSourceState {
         let snapshot = self.inner.published.load();
         let closed = is_closed();
-        // The source may have published a newer snapshot before closing. Reload it: nothing
-        // is published after the closure, so a closed observation carries the final one.
+        // The source may have published a newer snapshot before closing. Nothing is published
+        // after the closure, so the reloaded one is final.
         let snapshot = if closed {
             self.inner.published.load()
         } else {
@@ -637,20 +577,18 @@ impl JwtSource {
     ///
     /// # Errors
     ///
-    /// Returns a [`JwtSourceError`] if the source is closed.
+    /// Returns [`JwtSourceError::Closed`], or [`JwtSourceError::Withdrawn`] while the bundles
+    /// are withdrawn.
     pub fn bundle_set(&self) -> Result<Arc<JwtBundleSet>, JwtSourceError> {
         self.assert_open()?;
         self.state().bundle_set()
     }
 
-    /// Returns the current bundle for the trust domain, or `None` if unavailable.
+    /// Returns the current bundle for the trust domain, or `None` if there is none or the
+    /// source can't provide it.
     ///
-    /// Returns `None` instead of an error
-    /// when the bundle cannot be retrieved. Use this when `None` is an acceptable
-    /// value for your use case.
-    ///
-    /// **Note:** This method swallows all errors, including `Closed`. If you need
-    /// to detect shutdown, use [`JwtSource::bundle_for_trust_domain`] instead.
+    /// This hides every error, closure included; [`JwtSource::bundle_for_trust_domain`]
+    /// returns them.
     ///
     /// # Examples
     ///
@@ -671,31 +609,25 @@ impl JwtSource {
         self.bundle_for_trust_domain(td).ok().flatten()
     }
 
-    /// Fetches a JWT SVID for the given audience, for the workload's default identity.
+    /// Fetches a JWT-SVID for the given audience, for the workload's default identity: the
+    /// first one in the agent's response.
     ///
-    /// Unlike X.509 SVIDs which are streamed continuously, JWT SVIDs are fetched
-    /// on-demand with specific audiences. This method asks the Workload API for
-    /// all identities the workload is entitled to and returns the first parsed
-    /// JWT SVID in response order. To ask for one identity, use
-    /// [`Self::fetch_jwt_svid_for`]. [`WorkloadApiClient::fetch_jwt_svid`] takes
-    /// the same arguments.
+    /// To ask for one identity, use [`Self::fetch_jwt_svid_for`]. The token is parsed without
+    /// verifying its signature.
     ///
-    /// Every value in every token's `aud` must be one of the requested audiences.
-    /// The tokens are parsed without local signature verification.
-    ///
-    /// This method retries once if the request fails with a transient
-    /// transport or status error. The retry recreates the cached client.
+    /// Each call is a request to the agent, with no timeout of its own. After a transient
+    /// transport or status error, it is retried once with a new client.
     ///
     /// # Errors
     ///
     /// Returns a [`JwtSourceError`] if:
     /// - the source is closed
     /// - `audience` is empty, holds an empty value, or has more than
-    ///   [`MAX_JWT_AUDIENCE_COUNT`](crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT) values
-    ///   (no request is sent)
-    /// - the Workload API request fails (after retry)
-    /// - no SVID is returned, a token cannot be parsed, or a token's `aud` holds a
-    ///   value that was not requested
+    ///   [`MAX_JWT_AUDIENCE_COUNT`](crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT) values (no
+    ///   request is sent)
+    /// - a client can't be created, or the request fails (after the retry)
+    /// - the response is empty, or any token in it can't be parsed or has a value in its `aud`
+    ///   that was not requested
     ///
     /// # Examples
     ///
@@ -720,28 +652,15 @@ impl JwtSource {
         self.fetch_first_jwt_svid(audience, None).await
     }
 
-    /// Fetches a JWT SVID for the given audience, for the identity `spiffe_id`.
+    /// Fetches a JWT-SVID for the given audience, for the identity `spiffe_id`.
     ///
-    /// The request asks for `spiffe_id` only. Every token's subject must match it,
-    /// including on retry, and every value in every token's `aud` must be one of
-    /// the requested audiences. This method returns the first token in response
-    /// order. [`WorkloadApiClient::fetch_jwt_svid_for`] takes the same arguments.
-    /// The tokens are parsed without local signature verification.
-    ///
-    /// This method retries once if the request fails with a transient
-    /// transport or status error. The retry recreates the cached client.
+    /// The request names `spiffe_id`, and every token in the response must have it as its
+    /// subject, also on the retry. Otherwise this works like [`Self::fetch_jwt_svid`].
     ///
     /// # Errors
     ///
-    /// Returns a [`JwtSourceError`] if:
-    /// - the source is closed
-    /// - `audience` is empty, holds an empty value, or has more than
-    ///   [`MAX_JWT_AUDIENCE_COUNT`](crate::svid::jwt::MAX_JWT_AUDIENCE_COUNT) values
-    ///   (no request is sent)
-    /// - the Workload API request fails (after retry)
-    /// - the response is empty, a token cannot be parsed, a token's `aud` holds a
-    ///   value that was not requested, or a token's subject differs from
-    ///   `spiffe_id`
+    /// Returns a [`JwtSourceError`] for the same reasons as [`Self::fetch_jwt_svid`], or if a
+    /// token's subject is not `spiffe_id`.
     ///
     /// # Examples
     ///
@@ -851,8 +770,7 @@ impl JwtSource {
     {
         self.assert_open()?;
 
-        // The caller's error is returned before a client is created. The list is
-        // kept for the retry.
+        // The caller's error is returned before a client is created.
         let audience = requested_audience(audience).map_err(JwtSourceError::FetchJwtSvid)?;
 
         let client = self.inner.get_or_recreate_client().await?;
@@ -875,37 +793,30 @@ impl JwtSource {
         }
     }
 
-    /// Requests cancellation and waits for the source supervisor to terminate,
-    /// using the builder's graceful deadline.
+    /// Stops the source and waits for its background task to end.
     ///
-    /// The deadline is set by
-    /// [`JwtSourceBuilder::shutdown_timeout`](crate::JwtSourceBuilder::shutdown_timeout)
-    /// and defaults to 30 seconds. When it expires, this requests supervisor
-    /// abort and continues waiting for actual completion, with the same
-    /// guarantees as [`JwtSource::shutdown_with_timeout`]. With
-    /// `shutdown_timeout(None)`, this waits indefinitely and never aborts.
+    /// The grace period is the builder's
+    /// [`shutdown_timeout`](crate::JwtSourceBuilder::shutdown_timeout), 30 seconds by default.
+    /// When it expires, this aborts the task and still waits for it to end, as
+    /// [`JwtSource::shutdown_with_timeout`] describes. With `shutdown_timeout(None)`, it waits
+    /// indefinitely and never aborts.
     ///
-    /// The first poll closes admission and requests cancellation. Dropping this
-    /// shutdown future preserves that request and the source's join ownership.
-    /// Concurrent and repeated callers all observe actual supervisor completion.
+    /// It also releases the source's Workload API clients, even while other handles to the
+    /// source are alive:
     ///
-    /// Completion covers the source supervisor, including destruction of its
-    /// directly owned futures. It does not join dependency-owned transport workers
-    /// or caller-owned JWT fetches.
-    ///
-    /// The first poll also drops the source's cached JWT-SVID client, without waiting
-    /// for fetches in progress: each keeps its client until it returns. A fetch that is
-    /// creating a client when shutdown starts returns [`JwtSourceError::Closed`], also
-    /// when the factory fails, and drops any client it created. Once shutdown returns,
-    /// the source holds no client it got from its factory, even while other handles to
-    /// it are alive. It keeps the factory, and anything the factory captures, until the
-    /// last handle drops.
+    /// - The connections of the clients the source created itself close. A client from a
+    ///   custom [`client_factory`](crate::JwtSourceBuilder::client_factory) is only dropped,
+    ///   so it stays usable if the caller keeps a clone.
+    /// - A fetch in progress keeps its client until it returns, and shutdown doesn't wait for
+    ///   it. A fetch that is creating a client returns [`JwtSourceError::Closed`], also if the
+    ///   factory fails, and drops any client it created.
+    /// - The source keeps its last bundles, the factory, and anything the factory captures
+    ///   until the last handle drops.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtSourceError::ShutdownTimeout`] after joining if the configured
-    /// grace period expired. Supervisor panic counts as termination under the
-    /// existing error contract.
+    /// Returns [`JwtSourceError::ShutdownTimeout`], once the task has ended, if the grace
+    /// period expired. A panic in the task is not reported as an error.
     ///
     /// # Examples
     ///
@@ -950,24 +861,23 @@ impl JwtSource {
         timed_out
     }
 
-    /// Requests cancellation, then aborts and joins after a graceful deadline.
+    /// Stops the source like [`JwtSource::shutdown`], with an explicit grace period.
     ///
-    /// Releases the same clients as [`JwtSource::shutdown`].
-    ///
-    /// Each caller has its own `timeout`. When its grace period expires, it
-    /// requests abort and continues waiting for actual supervisor completion.
-    /// Another caller can observe that completion within its own grace period
-    /// and return `Ok(())`. Repeated calls after completion return promptly.
-    ///
-    /// Dropping a shutdown future never loses join ownership. The grace period
-    /// is not an absolute wall-clock bound: abort cannot preempt synchronous
-    /// callbacks or destructors, and this method waits for them to finish.
+    /// - The first poll closes the source. Dropping the future afterwards doesn't undo that,
+    ///   and another call can still wait for the task.
+    /// - When `timeout` expires, this requests an abort and keeps waiting. An abort can't
+    ///   interrupt a synchronous callback or destructor, so `timeout` is not a hard limit on
+    ///   the call.
+    /// - Each caller has its own `timeout`. One that sees the task end within it returns
+    ///   `Ok(())`, even if another caller requested the abort. Once the task has ended, calls
+    ///   return promptly.
+    /// - The wait covers the background task and the futures it owns directly, not JWT-SVID
+    ///   fetches or workers spawned by dependencies, such as the gRPC transport.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtSourceError::ShutdownTimeout`] after joining if this caller's
-    /// grace period expired. Supervisor panic counts as termination under the
-    /// existing error contract.
+    /// Returns [`JwtSourceError::ShutdownTimeout`], once the task has ended, if this caller's
+    /// grace period expired. A panic in the task is not reported as an error.
     ///
     /// # Examples
     ///
@@ -988,10 +898,8 @@ impl JwtSource {
         }
     }
 
-    /// Shuts down the supervisor using the builder's graceful deadline.
-    ///
-    /// Deprecated alias for [`JwtSource::shutdown`], which now honors the
-    /// configured deadline.
+    /// Shuts down with the builder's grace period: a deprecated alias for
+    /// [`JwtSource::shutdown`].
     ///
     /// # Errors
     ///
@@ -1157,10 +1065,8 @@ impl JwtSource {
         Self::build_with_initial_sync(parts, initial_sync).await
     }
 
-    /// Test-only constructor that creates a `JwtSource` with a provided initial bundle set
-    /// without spawning the supervisor task or performing initial sync.
-    ///
-    /// This allows deterministic unit tests without requiring a real Workload API client.
+    /// Creates a source that holds `initial_bundle_set`, without a supervisor or an initial
+    /// sync.
     #[cfg(test)]
     pub(super) fn new_for_test(
         initial_bundle_set: Arc<JwtBundleSet>,
@@ -1188,7 +1094,6 @@ impl JwtSource {
         metrics: Option<Arc<dyn MetricsRecorder>>,
         make_client: ClientFactory,
     ) -> Self {
-        // Normalize reconnect config at the boundary (same as build_with)
         let reconnect = super::builder::normalize_reconnect(reconnect);
 
         let lifecycle = Arc::new(Lifecycle::default());
@@ -1316,12 +1221,9 @@ impl Inner {
                 },
             ));
         }
-        // The Workload API re-delivers the current bundle set as the first item on
-        // every new stream (initial sync, reconnect after agent restart, dropped
-        // stream, etc.). Skip the store/notify/record when the incoming bundle set is
-        // identical to what we already hold and remains permitted. Withdrawal
-        // recovery is observable even with identical bytes. This also avoids spurious cache invalidation
-        // for consumers who flush JWKS-derived caches on bundle change.
+        // The Workload API re-delivers the current bundle set first on every new stream. That
+        // is not a change, unless the bundles were withdrawn: consumers may flush caches on a
+        // notification.
         let current = self.published.load();
         if current.withdrawal.is_none() && current.bundles.as_ref() == new_bundle_set.as_ref() {
             if current.last_rejection.is_some() {
@@ -1353,22 +1255,16 @@ impl Inner {
         Ok(ApplyUpdateResult::Applied)
     }
 
-    /// Rejects a response with an empty `bundles` map, or with zero-length values in it, and
-    /// drops the held bundles those replace.
+    /// Rejects a response with an empty `bundles` map (`trust_domains` is `None`), or with
+    /// zero-length values for `trust_domains`, and drops the held bundles those replace. The
+    /// `JwtSource` documentation says which (Workload API §4.4, §4.5).
     ///
-    /// The field is mandatory (Workload API §6.2.2), so the response is reported as rejected
-    /// (§4.5: report an error and discard the message), the same way for both.
-    /// Previously received values must not be retained after an empty value (§4.4). An empty
-    /// map (`trust_domains` is `None`) replaces every bundle, so the source holds an empty set
-    /// until a valid complete response, as go-spiffe does. A zero-length value removes the
-    /// held bundle of its trust domain (in `trust_domains`) until a valid complete response;
-    /// the rest of that response is not adopted, so the other held bundles stay, as for an
-    /// empty `X509SVID.bundle` in `X509Source`. Dropping permitted bundles advances the
-    /// revision and notifies. A withdrawal stays in place: an empty value does not
-    /// reauthorize, and the bundles it hid are dropped silently.
+    /// Dropping permitted bundles advances the revision and notifies. A withdrawal stays in
+    /// place: an empty value does not reauthorize, and the bundles it hid are dropped
+    /// silently.
     ///
-    /// Returns whether held bundles were dropped: `false` when none was held for them, or
-    /// when the source has closed.
+    /// Returns whether held bundles were dropped: `false` when none was held for them, or when
+    /// the source has closed.
     pub(super) fn reject_empty_bundles(
         &self,
         trust_domains: Option<&BTreeSet<TrustDomain>>,
@@ -1794,7 +1690,7 @@ mod tests {
         assert_eq!(factory_calls.load(Ordering::SeqCst), 2);
     }
 
-    /// Trust domain present but no JWT keys (e.g. empty JWKS) — not sufficient for `is_healthy`.
+    /// A bundle without JWT authorities, which is not enough for `is_healthy`.
     fn create_bundle_set_trust_domain_without_jwt_authorities() -> Arc<JwtBundleSet> {
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let mut bundle_set = JwtBundleSet::new();
@@ -1864,15 +1760,12 @@ mod tests {
         let (tx, rx) = watch::channel(5u64);
         let mut updates = updates_for_test(rx);
 
-        // Predicate is already satisfied (current value is 5, which is > 3)
         let result = updates.wait_for(|&seq| seq > 3).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 5);
 
-        // Update the value
         let _unused: Result<_, _> = tx.send(10);
 
-        // Wait for predicate to be satisfied again (should return immediately with new value)
         let result = updates.wait_for(|&seq| seq > 8).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 10);
@@ -1883,15 +1776,12 @@ mod tests {
         let (tx, rx) = watch::channel(1u64);
         let mut updates = updates_for_test(rx);
 
-        // Spawn a task to update the value after a short delay
         let tx_clone = tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let _unused: Result<_, _> = tx_clone.send(5);
         });
 
-        // Predicate is not satisfied initially (1 is not > 3)
-        // Should wait and then return when value becomes 5
         let result = tokio::time::timeout(Duration::from_secs(1), updates.wait_for(|&seq| seq > 3))
             .await
             .expect("Should complete within timeout");
@@ -1901,20 +1791,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_updated_only_notifies_on_rotations_after_initial_sync() {
-        // Verify that updated().changed() only notifies on rotations after initial sync,
-        // not on the initial sync itself. The initial sequence number is 0.
         let (tx, rx) = watch::channel(0u64);
         let mut updates = updates_for_test(rx.clone());
 
-        // Initial value is 0, so changed() should wait for an update
         let tx_clone = tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            // Simulate first rotation after initial sync
             let _unused: Result<_, _> = tx_clone.send(1);
         });
 
-        // Should wait and then return when value becomes 1 (first rotation)
         let result = tokio::time::timeout(Duration::from_secs(1), updates.changed())
             .await
             .expect("Should complete within timeout");
@@ -1925,7 +1810,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_updated_initial_sequence_is_zero() {
-        // Verify that the initial sequence number is 0
         let (_tx, rx) = watch::channel(0u64);
         let updates = updates_for_test(rx);
         assert_eq!(updates.last(), 0);
@@ -2483,9 +2367,8 @@ mod tests {
 
     #[test]
     fn test_apply_update_skips_notify_for_unchanged_bundle_set() {
-        // The Workload API re-delivers the current bundle set as the first item on every
-        // new stream (initial sync, reconnect after a dropped stream, agent restart, etc.).
-        // apply_update must not treat re-delivery of an identical bundle set as a rotation.
+        // The Workload API re-delivers the current bundle set first on every new stream. That
+        // is not a rotation.
         let metrics = Arc::new(OrderingMetricsRecorder::new());
         let source = JwtSource::new_for_test(
             create_test_bundle_set(),
@@ -2495,7 +2378,6 @@ mod tests {
         );
         metrics.set_updates(source.updated());
 
-        // Same bundle set (by value) delivered again, e.g. on reconnect.
         let result = source.inner.apply_update(create_test_bundle_set());
 
         assert_eq!(
@@ -2512,7 +2394,6 @@ mod tests {
             "record_update should not be called for an unchanged bundle set"
         );
 
-        // A genuine rotation (different bundle set) must still notify.
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let mut rotated_bundle = JwtBundle::new(trust_domain);
         rotated_bundle.add_jwt_authority(jwk_with_kid("kid-2"));
@@ -2555,8 +2436,6 @@ mod tests {
 
     #[test]
     fn test_metrics_recorded_exactly_once_per_rejected_update() {
-        // Verify that UpdateRejected and limit metrics are recorded exactly once
-        // per rejected update, with no double-counting.
         use super::super::builder::ResourceLimits;
         use crate::bundle::jwt::JwtBundle;
 
@@ -2566,14 +2445,12 @@ mod tests {
             max_bundle_jwks_bytes: Some(1000),
         };
 
-        // Create a bundle set with 1 bundle (exceeds max_bundles=0)
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let mut bundle = JwtBundle::new(trust_domain);
         bundle.add_jwt_authority(jwk_with_kid("kid-1"));
         let mut bundle_set = JwtBundleSet::new();
         bundle_set.add_bundle(bundle);
 
-        // Create source using test seam
         let source = {
             let metrics = Arc::clone(&metrics);
             JwtSource::new_for_test(
@@ -2584,10 +2461,8 @@ mod tests {
             )
         };
 
-        // Apply update that should be rejected due to max_bundles limit
         let result = source.inner.apply_update(Arc::new(bundle_set));
 
-        // Should fail with ResourceLimitExceeded
         assert!(matches!(
             result,
             Err(JwtSourceError::ResourceLimitExceeded {
@@ -2596,28 +2471,23 @@ mod tests {
             })
         ));
 
-        // Verify metrics recorded exactly once
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundles), 1);
         assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 1);
-        // Verify no other limit metrics were recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundleJwksBytes), 0);
     }
 
     #[test]
     fn test_new_with_normalizes_reconnect_config() {
-        // Verify that JwtSource::build_with() normalizes reconnect config at the authoritative boundary.
         use super::super::builder::ResourceLimits;
         use std::time::Duration;
 
         let initial_bundle_set = create_test_bundle_set();
 
-        // Create reconnect config with inverted min/max (min > max)
         let inverted_reconnect = ReconnectConfig {
             min_backoff: Duration::from_secs(10),
             max_backoff: Duration::from_secs(1),
         };
 
-        // Create source using test seam with inverted reconnect config
         let source = JwtSource::new_for_test(
             initial_bundle_set,
             inverted_reconnect,
@@ -2625,15 +2495,13 @@ mod tests {
             None,
         );
 
-        // Verify that reconnect config was normalized (swapped)
         assert_eq!(source.inner.reconnect.min_backoff, Duration::from_secs(1));
         assert_eq!(source.inner.reconnect.max_backoff, Duration::from_secs(10));
     }
 
     #[test]
     fn test_initial_sync_validation_records_correct_metrics() {
-        // Verify that validation records limit metrics,
-        // but does NOT record UpdateRejected (that's recorded by apply_update).
+        // Only `apply_update` records `UpdateRejected`.
         use super::super::builder::ResourceLimits;
         use super::super::limits::validate_bundle_set;
 
@@ -2643,17 +2511,14 @@ mod tests {
             max_bundle_jwks_bytes: Some(1000),
         };
 
-        // Create a bundle set with 1 bundle (exceeds max_bundles=0)
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let mut bundle = JwtBundle::new(trust_domain);
         bundle.add_jwt_authority(jwk_with_kid("kid-1"));
         let mut bundle_set = JwtBundleSet::new();
         bundle_set.add_bundle(bundle);
 
-        // Validate bundle set (simulating validation used in both initial sync and updates)
         let result = validate_bundle_set(&bundle_set, limits, Some(metrics.as_ref()));
 
-        // Should fail with ResourceLimitExceeded
         assert!(matches!(
             result,
             Err(JwtSourceError::ResourceLimitExceeded {
@@ -2662,17 +2527,13 @@ mod tests {
             })
         ));
 
-        // Verify limit metric was recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundles), 1);
-        // Verify UpdateRejected was NOT recorded (that's recorded by apply_update, not validate_bundle_set)
         assert_eq!(metrics.count(MetricsErrorKind::UpdateRejected), 0);
-        // Verify no other limit metrics were recorded
         assert_eq!(metrics.count(MetricsErrorKind::LimitMaxBundleJwksBytes), 0);
     }
 
     #[test]
     fn test_resource_limits_unlimited() {
-        // Verify that ResourceLimits::unlimited() creates limits with all fields set to None.
         use super::super::builder::ResourceLimits;
 
         let unlimited = ResourceLimits::unlimited();
@@ -2682,7 +2543,6 @@ mod tests {
 
     #[test]
     fn test_resource_limits_default_limits() {
-        // Verify that ResourceLimits::default_limits() creates limits with conservative defaults.
         use super::super::builder::ResourceLimits;
 
         let limits = ResourceLimits::default_limits();
@@ -2692,7 +2552,6 @@ mod tests {
 
     #[test]
     fn test_resource_limits_mixed() {
-        // Verify that ResourceLimits can have mixed unlimited and limited fields.
         use super::super::builder::ResourceLimits;
 
         let mixed = ResourceLimits {

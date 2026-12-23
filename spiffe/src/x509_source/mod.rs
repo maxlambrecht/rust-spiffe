@@ -1,50 +1,21 @@
-//! X.509 Source: high-level watcher/caching abstraction.
+//! X.509-SVIDs and bundles from the Workload API, kept current (feature `x509-source`).
 //!
-//! Provides the [`X509Source`] type and related configuration types
-//! for automatic SVID/bundle watching and caching.
+//! [`X509Source`] is the entry point. Its documentation covers [updates, rejections and
+//! withdrawal](X509Source#updates-rejections-and-withdrawal), shutdown and the runtime it
+//! needs. [`X509SourceBuilder`] configures it, and an [`SvidPicker`] chooses among several
+//! SVIDs. A picker is a preference, not an authorization control.
 //!
-//! Available with the `x509-source` feature.
-//!
-//! `X509Source` performs an initial synchronization before becoming usable, then watches the
-//! Workload API for rotations. Transient failures are handled by reconnecting with backoff.
-//!
-//! If multiple X.509 SVIDs are available, `X509Source` selects one using the configured picker
-//! (or the Workload API "default" SVID if no picker is set). A picker is a preference among
-//! the SVIDs the Workload API authorized for the workload, not an authorization control;
-//! see [`SvidPicker`].
-//!
-//! Use [`X509Source::updated`] to subscribe to change notifications, and [`X509Source::shutdown`]
-//! to stop background tasks.
-//!
-//! Permission denial (`PermissionDenied` or `NoIdentityIssued`) on the monitored RPC
-//! withdraws its SVIDs and bundles until a valid complete response reauthorizes it.
-//! Temporary transport failures and malformed/over-limit updates retain accepted permission
-//! and material. A response whose SVID has an empty `bundle` is rejected and drops the held
-//! bundles of the trust domains of that SVID's leaf certificate and `spiffe_id`, as the
-//! Workload API requires for empty values, so peers of those trust domains fail validation
-//! until a valid complete response arrives. A response whose SVID has an empty certificate
-//! or key is rejected and drops the held SVIDs with the SPIFFE ID of that SVID's leaf
-//! certificate or `spiffe_id` (every held SVID if neither can be read).
-//! Complete responses
-//! replace trust even when the picker selects nothing or its SVID is expired. The picker
-//! never falls back. Use [`X509Source::state`] for a coherent revision,
-//! context, selected identity, withdrawal reason, update rejection, and terminal status.
-//! Source getters reject terminal closure; the final observation lets integrations choose
-//! a terminal policy.
-//!
-//! Primary types are re-exported at the crate root. For advanced configuration types
-//! (e.g., `LimitKind`, `MetricsErrorKind`, `MetricsRecorder`), import from this module.
+//! The main types are also at the crate root. Import the others, such as [`LimitKind`],
+//! [`MetricsErrorKind`] and [`MetricsRecorder`], from this module.
 //!
 //! # Startup
 //!
-//! Construction waits for an accepted X.509 context with a selected, unexpired SVID, so
-//! a ready source implies an identity. By default it waits indefinitely, including for
-//! an unregistered workload. [`X509SourceBuilder::initial_sync_timeout`] bounds it; on
-//! expiry [`X509SourceError::InitialSyncTimeout`] carries the most recent recoverable
-//! failure, as a diagnostic. The timeout does not change which failures are retried.
+//! Construction waits for an accepted X.509 context with a selected, unexpired SVID, so a
+//! ready source implies an identity. By default it waits indefinitely, also for a workload
+//! that isn't registered. [`X509SourceBuilder::initial_sync_timeout`] bounds it.
 //!
-//! An application can apply its own policy over repeated bounded attempts. Here it
-//! gives up after several windows that ended with the workload still unregistered:
+//! An application can apply its own policy over repeated bounded attempts. This one gives up
+//! after several attempts in a row that ended with the workload still unregistered:
 //!
 //! ```no_run
 //! # #[cfg(feature = "x509-source")]
@@ -84,7 +55,8 @@
 //! # }
 //! ```
 //!
-//! See the crate's Workload API startup policy for cancellation, probes and Kubernetes.
+//! The Workload API startup guide, linked from the [crate documentation](crate), covers
+//! cancellation, probes and Kubernetes.
 //!
 //! # Example
 //!
