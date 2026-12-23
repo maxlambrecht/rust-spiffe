@@ -2,24 +2,10 @@
 # Workspace Makefile
 # -----------------------------------------------------------------------------
 #
-# This repository contains multiple Rust crates with feature-gated surfaces.
-# This Makefile is designed to be:
-# - developer-friendly (simple, predictable targets)
-# - CI-oriented (explicit feature lanes, integration, MSRV, coverage)
-#
-# Quick map:
-# - Development:   fmt-check | lint | build | test | check | all
-# - CI:            per-crate full lane sweeps, integration, msrv, audit, deny
-# - SPIRE tests:   integration-tests (ignored tests requiring SPIRE)
-# - Docs:          doc-test          (catch example drift early)
-# - Examples:      examples          (compile example binaries)
-# - Coverage:      coverage          (llvm-cov → lcov.info)
-#
-# Notes:
-# - `spiffe` has no default features; dev/test targets exercise meaningful
-#   feature sets instead of relying on defaults.
-# - Feature lanes are expressed as comma-separated feature lists (no spaces),
-#   allowing safe iteration in shell loops.
+# `make help` lists the common targets. A lane is one feature set that a crate is built
+# and tested with; `make lanes` prints the dev, CI and full lanes. `spiffe` has no
+# default features, so every lane of it names some. A lane is a comma-separated list
+# without spaces, so that shell loops can iterate over lanes.
 # -----------------------------------------------------------------------------
 
 CARGO ?= cargo
@@ -39,9 +25,9 @@ SPIRE_API_MANIFEST     := spire-api/Cargo.toml
 # -----------------------------------------------------------------------------
 # Feature lane sentinel
 # -----------------------------------------------------------------------------
-# Use a sentinel to represent "default features" lanes in shell loops.
+# Stands for a crate's default features in a lane list.
 DEFAULT_LANE := @default
-# And one for "no features at all" (--no-default-features alone).
+# Stands for --no-default-features alone.
 NO_FEATURES_LANE := @none
 
 # -----------------------------------------------------------------------------
@@ -130,10 +116,9 @@ lock-check:
 # -----------------------------------------------------------------------------
 # Generated protobuf code
 # -----------------------------------------------------------------------------
-# The targets and checks are defined in xtask/src/codegen.rs. Both checks need the
-# spire-api-sdk submodule and leave committed files unchanged. Code generation
-# parses the protos with protox, not protoc, and Cargo.lock fixes the generator
-# versions.
+# Defined in xtask/src/codegen.rs. Both checks need the spire-api-sdk submodule and
+# leave committed files unchanged. They don't need protoc, and Cargo.lock fixes the
+# generator versions.
 
 # Fails if a committed generated file differs from a fresh generation, which
 # includes the Debug suppression that the secret list requires. The output also
@@ -149,9 +134,8 @@ secret-inventory: lock-check
 	$(CARGO) run $(LOCKED) -p xtask -- verify secrets
 
 # -----------------------------------------------------------------------------
-# Feature lanes (comma-separated feature sets; no spaces)
+# Feature lanes
 # -----------------------------------------------------------------------------
-# spiffe: dev lanes should be meaningful (spiffe has no default features).
 SPIFFE_DEV_FEATURES := \
   x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,tracing,broker-api-server
 
@@ -223,9 +207,9 @@ SPIRE_API_ALL_FEATURES := \
 RUSTLS_TOKIO_ALL_FEATURES := \
   $(DEFAULT_LANE)
 
-# CI feature lanes (representative subset — covers every feature boundary
-# without redundant subsets already implied by the feature DAG).
-# Clippy runs in the lint job; these lanes are test + doctests only.
+# CI lanes: a representative subset that covers every feature boundary, without the
+# sets that another lane's features already include. Tests and doctests only: clippy
+# runs in the lint job.
 SPIFFE_CI_FEATURES := \
   x509 \
   x509-verify \
@@ -251,10 +235,10 @@ SPIFFE_JWT_PROVIDER_CONFLICT_LANES := \
   jwt-verify-aws-lc-rs,jsonwebtoken/rust_crypto \
   jwt-verify-rust-crypto,jwt-verify-aws-lc-rs
 
-# SPIRE-backed Workload API integration lane for the spiffe crate.
+# Lane for spiffe's tests against SPIRE.
 SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES := x509-source,jwt-source,jwt,workload-api
 
-# Literal commas split GNU Make call arguments; expand these lists after argument parsing.
+# Variables, because a literal comma would split the arguments of $(call).
 SPIFFE_MSRV_FEATURES := x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-crypto,broker-api-server
 RUSTLS_MSRV_BOTH_BACKENDS := ring,aws-lc-rs
 
@@ -283,9 +267,7 @@ RELEASE_VERIFY_DIR := target/release-verify
 # -----------------------------------------------------------------------------
 # Runner helpers
 # -----------------------------------------------------------------------------
-#
-# Iterate feature sets and construct cargo flags safely.
-#
+# Runs <cmd> (clippy, check, build, test or doc) for each lane of a crate.
 # $(call _run_feature_lanes,<manifest>,<label>,<cmd>,<features_list>)
 define _run_feature_lanes
 	@set -euo pipefail; \
@@ -316,7 +298,6 @@ define _run_feature_lanes
 	done
 endef
 
-# MSRV helpers (keep policy lanes consistent and readable).
 define _msrv_test
 	cargo +$(MSRV) test --manifest-path $(1) --all-targets $(2) $(LOCKED)
 endef
@@ -398,8 +379,7 @@ doc-check:
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --no-deps
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_TOKIO_MANIFEST) --no-deps
 
-# The Rust blocks of the READMEs and guides, built as shown with the dependencies
-# shown next to them. See doc-checks/examples.py.
+# See doc-checks/examples.py.
 doc-examples:
 	CARGO="$(CARGO)" python3 doc-checks/examples.py
 
@@ -466,7 +446,6 @@ rustls-tokio-all-lanes:
 # -----------------------------------------------------------------------------
 # Per-crate CI targets (test + doctests only; clippy runs in the lint job)
 # -----------------------------------------------------------------------------
-# These use reduced, representative feature lanes and skip clippy/build
 spiffe-ci-test: spiffe-jwt-provider-conflict
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: test (CI lanes),test,$(SPIFFE_CI_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: doctests (CI lanes),doc,$(SPIFFE_CI_FEATURES))
@@ -500,7 +479,6 @@ integration-tests:
 # -----------------------------------------------------------------------------
 # Coverage (cargo llvm-cov)
 # -----------------------------------------------------------------------------
-# Coverage focuses on unit + integration paths and emits a combined LCOV file.
 coverage:
 	$(info ==> Coverage: unit + integration across feature lanes -> lcov.info)
 	$(CARGO) llvm-cov clean --workspace
@@ -615,10 +593,10 @@ deny:
 	@command -v cargo-deny >/dev/null 2>&1 || { echo "Error: cargo-deny not found. Install with: cargo install cargo-deny"; exit 1; }
 	$(CARGO) deny $(LOCKED) check
 
-# Release-only assurance checks. This deliberately stays out of normal PR CI:
-# cargo-semver-checks compares against crates.io and can fail for registry or
-# toolchain reasons unrelated to a source change. The publish workflow runs this
-# in its preflight job, which has no OIDC permission.
+# Release checks. PR CI doesn't run them, because cargo-semver-checks compares
+# against crates.io and can fail for registry or toolchain reasons unrelated to a
+# source change. The publish workflow runs them in its preflight job, which has no
+# OIDC permission.
 #
 # The archive path is derived from the target directory, so pin it instead of
 # inheriting CARGO_TARGET_DIR from the environment.
@@ -630,21 +608,18 @@ _require_pinned_submodules = subs="$$(git submodule status --recursive)" && ! pr
 
 _require_release_crate = $(if $(filter-out 1,$(words $(CRATE)))$(filter-out $(RELEASE_CRATES),$(CRATE)),$(error CRATE must be exactly one of: $(RELEASE_CRATES)))
 
-# docs.rs and crates.io show the crate's rustdoc and README for the released
-# version, so repository links in src/ and README.md (blob, tree, raw and
-# raw.githubusercontent.com) must name the release tag (<crate>-<version>), not a
-# branch. A relative link in README.md must not leave the crate, because
-# crates.io resolves it against the default branch. Between releases, these links are
-# relative, so this check fails until the release is prepared. doc-links checks the
-# links against the working tree, which is the tagged commit when the publish
-# workflow runs. The crate's dependency snippets
-# in every published crate README, the root README and the guides in docs/ must
-# be a minimum the release satisfies: for version X.Y.P, "X.Y" or "X.Y.Q" with
-# Q <= P (0.x included, X = 0); for a prerelease (X.Y.P-pre), only the exact
-# "X.Y.P-pre". Build metadata (+...) in the manifest version is ignored, as
-# Cargo does. Other forms (^, ~, =, ranges) fail. Migration guides and design
-# notes are version-specific and not checked. A file grep cannot read fails the
-# check.
+# Checks the link and version rules of RELEASING.md ("Prepare the release").
+# Between releases the READMEs' links are relative, so this fails until the release
+# is prepared.
+#
+# - Links: blob, tree, raw and raw.githubusercontent.com links in src/ and README.md
+#   must name the release tag, and a relative link in README.md must not leave the
+#   crate. doc-links checks the links against the working tree, which is the tagged
+#   commit when the publish workflow runs.
+# - Versions: for X.Y.P (0.x included), "X.Y" or "X.Y.Q" with Q <= P; for a
+#   prerelease, only the exact version. Other forms (^, ~, =, ranges) fail. Build
+#   metadata (+...) in the manifest version is ignored, as Cargo does.
+# - A file that grep can't read fails the check.
 release-docs-check: doc-links
 	$(_require_release_crate)
 	@echo "==> Release doc links and versions: $(CRATE)"

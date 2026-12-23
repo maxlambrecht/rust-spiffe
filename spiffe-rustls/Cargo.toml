@@ -44,11 +44,11 @@ log = { version = "0.4", optional = true }
 tracing = { version = "0.1", optional = true }
 
 [dev-dependencies]
-# Exercise TLS 1.2 callbacks when consumers opt into rustls TLS 1.2 support.
+# Covers applications that enable rustls's TLS 1.2 support.
 rustls = { version = "0.23.29", default-features = false, features = ["tls12"] }
-# Wire-compatible local Workload API for source-to-TLS security regressions.
 # `x509-verify`: parity tests between `verify_chain` and the verifiers.
 spiffe = { version = "0.20", path = "../spiffe", features = ["jwt-source", "x509-verify"] }
+# These serve a local Workload API in the tests.
 tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
 tonic-prost = "0.14"
 prost = "0.14"

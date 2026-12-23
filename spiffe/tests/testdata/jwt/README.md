@@ -1,15 +1,11 @@
 # JWT authority policy fixtures
 
 `authority-policy.json` contains public JWKs and signed JWTs, with no private key
-material. The tests reuse these bytes for deterministic policy regressions and
-independently verify them with OpenSSL on every run. Negative metadata/encoding
-tests change only the trusted JWK; they never edit signed token bytes.
+material. The tests verify the signatures with OpenSSL on every run. Negative
+metadata and encoding tests change only the trusted JWK, never the signed token.
 
-`generate.rs` uses the existing OpenSSL development dependency to generate fresh
-EC and RSA keys, sign the exact compact JWS input, and independently verify each
-signature before writing the fixtures. ECDSA signatures are converted from DER
-to fixed-width `r || s`; PSS uses matching digest/MGF1 and digest-length salt.
-The generator asserts the actual RSA modulus size. Private keys stay in memory.
+`generate.rs` generates fresh EC and RSA keys with OpenSSL, signs the tokens and
+verifies each signature before writing the fixtures. Private keys stay in memory.
 
 The corpus covers ES256/P-256, ES384/P-384, all six RS/PS algorithms at
 1024/1536/2040/2047/2048/3072/4096/5120 bits, and a 2048-bit exponent-3 key.
@@ -21,8 +17,8 @@ authority and verifies against the signing key during generation.
 
 Normal tokens expire at Unix timestamp 4294967295 (2106-02-07). The expired
 control has `exp=1`; test execution requires a host clock between those dates.
-Keys and signatures are randomly generated once; test inputs are fixed until
-explicit regeneration. Regeneration changes fixture bytes and should be reviewed.
+Keys and signatures are random, so regeneration changes the fixture bytes. Review
+the change.
 
 From the repository root:
 

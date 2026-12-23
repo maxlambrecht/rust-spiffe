@@ -99,8 +99,8 @@ mod tests {
         }
 
         // An application that installed a jsonwebtoken process default keeps
-        // working. This pins that the check is no broader than the panic it
-        // replaces; it is not a spiffe configuration interface.
+        // working: the ambiguity check must be no broader than the panic it
+        // replaced. Installing one isn't a supported way to configure spiffe.
         #[cfg(feature = "jwt-verify-rust-crypto")]
         let provider = &jsonwebtoken::crypto::rust_crypto::DEFAULT_PROVIDER;
         #[cfg(not(feature = "jwt-verify-rust-crypto"))]

@@ -57,7 +57,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 # `jwt` alone builds with (`Value: Eq`).
 serde_json = { version = "1.0.118", optional = true }
 
-# Pinned to >=0.3.47 for RUSTSEC-2026-0009 fix; bumps MSRV to 1.88.
+# 0.3.47 fixes RUSTSEC-2026-0009. It needs Rust 1.88.
 time = { version = ">=0.3.47, <0.4", optional = true }
 
 base64ct = { version = "1.8", features = ["alloc"], optional = true }
@@ -88,17 +88,14 @@ tower = { version = "0.5", features = ["util"], optional = true }
 hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
 
 [dev-dependencies]
-# Test crypto helpers
 p256 = { version = "0.14", features = ["pkcs8"] }
 # Signature algorithms for X.509-SVID chain verification tests.
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "ring"] }
 
-# Test/util
 base64ct = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util", "io-util"] }
 
-# Used in tests to validate DER bytes are parseable as OpenSSL X.509 certificates.
 openssl = { version = "0.10", features = ["vendored"] }
 
 [features]
@@ -125,9 +122,8 @@ jwt = ["dep:serde", "dep:serde_json", "serde_json/raw_value", "dep:time", "dep:b
 
 # --- Workload API client ---
 
-# Workload API core substrate: transport, runtime, and protobuf dependencies.
-# This feature provides the infrastructure for the Workload API client without
-# X.509 or JWT parsing capabilities.
+# The Workload API client's transport, runtime and protobuf dependencies, without
+# X.509 or JWT parsing.
 workload-api-core = [
     "transport-grpc",
     "dep:futures",
@@ -149,43 +145,38 @@ workload-api = ["workload-api-x509", "workload-api-jwt"]
 
 # --- High-level watcher/caching sources ---
 
-# X.509 watcher/caching API built on the Workload API.
-# Depends on the X.509-only Workload API bundle to avoid pulling in JWT dependencies.
+# `X509Source`. Built on `workload-api-x509`, so it adds no JWT dependencies.
 x509-source = ["workload-api-x509", "futures/std", "dep:arc-swap", "dep:fastrand"]
 
-# JWT watcher/caching API built on the Workload API.
-# Depends on the JWT-only Workload API bundle to avoid pulling in X.509 dependencies.
+# `JwtSource`. Built on `workload-api-jwt`, so it adds no X.509 dependencies.
 jwt-source = ["workload-api-jwt", "futures/std", "dep:arc-swap", "dep:fastrand"]
 
 # --- SPIFFE Broker API (experimental) ---
 
 # Generated Broker API client and messages, plus the security-header interceptor
-# and workload-reference helpers. It is experimental, because SPIRE ships the
-# Broker API under its `experimental` configuration.
+# and workload-reference helpers.
 broker-api = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:prost-types"]
 
 # The generated Broker API server trait and service, for a provider or for a fake
-# provider in a broker's tests. Experimental, like `broker-api`.
+# provider in a broker's tests.
 broker-api-server = ["broker-api"]
 
 # --- JWT signature verification ---
 
-# Offline verification machinery with no signature backend compiled in: the
-# policy checks plus the `JwtSignatureVerifier` trait used by
-# `JwtSvid::parse_and_validate_with_verifier`. The embedder supplies the
-# crypto (for example the system OpenSSL module).
+# Offline verification without a signature backend: the policy checks, and the
+# `JwtSignatureVerifier` trait that `JwtSvid::parse_and_validate_with_verifier`
+# takes. The caller supplies the crypto (for example the system OpenSSL module).
 jwt-verify = ["jwt"]
 
-# The same machinery with jsonwebtoken's rust-crypto backend compiled in for
-# `JwtSvid::parse_and_validate`.
+# `jwt-verify` plus a backend for `JwtSvid::parse_and_validate`: jsonwebtoken with
+# rust-crypto.
 jwt-verify-rust-crypto = [
     "jwt-verify",
     "dep:jsonwebtoken",
     "jsonwebtoken/rust_crypto",
 ]
 
-# The same machinery with jsonwebtoken's aws-lc-rs backend compiled in for
-# `JwtSvid::parse_and_validate`.
+# The same, with aws-lc-rs.
 jwt-verify-aws-lc-rs = ["jwt-verify", "dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs"]
 
 # --- Observability backends (optional) ---

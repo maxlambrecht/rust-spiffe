@@ -32,9 +32,9 @@ rustls = { version = "0.23.29", default-features = false, features = ["std"] }
 thiserror = "2"
 
 [dev-dependencies]
-# Doc examples and tests build configurations from a live X509Source.
+# Doc examples and tests build configurations from an X509Source.
 spiffe = { version = "0.20", path = "../spiffe", features = ["x509-source"] }
-# Exercise both TLS versions supported by rustls.
+# The tests cover TLS 1.2 and 1.3.
 rustls = { version = "0.23.29", default-features = false, features = ["tls12"] }
 anyhow = "1"
 env_logger = "0.11"

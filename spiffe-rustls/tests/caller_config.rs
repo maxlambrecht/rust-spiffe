@@ -792,10 +792,10 @@ mod caller_config {
     }
 
     /// Pins why resumption stays disabled: with rustls's session defaults, a client
-    /// that reconnects within each ticket lifetime is never verified again. Every
-    /// resumed TLS 1.3 handshake issues fresh tickets, and TLS 1.2 sessions in the
-    /// default `ServerSessionMemoryCache` (no ticketer) have no lifetime, so the
-    /// session never ages out.
+    /// isn't verified again while it keeps resuming. Every resumed TLS 1.3 handshake
+    /// issues fresh tickets, and TLS 1.2 sessions in the default
+    /// `ServerSessionMemoryCache` (no ticketer) have no lifetime, so the session of a
+    /// client that reconnects within each ticket lifetime doesn't age out.
     #[tokio::test]
     async fn resumption_left_on_skips_verification_while_the_peer_keeps_reconnecting() {
         /// Mirrors rustls's lifetime for the TLS 1.3 tickets of its session cache,

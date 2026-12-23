@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Filter an LCOV file so that only records whose source file lives under */src/**
-# are kept. This ensures coverage reflects only hand-written library code.
+# Keeps only the LCOV records whose source file is under */src/**.
 #
-# Usage:
-#   ./filter-lcov.sh [lcov_file]
-#
-# Defaults to "lcov.info" if no argument is provided.
+# Usage: filter-lcov.sh [lcov_file]   (default: lcov.info)
 
 input_file="${1:-lcov.info}"
 tmp_file="${input_file}.tmp"
@@ -19,16 +15,11 @@ fi
 
 keep=0
 
-# LCOV format:
-#   - Each record starts with: SF:<absolute-or-relative-path>
-#   - Each record ends with:   end_of_record
-#
-# We stream the file and drop entire records that do not match */src/**.
+# A record starts with SF:<absolute-or-relative-path> and ends with end_of_record.
 while IFS= read -r line || [[ -n "$line" ]]; do
   if [[ "$line" == SF:* ]]; then
     file="${line#SF:}"
 
-    # Keep only files where "src" is a path segment (*/src/**)
     if [[ "$file" == */src/* ]]; then
       keep=1
       printf '%s\n' "$line"

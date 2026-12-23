@@ -10,18 +10,16 @@ of the advisory. Older lines are not supported. See [`STABILITY.md`](STABILITY.m
 
 ## Reporting a Vulnerability
 
-Please use GitHub’s Security Advisory reporting tool provided by the repository’s
-Security tab:
+Report it as a GitHub security advisory:
 
 https://github.com/maxlambrecht/rust-spiffe/security/advisories/new
 
-If you are unable to use GitHub Security Advisories, you may contact:
+If you can't use GitHub Security Advisories, email:
 
 maxlambrecht@gmail.com
 
-Please report issues as soon as possible. You do not need to provide a proof of
-concept, patch, or detailed write-up. A short description is sufficient to start
-the process.
+Please report issues as soon as possible. A short description is enough to start: you
+don't need a proof of concept, a patch or a detailed write-up.
 
 We aim to acknowledge receipt of security reports within a few business days and
 will work with the reporter to assess impact and determine next steps.
@@ -31,26 +29,22 @@ unless otherwise agreed.
 
 ## Security Practices
 
-This project follows standard Rust security best practices, including:
+These practices are applied on a best-effort basis. They are meant to reduce risk, and
+don't guarantee the absence of vulnerabilities.
 
 - Workspace Rust sources currently contain no `unsafe` code. The workspace
   configures the `unsafe_code` lint at `warn`.
-- Dependency vulnerability scanning using `cargo-audit`
-- Dependency, license, and source policy checks using `cargo-deny`
-- Release preflight that binds the release tag, crate version, and current
-  `main` commit, and verifies the packaged crate, documentation, and SemVer
-  compatibility before publishing credentials can be requested
-- A publishing workflow configured to use crates.io Trusted Publishing through
-  GitHub OIDC; the crates.io publisher configuration, the protected
-  `crates-io` GitHub environment, and Trusted-Publishing-only mode are
-  external operator prerequisites (see [`RELEASING.md`](RELEASING.md))
-- Continuous integration checks on all pull requests
+- CI runs on all pull requests. It scans dependencies for vulnerabilities with
+  `cargo-audit`, and checks dependency, license and source policy with `cargo-deny`.
+- The release preflight checks that the release tag, the crate version and the current
+  `main` commit match, and verifies the packaged crate, its documentation and its SemVer
+  compatibility before publishing credentials can be requested.
+- The publishing workflow uses crates.io Trusted Publishing through GitHub OIDC. It
+  depends on settings outside this repository: the crates.io publisher configuration, the
+  protected `crates-io` GitHub environment and Trusted-Publishing-only mode. See
+  [`RELEASING.md`](RELEASING.md).
+- The crates use cryptographic primitives from other libraries and implement no
+  cryptographic algorithms.
 
-This project consumes cryptographic primitives but does not implement
-cryptographic algorithms.
-
-The project's trust boundaries, validation invariants, assumptions, and
-non-goals are documented in [`docs/security-model.md`](docs/security-model.md).
-
-These practices are applied on a best-effort basis and are intended to reduce
-risk, not to guarantee the absence of vulnerabilities.
+[`docs/security-model.md`](docs/security-model.md) documents the trust boundaries,
+validation invariants, assumptions and non-goals.

@@ -18,8 +18,7 @@ For `no-san.der`, omit `-addext`. For `non-spiffe-uri.der`, use
 
 Run `spiffe-rustls-tokio/tests/fixtures/generate.sh` from the repository root
 with OpenSSL to regenerate the DER certificates and unencrypted PKCS#8 test
-keys in `tls/`. The script follows the withdrawal fixture generator in
-`spiffe-rustls/tests/fixtures/`.
+keys in `tls/`.
 
 The test CA signs separate client and server SPIFFE identities, plus three
 variants of the server leaf for SAN tests. Those variants share the server key

@@ -33,9 +33,8 @@ same line, when built with a Rust version the new release supports (see
 [Minimum supported Rust version](#minimum-supported-rust-version)). The exceptions are
 listed under [Beyond Cargo's SemVer rules](#beyond-cargos-semver-rules): `UnwindSafe` and
 `RefUnwindSafe`, `const`-ness that an item's docs don't promise, and discriminants of
-enums without a `repr`. A compatible release can make previously accepted input fail in
-one case only: a security fix, or rejecting input the SPIFFE specifications forbid. The
-CHANGELOG lists what now fails.
+enums without a `repr`. The behavior rule there says when a compatible release can make
+previously accepted input fail.
 
 ## Breaking releases
 
@@ -116,13 +115,15 @@ section covers what it doesn't.
   A `jsonwebtoken` process default that the application installs is used, but it isn't
   a supported way to configure `spiffe`; choose the backend with the `jwt-verify-*`
   features.
-- Errors: how `spiffe-rustls` maps its own rejections, the ones that carry a
-  `spiffe_rustls::Error`, to `rustls::Error` values and TLS alerts is stable, as the
-  [`spiffe_rustls::Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
-  list it. Path validation failures follow `rustls` and `rustls-webpki` and can change
-  with them. A `source()` type is stable only where the docs name the concrete type.
-  Public error enums are `#[non_exhaustive]`, so match them with a wildcard arm.
-  `Display` and `Debug` text isn't stable, so don't parse error messages.
+- Errors:
+  - How `spiffe-rustls` maps its own rejections, the ones that carry a
+    `spiffe_rustls::Error`, to `rustls::Error` values and TLS alerts is stable, as the
+    [`spiffe_rustls::Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
+    list it. Path validation failures follow `rustls` and `rustls-webpki` and can change
+    with them.
+  - A `source()` type is stable only where the docs name the concrete type.
+  - Public error enums are `#[non_exhaustive]`, so match them with a wildcard arm.
+  - `Display` and `Debug` text isn't stable, so don't parse error messages.
 - Metrics: the strings `MetricsErrorKind::as_str()` returns are stable, because
   dashboards and alerts key on them. A compatible release can add a kind, and can move
   an event to a new, more specific kind; the CHANGELOG lists such a move under
@@ -223,9 +224,9 @@ dependency fixed it only in an incompatible release, support for that line ends 
 date of the advisory.
 
 If a vulnerability can't be fixed without a breaking API change, the fix ships as an
-out-of-schedule breaking release that contains only that change. A fix that only starts
-rejecting input, without changing the API, ships as a compatible release and is listed
-under `Security`.
+[out-of-schedule breaking release](#breaking-releases) that contains only that change
+and what it forces. A fix that only starts rejecting input, without changing the API,
+ships as a compatible release and is listed under `Security`.
 
 Vulnerabilities are announced with a GitHub security advisory and a
 [RustSec](https://rustsec.org) entry; hardening ships with a `Security` entry in the
@@ -235,8 +236,7 @@ CHANGELOG. To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 
 A crate goes 1.0 once its public API exposes no pre-1.0 dependency and has gone through
 a scheduled breaking release unchanged. Going 1.0 doesn't change how often a crate can
-break; the schedule above still applies. What it adds is a separate minor version for
-additions.
+break; the schedule above still applies.
 
 Today's blockers:
 

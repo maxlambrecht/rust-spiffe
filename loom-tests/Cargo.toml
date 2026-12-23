@@ -7,8 +7,8 @@ license = "Apache-2.0"
 publish = false
 description = "Loom protocol models of rust-spiffe concurrency invariants (not part of the workspace)"
 
-# Independent workspace boundary: this crate never joins the rust-spiffe
-# workspace, its Cargo.lock, or its cargo-deny/cargo-audit scope.
+# Keeps this crate out of the rust-spiffe workspace, its Cargo.lock and its
+# cargo-deny/cargo-audit scope.
 [workspace]
 
 [dependencies]
@@ -17,8 +17,7 @@ description = "Loom protocol models of rust-spiffe concurrency invariants (not p
 loom = "=0.7.3"
 
 [dev-dependencies]
-# Prints Loom's execution trace under LOOM_LOG. Already in the graph as a Loom
-# dependency.
+# Prints Loom's execution trace under LOOM_LOG.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # At most one feature may be enabled at a time (enforced in src/lib.rs).
