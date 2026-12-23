@@ -141,7 +141,7 @@ health also reflects supervisor liveness, which can lag construction briefly.
 
 ## References
 
-- [SPIFFE Workload Endpoint, error codes](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#appendix-a-list-of-error-codes),
+- [SPIFFE Workload Endpoint, error codes](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#appendix-a-list-of-error-codes),
   which the startup classification follows.
-- [SPIFFE Workload API](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md),
+- [SPIFFE Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md),
   which defines withdrawal.

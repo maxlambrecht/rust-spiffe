@@ -110,8 +110,8 @@
 //! backend, or verify through `parse_and_validate_with_verifier`. Libraries
 //! should not enable a `jwt-verify-*` backend; leave it to the application.
 //!
-//! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md
-//! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md
+//! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md
+//! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_API.md
 //! [`spiffe-rustls`]: https://docs.rs/spiffe-rustls
 //! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/workload-api-startup.md
 //! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/observability.md

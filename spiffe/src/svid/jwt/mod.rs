@@ -40,7 +40,7 @@
 //! crate's limits, so an agent can accept a token that the client then rejects. See
 //! [JWT-SVID §§2–3] and [RFC 7519 §2].
 //!
-//! [JWT-SVID §§2–3]: https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md#2-jose-header
+//! [JWT-SVID §§2–3]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/JWT-SVID.md#2-jose-header
 //! [RFC 7519 §2]: https://www.rfc-editor.org/rfc/rfc7519.html#section-2
 //!
 //! ## Input-size limits
