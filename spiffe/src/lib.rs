@@ -74,7 +74,7 @@
 //! | Keep X.509-SVIDs and bundles current | [`X509Source`], [`x509_source`] | `x509-source` |
 //! | Keep JWT bundles current and fetch JWT-SVIDs | [`JwtSource`], [`jwt_source`] | `jwt-source` |
 //! | Make single Workload API requests or open streams | [`WorkloadApiClient`] | `workload-api` |
-//! | Validate a JWT-SVID received from a peer | [`JwtSvid::parse_and_validate`], or [`WorkloadApiClient::validate_jwt_token`] | a `jwt-verify-*` feature, or `workload-api-jwt` |
+//! | Validate a JWT-SVID received from a peer, then authorize its SPIFFE ID | [`JwtSvid::parse_and_validate`], or [`WorkloadApiClient::validate_jwt_token`] | `jwt-source` and a `jwt-verify-*` backend, or `workload-api-jwt` |
 //! | Verify an X.509-SVID chain outside rustls | [`svid::x509::verify_chain`] | `x509-verify` |
 //! | Parse and compare identities | [`SpiffeId`], [`TrustDomain`] | none |
 //!

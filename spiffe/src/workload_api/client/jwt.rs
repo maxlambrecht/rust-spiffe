@@ -283,7 +283,9 @@ impl WorkloadApiClient {
     ///   a `NumericDate` offline verification accepts,
     /// - have the subject that the response's `spiffe_id` names.
     ///
-    /// The signature is left to the agent.
+    /// The signature is left to the agent. Whether the token's SPIFFE ID may call
+    /// you is left to the caller: compare [`JwtSvid::spiffe_id`] with the IDs you
+    /// allow.
     ///
     /// SPIRE accepts a token up to one minute after its `exp` or before its
     /// `nbf`. This method rejects such a token.
