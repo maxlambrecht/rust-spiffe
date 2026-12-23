@@ -25,7 +25,8 @@ with [rustls](https://crates.io/crates/rustls), and a client for the SPIRE agent
 | Serve or call other SPIFFE workloads over mTLS | `spiffe` with `x509-source`, and `spiffe-rustls` |
 | The same over a Tokio TCP connection, with the peer's SPIFFE ID in hand | add `spiffe-rustls-tokio` |
 | The same with tokio-rustls, axum, hyper, reqwest or tonic | the [integration recipes](docs/spiffe-rustls-integrations.md) |
-| Send JWT-SVIDs, or validate the ones you receive | `spiffe` with `jwt-source` |
+| Send JWT-SVIDs | `spiffe` with `jwt-source` |
+| Accept JWT-SVIDs from other workloads | `spiffe` with `jwt-source` and a `jwt-verify-*` backend: [validate the token, then authorize the caller](spiffe/README.md#validate-a-token-you-receive) |
 | Parse and compare SPIFFE IDs and trust domains only | `spiffe` with no features |
 | Verify an X.509-SVID chain in your own TLS stack | `spiffe` with `x509-verify` |
 | Obtain SVIDs on behalf of other workloads (a proxy or node agent) | `spire-api` |

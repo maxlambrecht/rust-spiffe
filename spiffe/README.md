@@ -29,7 +29,11 @@ The crate has no default features. Enable what you use:
 # X.509-SVIDs and bundles, kept current (most services)
 spiffe = { version = "0.20", features = ["x509-source"] }
 
-# JWT-SVIDs and JWT bundles
+# JWT-SVIDs, to send your own and validate the ones you receive. The other backend is
+# `jwt-verify-aws-lc-rs`, which needs a C compiler; enable only one
+# spiffe = { version = "0.20", features = ["jwt-source", "jwt-verify-rust-crypto"] }
+
+# JWT-SVIDs, only to send your own
 # spiffe = { version = "0.20", features = ["jwt-source"] }
 
 # Only SpiffeId and TrustDomain
@@ -106,7 +110,39 @@ A ready `JwtSource` has bundles; it does not mean the workload can be issued a J
 service that sends JWT-SVIDs should fetch one at startup. Fetched tokens are parsed, not
 verified: the agent that issued them is trusted.
 
-There are four ways to handle a token you receive, and three of them authenticate it:
+### Validate a token you receive
+
+Enable `jwt-source` and one `jwt-verify-*` backend. Validation shows which SPIFFE ID a token was
+issued to, not that this ID may call you, so check both:
+
+```rust
+// Cargo features: "jwt-source", "jwt-verify-rust-crypto"
+use spiffe::{BundleSource, JwtBundle, JwtSvid, SpiffeId};
+use std::error::Error;
+
+/// Accepts `token` only if it is valid for `audience` and its SPIFFE ID is `allowed`.
+fn authorize_caller(
+    token: &str,
+    audience: &str,
+    allowed: &SpiffeId,
+    bundles: &impl BundleSource<Item = JwtBundle>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    // Authenticate: check the signature, the audience and the validity times.
+    let caller = JwtSvid::parse_and_validate(token, bundles, &[audience])?;
+
+    // Authorize: a valid token can come from any trust domain in `bundles`.
+    if caller.spiffe_id() != allowed {
+        return Err(format!("{} is not allowed", caller.spiffe_id()).into());
+    }
+    Ok(())
+}
+```
+
+`bundles` is the `JwtSource` above, `audience` is your service's own, and `allowed` is an ID such
+as `SpiffeId::new("spiffe://example.org/frontend")?`. Accept tokens only over TLS: whoever holds
+one can use it until it expires.
+
+`parse_and_validate` is one of four ways to handle a token, and three of them authenticate it:
 
 | | Function | Checks the signature | Needs |
 | --- | --- | --- | --- |
@@ -115,21 +151,13 @@ There are four ways to handle a token you receive, and three of them authenticat
 | Validate locally with your own crypto | `JwtSvid::parse_and_validate_with_verifier` | Yes, against a JWT bundle source, with your `JwtSignatureVerifier`. Experimental, see [STABILITY.md](../STABILITY.md#experimental-features) | `jwt-verify` |
 | Parse only | `JwtSvid::parse_insecure` | No | `jwt` |
 
-```rust
-use spiffe::{JwtSource, JwtSvid};
-
-// A token received from a peer. `source` supplies the bundle of the token's trust domain.
-let peer = JwtSvid::parse_and_validate(token, &source, &["https://api.example.org"])?;
-println!("request from {}", peer.spiffe_id());
-```
-
 Local validation checks the signature, `exp`, `nbf` if present, and that `aud` contains one of
 the expected audiences, with no clock-skew leeway. It accepts RS256/384/512, PS256/384/512,
 ES256 and ES384; ES512 parses but can't be verified. The `kid` header is required. The full
 rules are in the
 [`parse_and_validate` documentation](https://docs.rs/spiffe/latest/spiffe/struct.JwtSvid.html#method.parse_and_validate),
 and the [`svid::jwt` module documentation](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#verification-modes)
-compares the three ways. Authorizing the returned SPIFFE ID is up to you.
+compares the three ways.
 
 ## Workload API client
 
@@ -171,6 +199,7 @@ feature adds no crypto backend; you pass the signature algorithms.
 
 ```rust
 use spiffe::svid::x509::{verify_chain, X509KeyPurpose, X509VerifyOptions};
+use spiffe::SpiffeId;
 
 // `peer_chain`: the presented certificates as DER, leaf first.
 // `provider`: the rustls `CryptoProvider` your TLS configuration uses.
@@ -178,9 +207,9 @@ let options = X509VerifyOptions::new(provider.signature_verification_algorithms.
     .key_purpose(X509KeyPurpose::ClientAuth);
 let peer = verify_chain(&peer_chain, &source, &options)?;
 
-// A source with federated bundles authenticates IDs of those trust domains too.
-if peer.spiffe_id().trust_domain().as_str() != "example.org" {
-    return Err("unexpected trust domain".into());
+// Authorize: a valid chain can come from any trust domain in `source`.
+if peer.spiffe_id() != &SpiffeId::new("spiffe://example.org/frontend")? {
+    return Err("unexpected SPIFFE ID".into());
 }
 ```
 

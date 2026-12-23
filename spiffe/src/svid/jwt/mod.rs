@@ -20,6 +20,9 @@
 //! [`JwtSvid::parse_and_validate_with_verifier`] with a caller-supplied
 //! [`JwtSignatureVerifier`].
 //!
+//! These authenticate a token; they don't authorize the caller. The example of
+//! [`JwtSvid::parse_and_validate`] does both.
+//!
 //! ## Verification modes
 //!
 //! | | Parse only | Agent validation | Local validation |
@@ -1027,6 +1030,8 @@ impl JwtSvid {
     /// - **Issued at (`iat`)**: Not checked
     /// - **Issuer (`iss`)**: Claim format and ownership of the verification key
     ///   are unchecked. The bundle is selected from the trust domain in `sub`.
+    /// - **Authorization**: Whether the SPIFFE ID may call you is your decision;
+    ///   see [`parse_and_validate`](Self::parse_and_validate) for an example
     ///
     /// Applications relying on `iss` must establish the issuer's binding to
     /// the verification key. Additional private payload claims remain permitted.
@@ -1094,6 +1099,41 @@ impl JwtSvid {
     /// [`JwtSvidError::AmbiguousCryptoProvider`]: enable
     /// only one backend, or use
     /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier).
+    ///
+    /// # Security
+    ///
+    /// This authenticates the token; it doesn't authorize the caller. It accepts
+    /// a token from every trust domain `bundle_source` has a bundle for, federated
+    /// ones included, so compare [`spiffe_id`](Self::spiffe_id) with the IDs you
+    /// allow. Accept tokens only over TLS: whoever holds one can use it until it
+    /// expires.
+    ///
+    /// # Examples
+    ///
+    /// `bundles` is usually a `JwtSource` (feature `jwt-source`):
+    ///
+    /// ```
+    /// // Cargo features: "jwt-source", "jwt-verify-rust-crypto"
+    /// use spiffe::{BundleSource, JwtBundle, JwtSvid, SpiffeId};
+    /// use std::error::Error;
+    ///
+    /// /// Accepts `token` only if it is valid for `audience` and its SPIFFE ID is `allowed`.
+    /// fn authorize_caller(
+    ///     token: &str,
+    ///     audience: &str,
+    ///     allowed: &SpiffeId,
+    ///     bundles: &impl BundleSource<Item = JwtBundle>,
+    /// ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    ///     // Authenticate: check the signature, the audience and the validity times.
+    ///     let caller = JwtSvid::parse_and_validate(token, bundles, &[audience])?;
+    ///
+    ///     // Authorize: a valid token can come from any trust domain in `bundles`.
+    ///     if caller.spiffe_id() != allowed {
+    ///         return Err(format!("{} is not allowed", caller.spiffe_id()).into());
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
