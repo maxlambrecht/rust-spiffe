@@ -271,6 +271,31 @@ jobs:
       - name: Build examples
         run: make examples
 
+  doc-examples:
+    name: Documentation Examples and Links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: ./.github/actions/setup-env
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache project
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Check links and build the README and guide examples
+        run: make --keep-going doc-links doc-examples
+
   integration:
     name: Integration Tests (SPIRE)
     runs-on: ubuntu-latest
@@ -302,6 +327,18 @@ jobs:
 
       - name: Run integration tests
         run: make integration-tests
+
+      # The TCP example listens on 127.0.0.1:8443, which one of the SPIRE servers
+      # uses, so the programs get a network namespace of their own. They reach the
+      # agent through its socket file, as the user in the registration entries.
+      - name: Run example programs against SPIRE
+        timeout-minutes: 10
+        run: |
+          cargo build --locked -p spiffe-rustls --example mtls_tcp_server --example mtls_tcp_client
+          cargo build --locked -p spiffe-rustls-grpc-examples \
+            --bin grpc_server_mtls_incoming --bin grpc_client_mtls_connector
+          sudo --preserve-env=SPIFFE_ENDPOINT_SOCKET unshare --net sh -c \
+            'ip link set lo up && exec runuser -u "$SUDO_USER" -- .github/workflows/scripts/run-examples.sh'
 
       - name: Clean up SPIRE
         if: always()

@@ -75,6 +75,10 @@ reviewed changelog notes.
 Once docs.rs has rendered the release, follow the docs.rs links and anchors in the
 crate's `README.md` and the root `README.md`, and fix any that 404.
 
+After the last crate of a release, run `make doc-examples-published` from `main`. It builds
+the Rust blocks of the READMEs and guides against crates.io, with the newest versions a
+reader gets. Fix the documents or the crate if a block fails.
+
 ## If publishing fails
 
 Fix the release on `main` and create a new release tag.
