@@ -71,7 +71,7 @@ const TARGETS: &[Target] = &[
                 "  and 6).",
                 "- Authorize the broker's SPIFFE ID (section 5).",
                 "",
-                "[SPIFFE Broker Endpoint]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_Endpoint.md",
+                "[SPIFFE Broker Endpoint]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_Endpoint.md",
             ],
         }),
         type_urls: true,

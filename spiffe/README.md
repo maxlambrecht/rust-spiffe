@@ -9,7 +9,7 @@ Core [SPIFFE](https://spiffe.io) identity types, Workload API sources, and exper
 Upgrading from 0.19? See the [0.20 migration guide](../docs/migration-spiffe-0.20.md).
 
 The crate fetches a workload's X.509-SVIDs, JWT-SVIDs and trust bundles from a SPIFFE
-[Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md) endpoint,
+[Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md) endpoint,
 such as a [SPIRE](https://github.com/spiffe/spire) agent, and keeps X.509-SVIDs and bundles
 current as they rotate. It also has the types for SPIFFE IDs, trust domains, SVIDs (SPIFFE
 Verifiable Identity Documents) and bundles, which work without the Workload API.
@@ -275,7 +275,7 @@ is percent-decoded once, so write a literal `%` as `%25`.
 Prefer a Unix socket. The TCP transport has no TLS, so private keys and JWT-SVIDs travel in
 cleartext and the workload trusts whatever answers at that address. Use TCP only where the
 network authenticates the workload to the endpoint (loopback in a network namespace no other
-workload shares, or equivalent controls), as the [Workload Endpoint specification](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#3-transport)
+workload shares, or equivalent controls), as the [Workload Endpoint specification](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#3-transport)
 requires, and no one else can observe the traffic (for example, loopback).
 
 ## Feature flags
@@ -298,7 +298,7 @@ No feature is on by default. Each row includes the features it names.
 | `tracing` | Diagnostics through [`tracing`](https://crates.io/crates/tracing). Includes `logging`; with both, events go through `tracing` only |
 | `transport`, `transport-grpc` | Endpoint parsing alone; gRPC transport errors |
 | `workload-api-core` | The shared base of `workload-api-x509` and `workload-api-jwt`: `transport-grpc` plus the runtime and protobuf dependencies. Adds no public items of its own |
-| `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md) client and server bindings |
+| `broker-api`, `broker-api-server` | Experimental [SPIFFE Broker API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_API.md) client and server bindings |
 
 Enable at most one `jwt-verify-*` backend for `parse_and_validate`: with both compiled in,
 whether directly or through another crate, and no `jsonwebtoken` process default installed,

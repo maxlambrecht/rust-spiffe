@@ -6,9 +6,9 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Rust crates for [SPIFFE](https://spiffe.io) workload identity: a
-[Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md) client,
-[X.509-SVID](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md) and
-[JWT-SVID](https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md) handling, mutual TLS (mTLS)
+[Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md) client,
+[X.509-SVID](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md) and
+[JWT-SVID](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/JWT-SVID.md) handling, mutual TLS (mTLS)
 with [rustls](https://crates.io/crates/rustls), and a client for the SPIRE agent's Delegated Identity API.
 
 | Crate | What it does | | |

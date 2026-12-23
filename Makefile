@@ -630,9 +630,14 @@ _require_pinned_submodules = subs="$$(git submodule status --recursive)" && ! pr
 
 _require_release_crate = $(if $(filter-out 1,$(words $(CRATE)))$(filter-out $(RELEASE_CRATES),$(CRATE)),$(error CRATE must be exactly one of: $(RELEASE_CRATES)))
 
-# docs.rs renders the crate's rustdoc for the released version, so repository
-# links in src/ (blob, tree, raw and raw.githubusercontent.com) must name the
-# release tag (<crate>-<version>), not a branch. The crate's dependency snippets
+# docs.rs and crates.io show the crate's rustdoc and README for the released
+# version, so repository links in src/ and README.md (blob, tree, raw and
+# raw.githubusercontent.com) must name the release tag (<crate>-<version>), not a
+# branch. A relative link in README.md must not leave the crate, because
+# crates.io resolves it against the default branch. Between releases, these links are
+# relative, so this check fails until the release is prepared. doc-links checks the
+# links against the working tree, which is the tagged commit when the publish
+# workflow runs. The crate's dependency snippets
 # in every published crate README, the root README and the guides in docs/ must
 # be a minimum the release satisfies: for version X.Y.P, "X.Y" or "X.Y.Q" with
 # Q <= P (0.x included, X = 0); for a prerelease (X.Y.P-pre), only the exact
@@ -640,7 +645,7 @@ _require_release_crate = $(if $(filter-out 1,$(words $(CRATE)))$(filter-out $(RE
 # Cargo does. Other forms (^, ~, =, ranges) fail. Migration guides and design
 # notes are version-specific and not checked. A file grep cannot read fails the
 # check.
-release-docs-check:
+release-docs-check: doc-links
 	$(_require_release_crate)
 	@echo "==> Release doc links and versions: $(CRATE)"
 	@set -euo pipefail; \
@@ -656,8 +661,8 @@ release-docs-check:
 	esac; \
 	failed=0; \
 	link_re="(github\.com/maxlambrecht/rust-spiffe/(blob|tree|raw)|raw\.githubusercontent\.com/maxlambrecht/rust-spiffe)/[^[:space:])>\"'?#]+"; \
-	rc=0; links="$$(grep -rnoE "$$link_re" $(CRATE)/src)" || rc=$$?; \
-	if [ "$$rc" -gt 1 ]; then echo "Error: could not read all of $(CRATE)/src (grep exit $$rc)" >&2; failed=1; fi; \
+	rc=0; links="$$(grep -rnoE "$$link_re" $(CRATE)/src $(CRATE)/README.md)" || rc=$$?; \
+	if [ "$$rc" -gt 1 ]; then echo "Error: could not read all of $(CRATE)/src and $(CRATE)/README.md (grep exit $$rc)" >&2; failed=1; fi; \
 	while IFS= read -r hit; do \
 		[ -n "$$hit" ] || continue; \
 		file="$${hit%%:*}"; rest="$${hit#*:}"; line="$${rest%%:*}"; url="$${rest#*:}"; \
@@ -673,6 +678,14 @@ release-docs-check:
 			failed=1; \
 		fi; \
 	done <<< "$$links"; \
+	leaves_re="(\]\([[:space:]]*<?|^ {0,3}\[[^]]+\]:[[:space:]]+<?|(href|src)=\")(/([^/]|$$)|([^):#?[:space:]>\"]*/)?\.\.([/)#?[:space:]>\"]|$$))"; \
+	rc=0; hits="$$(grep -nE "$$leaves_re" $(CRATE)/README.md)" || rc=$$?; \
+	if [ "$$rc" -gt 1 ]; then echo "Error: could not read $(CRATE)/README.md (grep exit $$rc)" >&2; failed=1; fi; \
+	if [ "$$rc" -eq 0 ]; then \
+		echo "Error: relative links in $(CRATE)/README.md leave the crate; link to the release tag:" >&2; \
+		printf '%s\n' "$$hits" >&2; \
+		failed=1; \
+	fi; \
 	pattern="^[[:space:]]*(#[[:space:]]*)?$(CRATE)[[:space:]]*=[[:space:]]*([\"']|\{[^}]*version[[:space:]]*=[[:space:]]*[\"'])"; \
 	for file in $(addsuffix /README.md,$(RELEASE_CRATES)) README.md docs/*.md; do \
 		case "$$file" in docs/migration-*) continue ;; esac; \

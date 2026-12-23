@@ -154,7 +154,7 @@ impl X509SourceUpdates {
 /// Retrying `InvalidArgument` after readiness is a deliberate exception to
 /// [SPIFFE Workload Endpoint §6].
 ///
-/// [SPIFFE Workload Endpoint §6]: https://github.com/spiffe/spiffe/blob/88f6cddc4a6ab7998d9664f692fced0290d18f53/standards/SPIFFE_Workload_Endpoint.md#6-error-codes
+/// [SPIFFE Workload Endpoint §6]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#6-error-codes
 ///
 /// # Updates, rejections and withdrawal
 ///

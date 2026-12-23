@@ -35,7 +35,7 @@ anchor is outside the protection this library can provide.
 
 - A `SpiffeId` has the `spiffe` scheme, a non-empty trust domain, and only the
   trust-domain and path characters permitted by the
-  [SPIFFE ID specification](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md#2-spiffe-identity).
+  [SPIFFE ID specification](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#2-spiffe-identity).
 - Empty, dot, and trailing-slash path segments are rejected. URI query and
   fragment components are not accepted as identity path data.
 - Trust domains are compared and stored in lowercase canonical form; path case
@@ -49,7 +49,7 @@ anchor is outside the protection this library can provide.
 
 - An X.509-SVID leaf must contain exactly one URI SAN entry, and that URI must be
   a valid SPIFFE ID with a non-root path. These constraints implement the
-  [X.509-SVID certificate profile](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md#3-spiffe-certificate-profile).
+  [X.509-SVID certificate profile](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md#52-leaf-validation).
 - Leaf certificates that are CA/signing-capable, lack `digitalSignature`, or
   have malformed required extensions are rejected. When an SVID is admitted
   locally (`X509Svid::parse_from_der`), its intermediates must be CA
@@ -238,7 +238,7 @@ anchor is outside the protection this library can provide.
   responses do not partially replace SVIDs or bundles. An empty required value
   is rejected, as Workload API §4.5 directs. These empty values also drop the
   held material they replace, as
-  [Workload API §4.4](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
+  [Workload API §4.4](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
   requires for empty values:
   - a `JwtSource` response with an empty `bundles` map drops the held JWT
     bundles, and a zero-length value in that map drops the held JWT bundle of
@@ -305,7 +305,7 @@ anchor is outside the protection this library can provide.
   and leave the snapshot and its permission unchanged. Existing withdrawals and
   normal usability checks, including expiry where applicable, still apply.
   Retrying `InvalidArgument` after readiness is a deliberate availability
-  exception. [SPIFFE Workload Endpoint §6](https://github.com/spiffe/spiffe/blob/88f6cddc4a6ab7998d9664f692fced0290d18f53/standards/SPIFFE_Workload_Endpoint.md#6-error-codes)
+  exception. [SPIFFE Workload Endpoint §6](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#6-error-codes)
 - Source health and coalescing update notifications distinguish initial readiness,
   unchanged re-delivery, rotation, withdrawal/recovery, and terminal closure.
   Immutable source observations expose revision, permission, usability, and final
@@ -433,7 +433,7 @@ anchor is outside the protection this library can provide.
   - the network lets the endpoint strongly authenticate the workload
     (loopback in a network namespace no other workload shares, link-local, or
     equivalent network policy), as the
-    [Workload Endpoint specification](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#3-transport)
+    [Workload Endpoint specification](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#3-transport)
     requires. Workloads that share a network namespace all connect from
     the same loopback address, so on a shared host the endpoint needs another
     way to attest the caller;
@@ -458,10 +458,10 @@ anchor is outside the protection this library can provide.
   security model.
 
 The normative references are the SPIFFE
-[ID](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md),
-[X.509-SVID](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md),
-[JWT-SVID](https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md),
-[Trust Domain and Bundle](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Trust_Domain_and_Bundle.md),
-and [Workload API](https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_API.md)
+[ID](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md),
+[X.509-SVID](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md),
+[JWT-SVID](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/JWT-SVID.md),
+[Trust Domain and Bundle](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Trust_Domain_and_Bundle.md),
+and [Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md)
 specifications. Where this implementation deliberately applies a stricter rule,
 such as requiring JWT `kid`, the public API documentation calls it out.

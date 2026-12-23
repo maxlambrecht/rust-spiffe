@@ -7,12 +7,16 @@ tag does not publish it.
 
 1. Update the crate version in `Cargo.toml` and update `CHANGELOG.md`. Rustdoc links
    to repository files must name the release tag (for example
-   `blob/spiffe-0.20.0/docs/observability.md`), not a branch. The crate's
+   `blob/spiffe-0.20.0/docs/observability.md`), not a branch. In the crate's
+   `README.md`, replace the `../` of each link with the tag's URL (for example
+   `https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/`), because
+   crates.io resolves relative links against `main`. The crate's
    dependency versions in every crate `README.md`, the root `README.md` and `docs/`
    must be a minimum the release satisfies: for `0.20.1`, `"0.20"`, `"0.20.0"` or
    `"0.20.1"`; for a prerelease such as `0.20.1-rc.1`, only `"0.20.1-rc.1"`.
    Migration guides and `docs/design/` are version-specific and stay as they are.
-   `make release-check` enforces both.
+   `make release-check` enforces this, and checks the README links against the files
+   being released.
 2. Update dependent crate requirements or documentation if needed.
 3. From a clean commit with pinned submodules initialized, run:
 
@@ -78,6 +82,9 @@ crate's `README.md` and the root `README.md`, and fix any that 404.
 After the last crate of a release, run `make doc-examples-published` from `main`. It builds
 the Rust blocks of the READMEs and guides against crates.io, with the newest versions a
 reader gets. Fix the documents or the crate if a block fails.
+
+Then make the crate READMEs' links to repository files on `main` relative again. A link
+that keeps the release tag doesn't reach later corrections to the guides.
 
 ## If publishing fails
 

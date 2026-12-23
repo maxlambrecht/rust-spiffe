@@ -59,9 +59,9 @@
 //! [`WorkloadReference`]: pb::spiffe::broker::WorkloadReference
 //! [`WorkloadPidReference`]: pb::spiffe::broker::WorkloadPidReference
 //! [`KubernetesObjectReference`]: pb::spiffe::broker::KubernetesObjectReference
-//! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md
-//! [Broker API §3.1.2]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_API.md#312-reference-scope
-//! [SPIFFE Broker Endpoint]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Broker_Endpoint.md
+//! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_API.md
+//! [Broker API §3.1.2]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_API.md#312-reference-scope
+//! [SPIFFE Broker Endpoint]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_Endpoint.md
 
 use crate::broker_api::pb::spiffe::broker::{
     Jwtsvid, KubernetesObjectReference, WorkloadPidReference, WorkloadReference, X509svid,

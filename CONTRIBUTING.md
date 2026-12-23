@@ -131,7 +131,9 @@ block above them. It doesn't run them, and leaves out the migration guides.
   release. A block that needs an unreleased version has to say so in a comment with the
   word "unreleased", in the block or in its TOML block, and is skipped there.
 
-`make doc-links` checks that relative links and anchors in the Markdown files resolve.
+`make doc-links` checks that links to repository files and their anchors in the Markdown
+files resolve, and that links to the SPIFFE specification outside the CHANGELOGs name the
+same commit, `SPEC_COMMIT` in `doc-checks/links.py`.
 
 ### Fuzz Testing
 

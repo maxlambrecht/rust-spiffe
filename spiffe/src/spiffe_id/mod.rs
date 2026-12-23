@@ -34,7 +34,7 @@ pub fn uri_has_spiffe_scheme(uri: &str) -> bool {
 ///
 /// This implementation uses the limit when constructing SPIFFE IDs from path
 /// segments in `SpiffeId::from_segments`.
-/// See: <https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md#23-maximum-spiffe-id-length>
+/// See: <https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#23-maximum-spiffe-id-length>
 const MAX_SPIFFE_ID_URI_LENGTH: usize = 2048;
 
 /// Maximum length for a SPIFFE trust domain name in bytes.
@@ -47,7 +47,7 @@ const MAX_TRUST_DOMAIN_LENGTH: usize = 255;
 ///
 /// Guarantees that the contained trust domain and path conform to
 /// the SPIFFE ID specification:
-/// <https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md#2-spiffe-identity>.
+/// <https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#2-spiffe-identity>.
 ///
 /// Instances of `SpiffeId` are always valid and can be safely compared,
 /// formatted, and reused across the API.
@@ -62,7 +62,7 @@ pub struct SpiffeId {
 /// A `TrustDomain` represents the authority component of a SPIFFE ID and
 /// is guaranteed to contain only characters allowed by the SPIFFE
 /// specification:
-/// <https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md#21-trust-domain>.
+/// <https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#21-trust-domain>.
 ///
 /// Trust domains are **case-insensitive** per the SPIFFE specification.
 /// This type stores and exposes trust domains in a **canonical lowercase
@@ -195,7 +195,7 @@ impl SpiffeId {
     /// Returns a new SPIFFE ID in the given trust domain with joined
     /// path segments. The path segments must be valid according to the SPIFFE
     /// specification and must not contain path separators.
-    /// See `https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md#22-path`
+    /// See `https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#22-path`
     ///
     /// # Arguments
     ///

@@ -32,7 +32,7 @@ const UNIX_SCHEME: &str = "unix";
 /// confidential. Ensuring both is the operator's responsibility; this crate
 /// doesn't check the address.
 ///
-/// [spec]: https://github.com/spiffe/spiffe/blob/f97c46dfd0ff0d4e412cce5c73846a9ca32a99a2/standards/SPIFFE_Workload_Endpoint.md#3-transport
+/// [spec]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#3-transport
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Endpoint {
