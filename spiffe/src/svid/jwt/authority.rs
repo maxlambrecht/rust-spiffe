@@ -114,11 +114,9 @@ fn validate_rsa(jwk: &Value) -> Result<(), JwtSvidError> {
         return Err(JwtSvidError::InvalidAuthorityMetadata("kty"));
     }
     let modulus = rsa_component(jwk, "n")?;
-    // The exponent must be an odd integer in [3, 2^33 - 1], the range the
-    // `rsa` and `aws-lc-rs` backends accept (exponent 3 stays supported).
-    // Shared policy, checked before any verifier runs: an exponent of 1
-    // makes every signature trivially forgeable, and a test verifier built
-    // on raw OpenSSL would otherwise accept it.
+    // The exponent must be odd and in [3, 2^33 - 1], the range that the `rsa` and `aws-lc-rs`
+    // backends accept. Checked before any verifier runs: with an exponent of 1 every signature is
+    // trivially forgeable, and a caller-supplied verifier on raw OpenSSL could accept it.
     let exponent = rsa_component(jwk, "e")?;
     if exponent.len() > 5 {
         return Err(JwtSvidError::InvalidAuthorityKeyComponent("e"));
@@ -129,8 +127,7 @@ fn validate_rsa(jwk: &Value) -> Result<(), JwtSvidError> {
     if value % 2 == 0 || !(3..=0x1_FFFF_FFFF).contains(&value) {
         return Err(JwtSvidError::InvalidAuthorityKeyComponent("e"));
     }
-    // An RSA modulus is a product of two odd primes. The `rsa` backend
-    // rejects an even one; a caller-supplied verifier might not.
+    // A product of two odd primes is odd. A caller-supplied verifier might not check it.
     if modulus.last().is_none_or(|last| last % 2 == 0) {
         return Err(JwtSvidError::InvalidAuthorityKeyComponent("n"));
     }
@@ -151,19 +148,15 @@ fn validate_rsa(jwk: &Value) -> Result<(), JwtSvidError> {
     Ok(())
 }
 
-/// The exact decoded signature length the algorithm and authority key require:
-/// 64 bytes for ES256, 96 for ES384, and the modulus size in bytes for RSA.
-/// Checked in shared code before either verification path runs.
+/// The exact decoded signature length that the algorithm and the authority key require: 64 bytes
+/// for ES256, 96 for ES384, and the modulus size for RSA.
 ///
-/// Only called on a JWK that `validate` already accepted, so its errors are
-/// unreachable in practice; they keep the function total.
+/// `validate` must have accepted `jwk`, so the errors are unreachable in practice.
 pub(super) fn signature_length(jwk: &Value, algorithm: JwtAlg) -> Result<usize, JwtSvidError> {
     match algorithm {
-        // Raw R || S, each component padded to the coordinate width.
         JwtAlg::ES256 => Ok(64),
         JwtAlg::ES384 => Ok(96),
         JwtAlg::ES512 => Err(JwtSvidError::BackendUnsupportedAlgorithm(algorithm)),
-        // PKCS#1 v1.5 and PSS signatures are always exactly the modulus size.
         JwtAlg::RS256
         | JwtAlg::RS384
         | JwtAlg::RS512

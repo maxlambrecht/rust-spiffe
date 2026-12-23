@@ -26,10 +26,8 @@ impl std::fmt::Display for X509ExtensionId {
 
 /// An error returned while parsing an X.509 certificate.
 ///
-/// This wrapper is transparent. Formatting it formats the underlying parser
-/// error, and [`std::error::Error::source`] returns that error's source. The
-/// underlying error type is not part of this crate's public API and may change
-/// between releases.
+/// `Display` and [`source`](std::error::Error::source) are those of the underlying parser
+/// error, whose type is not part of this crate's public API and may change between releases.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct X509ParseError {
@@ -44,10 +42,8 @@ impl X509ParseError {
 
 /// An error returned when a private key cannot be decoded as PKCS#8.
 ///
-/// This wrapper is transparent. Formatting it formats the underlying PKCS#8
-/// error, and [`std::error::Error::source`] returns that error's source. The
-/// underlying error type is not part of this crate's public API and may change
-/// between releases.
+/// `Display` and [`source`](std::error::Error::source) are those of the underlying PKCS#8
+/// error, whose type is not part of this crate's public API and may change between releases.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct Pkcs8DecodeError {
@@ -80,14 +76,13 @@ pub enum CertificateError {
     #[error("failed parsing X.509 certificate")]
     ParseX509Certificate(#[source] X509ParseError),
 
-    /// The certificate does not contain any URI SAN that is a SPIFFE ID.
+    /// The certificate has no URI SAN, or its URI doesn't have the `spiffe` scheme.
     #[error("certificate is missing SPIFFE ID in URI SAN")]
     MissingSpiffeId,
 
-    /// The certificate contains more than one URI SAN entry.
+    /// The certificate contains more than one URI SAN entry, of any scheme.
     ///
-    /// X.509-SVID validation requires exactly one URI SAN entry that carries the
-    /// SPIFFE ID.
+    /// An X.509-SVID has exactly one, which holds the SPIFFE ID.
     #[error("certificate contains multiple URI SAN entries")]
     MultipleUriSanEntries,
 
@@ -119,18 +114,16 @@ pub enum CertificateError {
         max: usize,
     },
 
-    /// The certificate chain has too many certificates to process safely.
+    /// The certificate chain has more certificates than this library parses. The limit bounds the
+    /// memory and time that a malformed or adversarial chain can take.
     #[error("certificate chain has too many certificates (max {max})")]
     #[non_exhaustive]
     TooManyCertificates {
-        /// Maximum number of certificates that will be parsed before aborting.
-        ///
-        /// This bound exists to prevent excessive memory allocation and processing time
-        /// when processing malformed or adversarial certificate chains.
+        /// Maximum number of certificates in a chain.
         max: usize,
     },
 
-    /// A URI SAN looked like a candidate but failed SPIFFE ID parsing.
+    /// The URI SAN has the `spiffe` scheme but is not a valid SPIFFE ID.
     #[error("failed to parse SPIFFE ID from URI SAN: {0}")]
     InvalidSpiffeId(#[from] SpiffeIdError),
 }

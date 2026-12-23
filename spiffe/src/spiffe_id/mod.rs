@@ -1,4 +1,4 @@
-//! SPIFFE-ID and `TrustDomain` types compliant with the SPIFFE standard.
+//! SPIFFE ID and trust domain types.
 
 use std::fmt;
 use std::fmt::{Display, Formatter};
@@ -6,15 +6,12 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
-/// The canonical URI scheme name for SPIFFE IDs (`spiffe`).
-///
-/// Defined by the SPIFFE specification.
+/// The URI scheme of SPIFFE IDs, in its canonical lowercase form.
 pub const SPIFFE_SCHEME: &str = "spiffe";
 
-/// The URI prefix used by SPIFFE IDs.
+/// The URI prefix of SPIFFE IDs, in its canonical lowercase form.
 ///
-/// This is equivalent to `"{SPIFFE_SCHEME}://"` in canonical lowercase. For
-/// case-insensitive scheme detection, use [`uri_has_spiffe_scheme`].
+/// Schemes are case-insensitive: to detect one, use [`uri_has_spiffe_scheme`].
 pub const SPIFFE_SCHEME_PREFIX: &str = "spiffe://";
 
 /// Returns `true` if `uri` begins with `scheme://` where `scheme` is `spiffe` (ASCII case-insensitive).
@@ -26,49 +23,33 @@ pub fn uri_has_spiffe_scheme(uri: &str) -> bool {
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(SPIFFE_SCHEME))
 }
 
-/// Recommended maximum length for a generated SPIFFE ID URI in bytes, including
-/// the `spiffe://` prefix.
+/// Maximum length in bytes of a SPIFFE ID URI that [`SpiffeId::from_segments`] builds.
 ///
-/// Per SPIFFE specification: "SPIFFE implementations MUST support SPIFFE URIs up to 2048 bytes
-/// in length and SHOULD NOT generate URIs of length greater than 2048 bytes."
+/// [SPIFFE ID §2.3] requires support for URIs of up to 2048 bytes and advises against
+/// generating longer ones. Parsing accepts longer ones.
 ///
-/// This implementation uses the limit when constructing SPIFFE IDs from path
-/// segments in `SpiffeId::from_segments`.
-/// See: <https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#23-maximum-spiffe-id-length>
+/// [SPIFFE ID §2.3]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#23-maximum-spiffe-id-length
 const MAX_SPIFFE_ID_URI_LENGTH: usize = 2048;
 
-/// Maximum length for a SPIFFE trust domain name in bytes.
-///
-/// The SPIFFE ID specification states that the maximum length of a trust domain
-/// name is 255 bytes.
+/// Maximum length in bytes of a trust domain name, from the SPIFFE ID specification.
 const MAX_TRUST_DOMAIN_LENGTH: usize = 255;
 
-/// A validated [SPIFFE ID].
+/// A validated [SPIFFE ID]: its trust domain and path conform to the specification.
 ///
-/// Guarantees that the contained trust domain and path conform to
-/// the SPIFFE ID specification:
-/// <https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#2-spiffe-identity>.
-///
-/// Instances of `SpiffeId` are always valid and can be safely compared,
-/// formatted, and reused across the API.
+/// [SPIFFE ID]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#2-spiffe-identity
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SpiffeId {
     trust_domain: TrustDomain,
     path: String,
 }
 
-/// A validated SPIFFE trust domain.
+/// A validated SPIFFE [trust domain], the authority component of a SPIFFE ID.
 ///
-/// A `TrustDomain` represents the authority component of a SPIFFE ID and
-/// is guaranteed to contain only characters allowed by the SPIFFE
-/// specification:
-/// <https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#21-trust-domain>.
+/// Trust domains are **case-insensitive**. This type holds the **canonical lowercase** form:
+/// parsing converts uppercase ASCII letters to lowercase, and rejects other characters that the
+/// specification doesn't allow with [`SpiffeIdError::BadTrustDomainChar`].
 ///
-/// Trust domains are **case-insensitive** per the SPIFFE specification.
-/// This type stores and exposes trust domains in a **canonical lowercase
-/// representation**. Inputs containing uppercase ASCII letters are accepted
-/// and normalized to lowercase; other disallowed characters are rejected with
-/// [`SpiffeIdError::BadTrustDomainChar`].
+/// [trust domain]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#21-trust-domain
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct TrustDomain {
     name: String,
@@ -141,7 +122,7 @@ pub enum SpiffeIdError {
     #[error("path cannot have a trailing slash")]
     TrailingSlash,
 
-    /// Constructed SPIFFE ID URI exceeds the library's maximum length policy.
+    /// The SPIFFE ID URI that [`SpiffeId::from_segments`] would build exceeds the maximum length.
     #[error("SPIFFE ID URI exceeds maximum length ({max} bytes)")]
     #[non_exhaustive]
     SpiffeIdTooLong {
@@ -159,15 +140,11 @@ pub enum SpiffeIdError {
 }
 
 impl SpiffeId {
-    /// Attempts to parse a SPIFFE ID from the given id string.
-    ///
-    /// # Arguments
-    ///
-    /// * `id` - A SPIFFE ID, e.g. `spiffe://trustdomain/path/other`
+    /// Parses a SPIFFE ID, for example `spiffe://trustdomain/path/other`.
     ///
     /// # Errors
     ///
-    /// If the function cannot parse the input as a SPIFFE ID, a [`SpiffeIdError`] variant will be returned.
+    /// Returns [`SpiffeIdError`] if `id` is not a valid SPIFFE ID.
     ///
     /// # Examples
     ///
@@ -192,19 +169,16 @@ impl SpiffeId {
         })
     }
 
-    /// Returns a new SPIFFE ID in the given trust domain with joined
-    /// path segments. The path segments must be valid according to the SPIFFE
-    /// specification and must not contain path separators.
-    /// See `https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#22-path`
+    /// Creates a SPIFFE ID from a trust domain and [path] segments.
     ///
-    /// # Arguments
+    /// Segments must not contain `/`. Without segments, the SPIFFE ID has no path.
     ///
-    /// * `trust_domain` - A [`TrustDomain`] object.
-    /// * `segments` - A slice of path segments.
+    /// [path]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE-ID.md#22-path
     ///
     /// # Errors
     ///
-    /// If the segments contain not allowed characters, a [`SpiffeIdError`] variant will be returned.
+    /// Returns [`SpiffeIdError`] if a segment is not valid, or
+    /// [`SpiffeIdError::SpiffeIdTooLong`] if the URI would exceed the maximum length.
     ///
     /// # Examples
     ///
@@ -238,7 +212,6 @@ impl SpiffeId {
             path.push_str(seg);
         }
 
-        // Enforce the library's construction-time SPIFFE ID URI length policy.
         let uri_len = SPIFFE_SCHEME_PREFIX.len() + trust_domain.as_str().len() + path.len();
         if uri_len > MAX_SPIFFE_ID_URI_LENGTH {
             return Err(SpiffeIdError::SpiffeIdTooLong {
@@ -267,9 +240,7 @@ impl SpiffeId {
 
     /// Returns the trust domain name of this SPIFFE ID.
     ///
-    /// This is equivalent to `self.trust_domain().as_str()` and does not
-    /// allocate. The returned string is guaranteed to be a valid SPIFFE
-    /// trust domain.
+    /// Same as `self.trust_domain().as_str()`.
     pub fn trust_domain_name(&self) -> &str {
         self.trust_domain.as_str()
     }
@@ -341,18 +312,15 @@ impl TryFrom<&str> for SpiffeId {
 }
 
 impl TrustDomain {
-    /// Attempts to parse a `TrustDomain` instance from the given name or `spiffe_id` string.
+    /// Parses a trust domain name, or takes the trust domain of a SPIFFE ID string.
     ///
-    /// # Arguments
-    ///
-    /// * `id_or_name` - Name of a trust domain, or a SPIFFE ID string whose trust domain is
-    ///   returned. A SPIFFE ID is validated whole, path included, as [`SpiffeId::new`] does.
+    /// A SPIFFE ID is validated whole, path included, as [`SpiffeId::new`] does.
     ///
     /// # Errors
     ///
-    /// If the function cannot parse the input as a Trust domain, a [`SpiffeIdError`] variant will be returned.
-    /// For a SPIFFE ID string, it returns the error [`SpiffeId::new`] returns for the same
-    /// input, including for an invalid path or a trailing slash (`spiffe://example.org/`).
+    /// Returns [`SpiffeIdError`] if `id_or_name` is not a valid trust domain name. For a SPIFFE ID
+    /// string, returns the error [`SpiffeId::new`] returns for the same input, including for an
+    /// invalid path or a trailing slash (`spiffe://example.org/`).
     ///
     /// # Examples
     ///
@@ -379,10 +347,7 @@ impl TrustDomain {
             return Err(SpiffeIdError::MissingTrustDomain);
         }
 
-        // Any input containing `://` is treated as a `scheme://...` URI: we require
-        // the scheme to be `spiffe` (ASCII case-insensitive) via `strip_spiffe_scheme`;
-        // other schemes (e.g. `http://...`) yield [`SpiffeIdError::WrongScheme`].
-        // The whole SPIFFE ID is validated, path included, as `SpiffeId::new` does.
+        // Any input with `://` must be a valid SPIFFE ID, so another scheme is `WrongScheme`.
         if id_or_name.contains("://") {
             let (trust_domain, _path) = parse_spiffe_id(id_or_name)?;
             return Ok(trust_domain);
@@ -396,11 +361,7 @@ impl TrustDomain {
         Ok(Self { name })
     }
 
-    /// Returns the trust domain name as a string slice.
-    ///
-    /// This is a borrowed view into the underlying trust domain and does not
-    /// allocate. The returned string is guaranteed to be a valid SPIFFE
-    /// trust domain according to the specification.
+    /// Returns the trust domain name, in lowercase.
     pub fn as_str(&self) -> &str {
         &self.name
     }
@@ -487,18 +448,10 @@ fn validate_segment(seg: impl AsRef<str>) -> Result<(), SpiffeIdError> {
     Ok(())
 }
 
-/// Validates that a path string is a conformant SPIFFE ID path.
+/// Validates a non-empty SPIFFE ID path: it starts with `/`, and no segment is empty (which also
+/// excludes a trailing `/`), is `.` or `..`, or has a character outside the allowed ASCII set.
 ///
-/// Requirements enforced:
-/// - non-empty
-/// - begins with '/'
-/// - no trailing '/'
-/// - no empty segments ('//')
-/// - no dot segments ('/.', '/..')
-/// - only allowed ASCII chars in segments
-///
-/// Note: This validates only path format. `SpiffeId::new` does not reject based
-/// on total URI length.
+/// Doesn't limit the URI length, and neither does `SpiffeId::new`.
 fn validate_path(path: &str) -> Result<(), SpiffeIdError> {
     if path.is_empty() {
         return Err(SpiffeIdError::Empty);
@@ -552,7 +505,6 @@ fn parse_spiffe_id(id: &str) -> Result<(TrustDomain, &str), SpiffeIdError> {
         return Err(SpiffeIdError::MissingTrustDomain);
     }
 
-    // Normalize the trust domain to lowercase while validating allowed characters.
     let name = normalize_trust_domain_to_lower(td)?;
 
     if !path.is_empty() {
@@ -579,15 +531,9 @@ fn normalize_trust_domain_to_lower(raw: &str) -> Result<String, SpiffeIdError> {
         });
     }
 
-    // Normalize to lowercase while validating that all characters are in the
-    // allowed trust-domain character set after normalization.
-    //
-    // This permits mixed-case ASCII letters in input while keeping the internal
-    // representation canonical and rejecting non-ASCII / disallowed characters.
     let mut out = String::with_capacity(raw.len());
 
     for b in raw.bytes() {
-        // Convert ASCII uppercase letters to lowercase; leave all other bytes as-is.
         let lb = if b.is_ascii_uppercase() {
             b + (b'a' - b'A')
         } else {
@@ -802,15 +748,10 @@ mod spiffe_id_tests {
 
     #[test]
     fn test_parse_with_all_bytes() {
-        // Iterate all byte values to ensure we reject non-ASCII and only accept the allowed ASCII set.
         for b in 0u8..=255u8 {
-            // Build a UTF-8 string containing this byte.
-            // For 0..=127 this is a single ASCII char.
-            // For 128..=255 this becomes a Unicode scalar value U+0080..U+00FF encoded as UTF-8,
-            // which our ASCII-only validators must reject.
+            // 128..=255 become the characters U+0080..=U+00FF, which must be rejected.
             let c = char::from(b);
 
-            // '/' is the delimiter between path segments
             if c == '/' {
                 continue;
             }
@@ -818,7 +759,6 @@ mod spiffe_id_tests {
             let path = format!("/path{c}");
             let id = format!("spiffe://trustdomain{path}");
 
-            // Expect validity only for allowed ASCII path-segment chars.
             let expect_path_ok = c.is_ascii()
                 && matches!(
                     b,
@@ -842,8 +782,6 @@ mod spiffe_id_tests {
 
             let td = format!("spiffe://trustdomain{c}");
 
-            // Expect validity only for allowed ASCII trust-domain chars, treating
-            // ASCII letters case-insensitively (upper-case is normalized).
             let expect_td_ok = c.is_ascii()
                 && matches!(
                     b.to_ascii_lowercase(),
@@ -852,7 +790,6 @@ mod spiffe_id_tests {
 
             if expect_td_ok {
                 let spiffe_id = SpiffeId::new(&td).unwrap();
-                // Trust domain is canonicalized to lowercase; path (none here) is preserved.
                 let expected = format!("spiffe://trustdomain{}", c.to_ascii_lowercase());
                 assert_eq!(spiffe_id.to_string(), expected);
             } else {
@@ -870,10 +807,8 @@ mod spiffe_id_tests {
         let base_len = SPIFFE_SCHEME_PREFIX.len() + td.as_str().len();
         let per_seg = 2usize; // "/a"
 
-        // Max number of "/a" segments that still fits.
         let allowed_seg_count = (MAX_SPIFFE_ID_URI_LENGTH - base_len) / per_seg;
 
-        // One more segment should exceed the limit.
         let overflow_seg_count = allowed_seg_count + 1;
 
         let allowed: Vec<&str> = vec!["a"; allowed_seg_count];
@@ -942,8 +877,7 @@ mod spiffe_id_tests {
 
     #[test]
     fn test_from_segments_with_all_bytes() {
-        // Iterate all byte values; for 128..=255 this produces non-ASCII UTF-8,
-        // which must be rejected by ASCII-only validation.
+        // 128..=255 become the characters U+0080..=U+00FF, which must be rejected.
         for b in 0u8..=255u8 {
             let c = char::from(b);
 
@@ -1184,8 +1118,7 @@ mod trust_domain_tests {
 
     #[test]
     fn test_trust_domain_parse_with_all_bytes() {
-        // Iterate all byte values; for 128..=255 this produces non-ASCII UTF-8,
-        // which must be rejected by ASCII-only trust-domain validation.
+        // 128..=255 become the characters U+0080..=U+00FF, which must be rejected.
         for b in 0u8..=255u8 {
             let c = char::from(b);
             let td = format!("trustdomain{c}");
@@ -1198,7 +1131,6 @@ mod trust_domain_tests {
 
             if expect_ok {
                 let trust_domain = TrustDomain::new(&td).unwrap();
-                // TrustDomain is canonicalized to lowercase.
                 let expected = format!("trustdomain{}", c.to_ascii_lowercase());
                 assert_eq!(trust_domain.to_string(), expected);
             } else {
@@ -1231,7 +1163,6 @@ mod trust_domain_tests {
         let prefix_len = SPIFFE_SCHEME_PREFIX.len();
         let td_len = trust_domain.len();
 
-        // Test with SPIFFE ID at maximum allowed length (2048 bytes total)
         let max_path_len = MAX_SPIFFE_ID_URI_LENGTH - prefix_len - td_len;
         let max_path: String = std::iter::once('/')
             .chain(std::iter::repeat('a'))
@@ -1244,8 +1175,7 @@ mod trust_domain_tests {
             "SPIFFE ID at max length (2048 bytes) should be accepted"
         );
 
-        // Parsing should also accept IDs longer than 2048 bytes when they are
-        // otherwise valid.
+        // Only `from_segments` enforces the limit. Parsing accepts longer IDs.
         let oversized_path: String = std::iter::once('/')
             .chain(std::iter::repeat('a'))
             .take(max_path_len + 1)
@@ -1257,8 +1187,6 @@ mod trust_domain_tests {
             "SPIFFE ID exceeding 2048 bytes should still be parsed when otherwise valid"
         );
 
-        // TrustDomain::new should also accept an oversized SPIFFE ID URI when
-        // the extracted trust domain itself is valid.
         let oversized_id = format!("spiffe://{trust_domain}{oversized_path}");
         let result = TrustDomain::new(&oversized_id);
         assert!(

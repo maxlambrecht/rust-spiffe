@@ -1,10 +1,4 @@
 //! Caller-supplied JWT-SVID signature verification.
-//!
-//! The [`JwtSignatureVerifier`] trait lets an embedder run the signature check
-//! of [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier)
-//! with its own crypto implementation (for example the system OpenSSL module in
-//! a FIPS deployment), instead of compiling in a backend through spiffe's
-//! `jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs` features.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -12,23 +6,17 @@ use std::fmt;
 use super::JwtAlg;
 use crate::bundle::jwt::JwtAuthority;
 
-/// Verifies JWT-SVID signatures with a caller-chosen crypto implementation.
+/// Verifies JWT-SVID signatures with a crypto implementation of your choice, for example the
+/// system OpenSSL module in a FIPS deployment.
 ///
-/// Implement this trait to verify tokens through
-/// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier).
-/// Everything except the signature check (header, claims, authority, and
-/// temporal policy) stays enforced by this crate and is identical across
-/// verification backends.
-///
-/// The trait is deliberately small: an implementation receives the algorithm,
-/// the trusted authority key, and the two byte strings of the compact JWS, and
-/// answers whether the signature verifies. It holds no state of its own and may
-/// be a zero-sized type.
+/// Pass it to
+/// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier),
+/// which checks everything except the signature (header, claims, authority and validity times),
+/// identically for every verifier.
 ///
 /// # Example
 ///
-/// An embedder that already routes every signature operation through the
-/// system OpenSSL module implements the trait roughly as:
+/// The outline of a verifier on the system OpenSSL module:
 ///
 /// ```
 /// # use spiffe::svid::jwt::{JwtAlg, JwtSignatureError, JwtSignatureVerifier};
@@ -59,17 +47,16 @@ use crate::bundle::jwt::JwtAuthority;
 /// }
 /// ```
 pub trait JwtSignatureVerifier {
-    /// Verify `signature` over `signed_bytes` with the authority key.
+    /// Verifies `signature` over `signed_bytes` with the authority key.
     ///
-    /// `signed_bytes` is the ASCII `base64url(header).base64url(claims)` text
-    /// of the compact JWS, exactly the bytes covered by the signature.
-    /// `signature` is the decoded signature segment, and its length has
-    /// already been checked against the algorithm and key.
-    ///
-    /// `algorithm` is the token's `alg` header, already checked against the
-    /// algorithms the SPIFFE JWT-SVID specification permits, and the authority
-    /// key has already passed this crate's JWK policy (curve, RSA modulus
-    /// size and exponent, purpose).
+    /// - `algorithm` is the token's `alg` header, already checked against the algorithms that the
+    ///   SPIFFE JWT-SVID specification permits.
+    /// - `authority` has already passed this crate's JWK policy (curve, RSA modulus size and
+    ///   exponent, purpose).
+    /// - `signed_bytes` is the ASCII `base64url(header).base64url(claims)` text of the compact JWS,
+    ///   exactly the bytes covered by the signature.
+    /// - `signature` is the decoded signature segment. Its length has already been checked against
+    ///   the algorithm and key.
     ///
     /// # Contract
     ///
@@ -90,10 +77,8 @@ pub trait JwtSignatureVerifier {
     ///
     /// # Errors
     ///
-    /// Return [`JwtSignatureError`] when the signature does not verify, the
-    /// algorithm is unsupported, or the authority key cannot be used, wrapping
-    /// the backend's own error with the matching constructor. Every kind
-    /// rejects the token; the distinction is diagnostic only.
+    /// Return a [`JwtSignatureError`] when the signature does not verify, the algorithm is
+    /// unsupported, or the authority key cannot be used. Every kind rejects the token.
     fn verify_signature(
         &self,
         algorithm: JwtAlg,
@@ -105,14 +90,13 @@ pub trait JwtSignatureVerifier {
 
 /// What made a [`JwtSignatureVerifier`] fail.
 ///
-/// Every kind rejects the token; the distinction is diagnostic. Only
-/// [`InvalidSignature`](JwtSignatureErrorKind::InvalidSignature) classifies the
-/// [`InvalidToken`](super::JwtSvidError::InvalidToken) error reported by
+/// Every kind rejects the token; the distinction is diagnostic.
 /// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier)
-/// as [`InvalidSignature`](super::JwtVerificationErrorKind::InvalidSignature);
-/// the other kinds report [`Other`](super::JwtVerificationErrorKind::Other),
-/// because a verifier that rejects the algorithm or the key has not seen a
-/// forged signature.
+/// returns [`InvalidToken`](super::JwtSvidError::InvalidToken), whose kind is
+/// [`InvalidSignature`](super::JwtVerificationErrorKind::InvalidSignature) only for
+/// [`InvalidSignature`](JwtSignatureErrorKind::InvalidSignature), and
+/// [`Other`](super::JwtVerificationErrorKind::Other) for the rest: a verifier that rejects the
+/// algorithm or the key has not seen a forged signature.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum JwtSignatureErrorKind {
@@ -126,16 +110,12 @@ pub enum JwtSignatureErrorKind {
 
 /// The failure reported by a [`JwtSignatureVerifier`].
 ///
-/// Wrap the backend's own error with the constructor matching the failure:
-/// [`invalid_signature`](Self::invalid_signature),
-/// [`unsupported_algorithm`](Self::unsupported_algorithm) or
-/// [`invalid_key`](Self::invalid_key). spiffe keeps it as the
-/// [`source`](std::error::Error::source) of the
-/// [`InvalidToken`](super::JwtSvidError::InvalidToken) error reported by
-/// [`JwtSvid::parse_and_validate_with_verifier`](super::JwtSvid::parse_and_validate_with_verifier),
-/// so callers can inspect it. `Display` and `Debug` print nothing beyond the
-/// failure itself: the backend error text is not written by this crate and may
-/// quote token bytes.
+/// Wrap the backend's own error with the constructor that matches the failure. Callers get this
+/// type as the [`source`](std::error::Error::source) of the
+/// [`JwtVerificationError`](super::JwtVerificationError) in
+/// [`InvalidToken`](super::JwtSvidError::InvalidToken), and the backend's error as the `source` of
+/// this type. `Display` and `Debug` leave the backend's error out, because its text may quote token
+/// bytes.
 pub struct JwtSignatureError {
     kind: JwtSignatureErrorKind,
     source: Box<dyn StdError + Send + Sync + 'static>,

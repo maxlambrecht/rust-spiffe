@@ -17,9 +17,9 @@ use std::sync::Arc;
     not(feature = "x509-source"),
     doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
 )]
-/// Contains a collection of trusted X.509 authorities for a [`TrustDomain`].
+/// The trusted X.509 authorities of a [`TrustDomain`].
 ///
-/// X.509 bundles are used to verify the signatures of [`crate::X509Svid`] certificates.
+/// They verify the signatures of [`crate::X509Svid`] certificates.
 /// Obtain bundles from the [Workload API][crate::WorkloadApiClient] or [`crate::X509Source`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X509Bundle {
@@ -27,14 +27,13 @@ pub struct X509Bundle {
     x509_authorities: Vec<Certificate>,
 }
 
-/// Contains a set of [`X509Bundle`], keyed by [`TrustDomain`].
+/// A set of [`X509Bundle`]s, keyed by [`TrustDomain`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X509BundleSet {
     bundles: BTreeMap<TrustDomain, Arc<X509Bundle>>,
 }
 
-/// An error that can arise trying to parse a [`X509Bundle`] from bytes
-/// representing DER-encoded X.509 authorities.
+/// An error parsing the X.509 authorities of an [`X509Bundle`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum X509BundleError {
@@ -67,7 +66,7 @@ impl X509Bundle {
     ///
     /// # Errors
     ///
-    /// If the function cannot parse the inputs, a [`X509BundleError`] variant will be returned.
+    /// Returns [`X509BundleError`] if an authority is not one DER-encoded X.509 certificate.
     pub fn from_x509_authorities(
         trust_domain: TrustDomain,
         authorities: &[&[u8]],
@@ -83,15 +82,14 @@ impl X509Bundle {
         })
     }
 
-    /// Parses a bundle from ASN.1 DER-encoded data representing a concatenated list of certificates.
+    /// Parses a bundle from concatenated DER-encoded certificates.
+    ///
+    /// Their number is not limited, unlike in an X.509-SVID chain: limit the size of input you
+    /// don't trust.
     ///
     /// # Errors
     ///
-    /// If the function cannot parse the inputs, a [`X509BundleError`] variant will be returned.
-    ///
-    /// **Note**: Bundles may contain many trust anchors, and no length limit
-    /// is enforced. This differs from certificate chains (e.g., X.509-SVID chains), which
-    /// are limited to prevent `DoS` attacks.
+    /// Returns [`X509BundleError`] if a certificate does not parse.
     pub fn parse_from_der(
         trust_domain: TrustDomain,
         bundle_der: &[u8],
@@ -104,23 +102,16 @@ impl X509Bundle {
         })
     }
 
-    /// Adds an X.509 authority as ASN.1 DER-encoded data (binary format)to the bundle.
-    /// It verifies that the `authorities_bytes` represents a valid DER-encoded X.509 certificate.
-    ///
-    /// # Arguments
-    ///
-    /// * `authority_bytes` - ASN.1 DER-encoded data (binary format) representing a X.509 authority.
+    /// Adds a DER-encoded X.509 authority to the bundle.
     ///
     /// # Errors
     ///
-    /// If the function cannot parse the inputs, a [`X509BundleError`] variant will be returned.
+    /// Returns [`X509BundleError`] if `authority_bytes` is not one X.509 certificate.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use spiffe::{TrustDomain, X509Bundle};
-    /// # // In practice, you would have DER-encoded certificate bytes:
-    /// # // let cert_der: &[u8] = /* ... */;
     /// let trust_domain = TrustDomain::new("example.org")?;
     /// let mut bundle = X509Bundle::new(trust_domain);
     /// # let cert_der = &[];
@@ -152,21 +143,18 @@ impl X509Bundle {
 
     /// Returns the X.509 authorities in the bundle.
     ///
-    /// These are the bundle's contents as received, not vetted trust anchors: an
-    /// authority can be expired, not yet valid, not a CA, or not allowed to sign
-    /// certificates. To authenticate a peer, use `svid::x509::verify_chain`
-    /// (feature `x509-verify`) or the verifiers in `spiffe-rustls`. They use an
-    /// authority as a trust anchor only while it may issue certificates, and they
-    /// apply its `pathLenConstraint`. A trust store filled directly from these
-    /// authorities, such as a rustls `RootCertStore` behind a
-    /// `WebPkiServerVerifier`, skips those checks.
+    /// These are the bundle's contents as received, not vetted trust anchors: an authority can be
+    /// expired, not yet valid, not a CA, or not allowed to sign certificates. To authenticate a
+    /// peer, use `svid::x509::verify_chain` (feature `x509-verify`) or the verifiers in
+    /// `spiffe-rustls`. They use an authority as a trust anchor only while it may issue
+    /// certificates, and they apply its `pathLenConstraint`. A trust store filled directly from
+    /// these authorities, such as a rustls `RootCertStore` behind a `WebPkiServerVerifier`, skips
+    /// those checks.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use spiffe::{TrustDomain, X509Bundle};
-    /// # // In practice, you would parse from DER-encoded certificates:
-    /// # // let bundle = X509Bundle::from_x509_authorities(trust_domain, &[cert1_der, cert2_der])?;
     /// let trust_domain = TrustDomain::new("example.org")?;
     /// let bundle = X509Bundle::new(trust_domain);
     /// for authority in bundle.authorities() {

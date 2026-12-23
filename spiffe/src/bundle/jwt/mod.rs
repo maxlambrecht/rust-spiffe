@@ -58,24 +58,19 @@ impl JwtAuthority {
     )]
     /// Constructs a new [`JwtAuthority`] from a JSON Web Key (JWK) in JSON format.
     ///
-    /// The provided JSON must represent a **single JWK object** (not a JWKS). The
-    /// `kid` (Key ID) field is required and is used to identify the authority when
-    /// validating JWT signatures.
+    /// The JSON must be a **single JWK object**, not a JWK Set. Its `kid` identifies the authority
+    /// when validating JWT signatures.
     ///
-    /// The JWK JSON is stored verbatim (after round-trip normalization) and is not
-    /// interpreted or validated beyond extracting the `kid`.
+    /// Only the `kid` is read. The JWK is stored re-serialized, so [`Self::jwk_json`] may not
+    /// return the input byte for byte. The key material is **not** checked until
+    /// [`crate::JwtSvid::parse_and_validate`] verifies a token with it, so an authority that parses
+    /// may still be unusable.
     ///
     /// # Errors
     ///
     /// Returns [`JwtBundleError`] if:
     /// - the JSON is invalid or cannot be deserialized,
     /// - the JWK does not contain a `kid` field, or the field is not a string.
-    ///
-    /// Note: Cryptographic validity of the key material is **not** checked here.
-    /// [`crate::JwtSvid::parse_and_validate`] checks the selected authority's
-    /// metadata, public component encoding, and RSA strength when verifying a
-    /// token. Storing an authority does not establish that it can be used for
-    /// verification.
     pub fn from_jwk_json(jwk_json: &[u8]) -> Result<Self, JwtBundleError> {
         let value: Value = serde_json::from_slice(jwk_json)
             .map_err(|source| JwtBundleError::Deserialize(JsonError::new(source)))?;
@@ -99,9 +94,9 @@ impl JwtAuthority {
     not(any(feature = "workload-api-x509", feature = "workload-api-jwt")),
     doc = crate::doc_links::docs_rs_link!("crate::WorkloadApiClient", "struct.WorkloadApiClient.html")
 )]
-/// Contains a collection of trusted JWT authorities (Public keys) for a `TrustDomain`.
+/// The trusted JWT authorities (public keys) of a [`TrustDomain`].
 ///
-/// JWT bundles are used to verify the signatures of [`crate::JwtSvid`] tokens.
+/// They verify the signatures of [`crate::JwtSvid`] tokens.
 /// Obtain bundles from the [Workload API][crate::WorkloadApiClient].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct JwtBundle {
@@ -109,7 +104,7 @@ pub struct JwtBundle {
     jwt_authorities: HashMap<String, Arc<JwtAuthority>>,
 }
 
-/// Contains a set of [`JwtBundle`], keyed by [`TrustDomain`].
+/// A set of [`JwtBundle`]s, keyed by [`TrustDomain`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct JwtBundleSet {
     bundles: BTreeMap<TrustDomain, Arc<JwtBundle>>,
@@ -119,10 +114,10 @@ pub struct JwtBundleSet {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum JwtBundleError {
-    /// The JWT authority misses the key ID that identifies it.
+    /// The JWK has no `kid`, or it is not a string.
     #[error("missing key ID")]
     MissingKeyId,
-    /// There was a problem deserializing bytes into a Json JWT keys set.
+    /// The bytes are not the expected JSON.
     #[error("cannot deserialize json jwk set")]
     Deserialize(#[source] JsonError),
 }
@@ -163,24 +158,17 @@ impl JwtBundle {
         &self.trust_domain
     }
 
-    /// Parses a `JwtBundle` from an RFC 7517 JWK Set containing JWT authorities.
+    /// Parses the bundle of `trust_domain` from an RFC 7517 JWK Set.
     ///
-    /// This consumes the purpose-specific JWKS returned by the Workload API
-    /// `FetchJWTBundles` RPC, not a full SPIFFE bundle document. The Workload API
-    /// has already selected JWT-SVID signing keys, and standard JWKS entries may
-    /// omit the SPIFFE bundle-document `use` field. Consequently, this method does
-    /// not filter authorities by `use == "jwt-svid"`. Callers starting with a full
-    /// SPIFFE bundle document must perform that purpose filtering before calling
-    /// this method.
-    ///
-    /// # Arguments
-    ///
-    /// * `trust_domain` -  A [`TrustDomain`] to associate to the bundle.
-    /// * `jwt_authorities` -  A slice of bytes representing a set of JWT authorities in a standard RFC 7517 JWKS document.
+    /// The set must hold only JWT-SVID signing keys, as the ones that the Workload API
+    /// `FetchJWTBundles` RPC returns do. This method does not filter by `use`, which those keys may
+    /// omit. To load a full SPIFFE bundle document, first keep only its keys with
+    /// `use == "jwt-svid"`.
     ///
     /// # Errors
     ///
-    /// If the function cannot parse the bytes into a JSON `WebKey` Set, a [`JwtBundleError`] variant will be returned.
+    /// Returns [`JwtBundleError`] if `jwks` is not a JSON object with a `keys` array, or if a key
+    /// has no string `kid`.
     ///
     /// # Examples
     ///
@@ -240,15 +228,12 @@ impl JwtBundle {
 
     /// Returns the [`JwtAuthority`] with the given key ID.
     ///
-    /// The key ID (`kid`) corresponds to the `kid` header in JWT-SVIDs. Use this
-    /// method to find the authority needed to verify a token's signature.
+    /// A JWT-SVID names the authority that signed it in its `kid` header.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use spiffe::{TrustDomain, JwtBundle};
-    /// # // In practice, you would parse from JWKS:
-    /// # // let bundle = JwtBundle::from_jwt_authorities(trust_domain, jwks_bytes)?;
     /// let trust_domain = TrustDomain::new("example.org")?;
     /// let bundle = JwtBundle::new(trust_domain);
     /// # let kid = "test-kid";
@@ -262,12 +247,7 @@ impl JwtBundle {
         self.jwt_authorities.get(key_id)
     }
 
-    /// Adds a JWK authority to the bundle from a single JWK JSON object.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JwtBundleError::MissingKeyId`] if the JWK JSON object does not contain `kid`.
-    /// Returns [`JwtBundleError::Deserialize`] if the provided bytes are not valid JSON.
+    /// Adds a JWT authority to the bundle. It replaces an authority with the same key ID.
     ///
     /// # Examples
     ///
@@ -289,17 +269,11 @@ impl JwtBundle {
             .insert(authority.key_id().to_owned(), Arc::new(authority));
     }
 
-    /// Adds a JWT authority to the bundle from a single JWK JSON object.
-    ///
-    /// The input must be a **single JWK** (not a JWKS). The `kid` (Key ID) field is
-    /// required and is used to identify the authority within the bundle.
+    /// Parses a JWT authority with [`JwtAuthority::from_jwk_json`] and adds it to the bundle.
     ///
     /// # Errors
     ///
-    /// Returns [`JwtBundleError`] if:
-    /// - the provided bytes are not valid JSON,
-    /// - the JSON does not represent a valid JWK object,
-    /// - the JWK does not contain a `kid` field.
+    /// Returns the [`JwtBundleError`] of [`JwtAuthority::from_jwk_json`].
     pub fn add_jwk_authority_json(&mut self, jwk_json: &[u8]) -> Result<(), JwtBundleError> {
         let authority = JwtAuthority::from_jwk_json(jwk_json)?;
         self.add_jwt_authority(authority);
@@ -307,9 +281,6 @@ impl JwtBundle {
     }
 
     /// Returns an iterator over all JWT authorities in this bundle.
-    ///
-    /// The iterator yields `&Arc<JwtAuthority>` values, allowing access to each
-    /// authority's key ID and JWK JSON without consuming the bundle.
     ///
     /// # Examples
     ///

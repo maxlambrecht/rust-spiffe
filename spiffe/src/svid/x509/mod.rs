@@ -55,13 +55,11 @@ pub(crate) fn leaf_spiffe_id(cert_chain_der: &[u8]) -> Result<SpiffeId, X509Svid
     not(feature = "x509-source"),
     doc = crate::doc_links::docs_rs_link!("`crate::X509Source`", "struct.X509Source.html")
 )]
-/// Represents a SPIFFE X.509-SVID.
+/// A SPIFFE X.509-SVID: a [`SpiffeId`], a chain of DER-encoded X.509 certificates, and a
+/// DER-encoded PKCS#8 private key.
 ///
-/// Contains a [`SpiffeId`], a certificate chain as DER-encoded X.509 certificates,
-/// and a private key as DER-encoded PKCS#8.
-///
-/// Use [`X509Svid::parse_from_der`] to create an SVID from DER-encoded data, or
-/// obtain one from the [Workload API][crate::WorkloadApiClient] or [`crate::X509Source`].
+/// Parse one with [`X509Svid::parse_from_der`], or obtain one from the
+/// [Workload API][crate::WorkloadApiClient] or [`crate::X509Source`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X509Svid {
     spiffe_id: SpiffeId,
@@ -71,9 +69,8 @@ pub struct X509Svid {
     hint: Option<Arc<str>>,
 }
 
-/// Errors that may arise parsing a [`X509Svid`] from a DER-encoded
-/// chain of certificates and private key, or verifying a peer chain with
-/// `verify_chain` (`x509-verify` feature).
+/// An error parsing an [`X509Svid`], or verifying a peer chain with `verify_chain`
+/// (`x509-verify` feature).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum X509SvidError {
@@ -117,11 +114,11 @@ pub enum X509SvidError {
     #[error(transparent)]
     Certificate(#[from] CertificateError),
 
-    /// The leaf certificate's SPIFFE ID must contain a non-root path component.
+    /// The leaf certificate's SPIFFE ID has no path, as in `spiffe://example.org`.
     ///
-    /// Per the X.509-SVID specification, leaf SVIDs MUST NOT use a bare trust
-    /// domain SPIFFE ID (e.g. `spiffe://example.org`) and instead MUST include
-    /// at least one path segment.
+    /// [X509-SVID §3.1] requires one.
+    ///
+    /// [X509-SVID §3.1]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md#31-leaf-certificates
     #[error("leaf certificate SPIFFE ID must have a non-root path component")]
     LeafSpiffeIdMissingPath,
 
@@ -170,14 +167,16 @@ pub enum X509SvidError {
 }
 
 impl X509Svid {
-    /// Creates a `X509Svid` from certificate chain and private key DER-encoded data.
+    /// Parses an X.509-SVID.
     ///
     /// # Arguments
-    /// * `cert_chain_der` - DER-encoded (concatenated) certificate chain (no padding between certs).
+    ///
+    /// * `cert_chain_der` - Concatenated DER-encoded certificates, leaf first, without padding.
     /// * `private_key_der` - DER-encoded PKCS#8 private key.
     ///
     /// # Errors
-    /// Returns [`X509SvidError`] if parsing or validation fails.
+    ///
+    /// Returns [`X509SvidError`] if parsing or validation of the chain or the private key fails.
     pub fn parse_from_der(
         cert_chain_der: &[u8],
         private_key_der: &[u8],
@@ -185,24 +184,15 @@ impl X509Svid {
         Self::parse_from_der_with_hint(cert_chain_der, private_key_der, None)
     }
 
-    /// Creates a [`X509Svid`] from a certificate chain and private key, with an optional usage hint.
+    /// Parses an X.509-SVID like [`Self::parse_from_der`], and attaches a usage hint.
     ///
-    /// The `hint` is an operator-provided string supplied by the SPIFFE Workload API
-    /// or SPIRE Delegated Identity API to convey guidance on how the SVID should be
-    /// used when multiple SVIDs are available (e.g. `"internal"`, `"external"`). The
-    /// hint is optional and may be absent.
-    ///
-    /// # Arguments
-    ///
-    /// * `cert_chain_der` - DER-encoded (concatenated) X.509 certificate chain
-    ///   (no padding between certificates).
-    /// * `private_key_der` - DER-encoded PKCS#8 private key.
-    /// * `hint` - Optional usage hint associated with this SVID.
+    /// The `hint` is a string that the operator sets, delivered by the SPIFFE Workload API or the
+    /// SPIRE Delegated Identity API. It says how to use the SVID when there are several, for
+    /// example `"internal"` or `"external"`.
     ///
     /// # Errors
     ///
-    /// Returns [`X509SvidError`] if parsing or validation of the certificate chain
-    /// or private key fails.
+    /// The errors of [`Self::parse_from_der`].
     pub fn parse_from_der_with_hint(
         cert_chain_der: &[u8],
         private_key_der: &[u8],
@@ -249,8 +239,7 @@ impl X509Svid {
         self.expiry_unix
     }
 
-    /// Returns the optional hint provided by the Workload API or SPIRE Delegated
-    /// Identity API.
+    /// Returns the usage hint, if any. See [`Self::parse_from_der_with_hint`].
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_deref()
     }
@@ -262,9 +251,8 @@ mod chain {
 
     /// An ordered X.509 certificate chain with a guaranteed leaf certificate.
     ///
-    /// The first certificate is the leaf and any remaining certificates are
-    /// intermediates. Construction rejects empty chains, so callers can access
-    /// the leaf without a panic path.
+    /// The first certificate is the leaf and the others are intermediates. Construction rejects an
+    /// empty chain, so `leaf` can't panic.
     #[derive(Debug, Clone, Eq, PartialEq)]
     pub(super) struct CertificateChain {
         leaf: Certificate,

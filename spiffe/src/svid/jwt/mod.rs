@@ -10,27 +10,26 @@
     not(feature = "jwt-verify"),
     doc = crate::doc_links::docs_rs_link!("`JwtSignatureVerifier`", "svid/jwt/trait.JwtSignatureVerifier.html")
 )]
-//! JWT SVID types.
+//! JWT-SVID types, parsing and verification.
 //!
-//! [`JwtSvid::parse_insecure`] and [`JwtSvid::from_workload_api_token`] parse
-//! tokens for structured access. For token authentication, use the trusted
-//! Workload API endpoint's validation RPC or enable the `jwt-verify` feature
-//! for offline verification: [`JwtSvid::parse_and_validate`] with a compiled-in
-//! backend (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`), or
-//! [`JwtSvid::parse_and_validate_with_verifier`] with a caller-supplied
-//! [`JwtSignatureVerifier`].
+//! [`JwtSvid::parse_insecure`] and [`JwtSvid::from_workload_api_token`] only parse a token. To
+//! authenticate one, use the validation RPC of a trusted Workload API endpoint, or verify it
+//! offline: with a compiled-in backend through [`JwtSvid::parse_and_validate`]
+//! (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs` feature), or with your own
+//! [`JwtSignatureVerifier`] through [`JwtSvid::parse_and_validate_with_verifier`] (`jwt-verify`
+//! feature).
 //!
-//! These authenticate a token; they don't authorize the caller. The example of
+//! Authenticating a token doesn't authorize the caller. The example of
 //! [`JwtSvid::parse_and_validate`] does both.
 //!
-//! ## Verification modes
+//! # Verification modes
 //!
 //! | | Parse only | Agent validation | Local validation |
 //! | --- | --- | --- | --- |
 //! | Entry point | [`JwtSvid::parse_insecure`], [`JwtSvid::from_workload_api_token`], the Workload API fetches | `WorkloadApiClient::validate_jwt_token` | `JwtSvid::parse_and_validate` |
 //! | Authentication | None: structure only | The Workload API endpoint verifies the signature; the client parses the submitted token and checks its audience, validity times and subject | Signature, expected audience and validity times, against a trusted JWT bundle |
 //! | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` | Parsed | Parsed after the agent accepts the token | Verified by both backend features |
-//! | `ES512` | Parsed | Parsed after the agent accepts the token | Rejected by both backend features |
+//! | `ES512` | Parsed | Parsed after the agent accepts the token | Rejected, whatever the backend |
 //! | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` and every other algorithm name | Rejected | Rejected by the local parser | Rejected |
 //! | `kid` | Required string | Required by the local parser | Required, and used to select the key |
 //! | `exp` | Required integer Unix seconds in the parser's date range | The same, for the submitted token | The same, and enforced |
@@ -43,29 +42,28 @@
 //! [JWT-SVID §§2–3]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/JWT-SVID.md#2-jose-header
 //! [RFC 7519 §2]: https://www.rfc-editor.org/rfc/rfc7519.html#section-2
 //!
-//! ## Input-size limits
+//! # Input-size limits
 //!
-//! The local parser applies these limits to every token it parses: the
-//! parse-only APIs, the typed Workload API fetches and offline verification.
-//! The compact token may contain at most 176,130 bytes, including both
-//! separators. Its unpadded base64url signature segment may contain at most
-//! 1,366 bytes, enough for an 8,192-bit RSA signature. Both limits are checked
-//! before decoding the header or claims, copying the token, or looking up a
-//! verification bundle. The header and claims each retain their 64 KiB decoded
-//! limit and 87,381-byte encoded precheck.
+//! The local parser applies these limits to every token it parses: in the parse-only APIs, the
+//! typed Workload API fetches and offline verification.
 //!
-//! `WorkloadApiClient::validate_jwt_token` applies the encoded limits before it
-//! sends the token to the agent, and parses the token locally only after the
-//! agent accepts it.
+//! | Part of the token | Encoded | Decoded |
+//! | --- | --- | --- |
+//! | Whole compact token, with both separators | 176,130 bytes | |
+//! | Header, and claims (each) | 87,381 bytes | 64 KiB |
+//! | Signature | 1,366 bytes, enough for an 8,192-bit RSA signature | |
 //!
-//! ## `kid` compatibility constraint
+//! The encoded limits are checked before decoding the header or claims, copying the token, or
+//! looking up a verification bundle.
 //!
-//! Although the JWT-SVID specification makes the `kid` header optional, this
-//! implementation deliberately requires it. Key selection and the public
-//! [`JwtSvid::key_id`] API are `kid`-based; rejecting tokens without one is a
-//! fail-closed policy that matches SPIRE-issued JWT-SVIDs and existing ecosystem
-//! behavior. JWT-SVIDs from non-SPIRE issuers that omit `kid` are therefore
-//! rejected, even if they otherwise satisfy the JWT-SVID profile.
+//! `WorkloadApiClient::validate_jwt_token` applies the encoded limits before it sends the token
+//! to the agent, and parses the token locally only after the agent accepts it.
+//!
+//! # `kid` compatibility constraint
+//!
+//! The JWT-SVID specification makes the `kid` header optional, but this crate selects keys by
+//! `kid` and rejects a token without one, even if it otherwise satisfies the JWT-SVID profile.
+//! SPIRE sets `kid`; other issuers may not.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -128,11 +126,7 @@ pub enum JwtVerificationErrorKind {
     NotYetValid,
     /// The token audience does not match the expected audience.
     ///
-    /// Deprecated: offline verification no longer returns this kind. Both
-    /// entry points report a wrong audience as
-    /// [`JwtSvidError::InvalidAudience`],
-    /// like `WorkloadApiClient::validate_jwt_token`. The variant stays for
-    /// this release so existing matches keep compiling.
+    /// Never returned: a wrong audience is [`JwtSvidError::InvalidAudience`].
     #[deprecated(
         since = "0.20.0",
         note = "offline verification returns JwtSvidError::InvalidAudience instead"
@@ -147,12 +141,11 @@ pub enum JwtVerificationErrorKind {
 
 /// An error encountered during offline JWT verification.
 ///
-/// Use [`Self::kind`] to classify the failure. `Display` describes the failure
-/// by kind only and never includes text derived from the token. When a
-/// verification backend reported the failure, the backend's own error is kept
-/// as the [`source`](std::error::Error::source) so callers can inspect it; its
-/// type is not part of this crate's public API and may change between
-/// releases.
+/// Use [`Self::kind`] to classify the failure. `Display` and `Debug` show only the kind, never
+/// text derived from the token. If a verification backend reported the failure, its error is the
+/// [`source`](std::error::Error::source): the [`JwtSignatureError`] of a caller-supplied verifier,
+/// or the error of the built-in backend, whose type is not part of this crate's public API and may
+/// change between releases.
 #[cfg(feature = "jwt-verify")]
 pub struct JwtVerificationError {
     kind: JwtVerificationErrorKind,
@@ -197,8 +190,6 @@ impl JwtVerificationError {
 #[cfg(feature = "jwt-verify")]
 impl fmt::Display for JwtVerificationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `AudienceMismatch` is deprecated but still reachable on this
-        // release's `Display`; it will drop out with the variant.
         #[expect(deprecated, reason = "the variant stays printable this release")]
         let what = match self.kind {
             JwtVerificationErrorKind::Expired => "token expired",
@@ -222,8 +213,7 @@ impl std::error::Error for JwtVerificationError {
     }
 }
 
-// Written by hand so the backend's error text stays out of `Debug` output. The
-// backend error, when there is one, remains available through `source`.
+// Written by hand so the backend's error text stays out of `Debug` output.
 #[cfg(feature = "jwt-verify")]
 impl fmt::Debug for JwtVerificationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -308,13 +298,11 @@ impl fmt::Display for JwtSvidJsonError {
 
 impl std::error::Error for JwtSvidJsonError {}
 
-/// Algorithms supported for JWT-SVIDs according to the SPIFFE JWT-SVID profile.
+/// The signature algorithms that this crate parses: those of the SPIFFE JWT-SVID profile, except
+/// the ML-DSA ones.
 ///
-/// Represents the subset of JWT signature algorithms compliant with the SPIFFE JWT-SVID specification.
-///
-/// ES512 (P-521) JWT-SVIDs can be parsed, but cannot currently be verified:
-/// the shared authority policy rejects P-521 keys, so every verification path
-/// returns [`JwtSvidError::BackendUnsupportedAlgorithm`] for ES512 tokens.
+/// Offline verification rejects `ES512` with [`JwtSvidError::BackendUnsupportedAlgorithm`],
+/// whatever the backend.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum JwtAlg {
@@ -371,7 +359,7 @@ impl JwtAlg {
     }
 }
 
-/// Represents a SPIFFE JWT-SVID.
+/// A SPIFFE JWT-SVID.
 ///
 /// The serialized token is zeroized on drop and omitted from `Debug` output
 /// (only the token length is shown).
@@ -386,10 +374,7 @@ impl JwtAlg {
 /// let svid: spiffe::JwtSvid = "a.b.c".parse().unwrap();
 /// ```
 ///
-/// ## Invariants
-///
-/// - `spiffe_id` and `claims.sub` always represent the same SPIFFE ID
-///   (the `sub` claim is validated to be a valid `SpiffeId` during parsing)
+/// [`Self::spiffe_id`] and the `sub` claim always represent the same SPIFFE ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtSvid {
     spiffe_id: SpiffeId,
@@ -410,8 +395,7 @@ struct Header {
     alg: String,
 }
 
-/// Errors that can arise parsing a [`JwtSvid`] from a JWT token or validating
-/// the token signature or audience.
+/// An error parsing or validating a [`JwtSvid`].
 #[derive(Error)]
 #[non_exhaustive]
 pub enum JwtSvidError {
@@ -436,8 +420,8 @@ pub enum JwtSvidError {
     #[error("algorithm in 'alg' header is not supported")]
     UnsupportedAlgorithm,
 
-    /// The token algorithm is valid for JWT-SVID but unsupported by the
-    /// configured offline verification backend.
+    /// Offline verification does not support the token's algorithm, although the JWT-SVID profile
+    /// allows it. This is the case of `ES512`, whatever the backend.
     #[error("algorithm in 'alg' header is unsupported by offline verification backend: {0:?}")]
     BackendUnsupportedAlgorithm(JwtAlg),
 
@@ -532,17 +516,14 @@ pub enum JwtSvidError {
     #[error("jwt offline verification has no signature backend (enable jwt-verify-rust-crypto or jwt-verify-aws-lc-rs, or verify with a JwtSignatureVerifier)")]
     NoCryptoProvider,
 
-    /// Offline verification cannot run because its JWT library has more than
-    /// one crypto backend enabled and none selected.
+    /// Both crypto backends of `jsonwebtoken` are compiled in, and no `jsonwebtoken` process
+    /// default is installed.
     ///
-    /// Both `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs` are compiled
-    /// in, either directly or through another crate in the build, and no
-    /// `jsonwebtoken` process default is installed. Every verification call
-    /// through `parse_and_validate` then returns this error, whatever the
-    /// token. Enable only one backend feature, or verify through
-    /// `parse_and_validate_with_verifier` with a caller-supplied verifier.
-    /// Find the crate enabling the other backend with
-    /// `cargo tree -e features -i jsonwebtoken`.
+    /// This happens with both `jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs`, or with one of
+    /// them when another crate in the build enables the other backend. Every call of
+    /// `parse_and_validate` then returns this error, whatever the token. Build with only one
+    /// backend, or verify through `parse_and_validate_with_verifier`. To find the crate that
+    /// enables the other backend, run `cargo tree -e features -i jsonwebtoken`.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     #[error(
         "jwt offline verification backend is ambiguous: both crypto backends of the JWT \
@@ -731,23 +712,19 @@ impl AsRef<str> for Token {
 /// claims, to the registered `nbf`, `iat`, `iss` and `jti` claims, and read-only
 /// access to every other claim as a [`serde_json::Value`].
 ///
-/// ## Trust
+/// # Trust
 ///
-/// The claims are only as trustworthy as the token they came from. Trust them
-/// after `JwtSvid::parse_and_validate` or the Workload API's
-/// `validate_jwt_token` succeeds, or when the token was fetched from a trusted
-/// Workload API endpoint ([`JwtSvid::from_workload_api_token`]). Claims of a
-/// token parsed with [`JwtSvid::parse_insecure`] from any other source are
+/// The claims are only as trustworthy as the token they came from. Trust them after
+/// `JwtSvid::parse_and_validate` or the Workload API's `validate_jwt_token` succeeds, or when the
+/// token was fetched from a trusted Workload API endpoint ([`JwtSvid::from_workload_api_token`]).
+/// Claims of a token parsed with [`JwtSvid::parse_insecure`] from any other source are
 /// attacker-controlled.
 ///
-/// Offline verification checks only `sub`, `aud`, `exp` and a present `nbf`. It
-/// does not check `iat`, `iss`, `jti` or any other claim: the `iss` value is
-/// never validated (any single JSON value is accepted, including a non-string),
-/// but a duplicate `iss` key rejects the token during claims parsing, like a
-/// duplicate `sub` or `exp`. Applications that rely on these claims must apply
-/// their own policy.
+/// Offline verification checks only `sub`, `aud`, `exp` and a present `nbf`. Applications that
+/// rely on `iat`, `iss`, `jti` or any other claim must apply their own policy. `iss` can hold any
+/// JSON value, but a duplicate `iss` rejects the token, like a duplicate `sub` or `exp`.
 ///
-/// ## Reading claims
+/// # Reading claims
 ///
 /// Each accessor other than [`Self::sub`], [`Self::aud`] and [`Self::exp`]
 /// returns `Ok(None)` when the claim is absent, and [`JwtClaimError`] when it is
@@ -807,10 +784,8 @@ struct RequiredClaims {
     #[serde(deserialize_with = "string_or_seq_string")]
     aud: Vec<String>,
     exp: i64,
-    // Present only so a duplicate `iss` rejects during shared claims parsing,
-    // like a duplicate `sub` or `exp`, before any signature verification. The
-    // value itself is not validated and never read: `IgnoredAny` accepts any
-    // JSON value, and `default` keeps an absent `iss` accepted.
+    // Present only so that a duplicate `iss` rejects the token before any signature
+    // verification, like a duplicate `sub` or `exp`. The value is never read or validated.
     #[serde(default, rename = "iss")]
     _iss: Option<de::IgnoredAny>,
 }
@@ -915,8 +890,8 @@ impl Claims {
 impl JwtSvid {
     /// Parses a JWT-SVID obtained from the SPIFFE Workload API.
     ///
-    /// This is an alias for [`Self::parse_insecure`]. The caller establishes
-    /// that the token came from a trusted Workload API endpoint.
+    /// Same as [`Self::parse_insecure`]: it doesn't verify the signature. Use it only for a token
+    /// that you know came from a trusted Workload API endpoint.
     ///
     /// # Errors
     ///
@@ -942,13 +917,12 @@ impl JwtSvid {
     /// - the `alg` header is not supported,
     /// - a non-null `typ` header is present but not `JWT` or `JOSE`.
     ///
-    /// This parse-only path treats `typ: null` as omission and ignores additional
-    /// headers and optional claims. Offline verification applies a stricter policy.
-    /// `iss` is not validated, but a duplicate `iss` key rejects with
-    /// [`JwtSvidError::InvalidJson`], like a duplicate `sub` or `exp`, here and in
-    /// offline verification alike.
-    /// Optional claims are still retained for [`Self::claims`], and a malformed
-    /// optional claim is reported by its accessor, not here.
+    /// # Leniency
+    ///
+    /// `typ: null` counts as absent, and additional headers are ignored; offline verification
+    /// rejects both. Optional claims are kept for [`Self::claims`], and a malformed one is reported
+    /// by its accessor, not here. `iss` is not validated, but a duplicate `iss` is
+    /// [`JwtSvidError::InvalidJson`], like a duplicate `sub` or `exp`.
     pub fn parse_insecure(token: &str) -> Result<Self, JwtSvidError> {
         Self::parse_insecure_with_claims(token).map(|(svid, _)| svid)
     }
@@ -971,88 +945,67 @@ impl JwtSvid {
         Ok((svid, not_before))
     }
 
-    /// Parses and validates `token` offline, checking its signature with
-    /// `verifier`:
-    /// - looks up the JWT authority for the token's `kid` in the provided
-    ///   bundle source and checks that authority against this crate's JWK
-    ///   policy,
-    /// - delegates the signature check to `verifier`
-    ///   ([`JwtSignatureVerifier`] documents what an implementation receives
-    ///   and what is already checked on its behalf),
-    /// - validates the audience against `expected_audience`,
-    /// - validates expiration (`exp`) and a present not-before claim (`nbf`),
-    /// - rejects unsupported JOSE header fields and semantics.
+    /// Parses and validates `token` offline, with the signature checked by `verifier`.
     ///
-    /// Requires the `jwt-verify` feature. This path compiles no signature
-    /// backend into the crate; use it to verify with the embedder's own crypto
-    /// stack, for example the system OpenSSL module.
+    /// This path compiles no signature backend into the crate. Use it to verify with your own
+    /// crypto stack, for example the system OpenSSL module. [`JwtSignatureVerifier`] documents what
+    /// an implementation receives and what is already checked on its behalf.
     ///
-    /// ## Validation Policy
+    /// # Validation policy
     ///
-    /// This method validates:
-    /// - **Signature**: Verified by `verifier` using the JWT authority from the
-    ///   bundle
-    /// - **Expiration (`exp`)**: Requires `now < exp`; equality is expired
-    /// - **Not before (`nbf`)**: Optional; when present, requires `now >= nbf`
-    /// - **JOSE header**: Only `alg`, required `kid`, and optional `typ` are allowed.
-    ///   Present `typ` must be the string `JWT` or `JOSE`; null and duplicates reject
-    /// - **Audience (`aud`)**: At least one value must exactly match an
-    ///   `expected_audience` value, including case
-    /// - **Required claims**: `sub`, `aud`, `exp` must be present and valid
-    /// - **Algorithm**: Must be supported by the SPIFFE JWT-SVID profile and by
-    ///   the verifier
-    /// - **Trusted authority**: An explicit JWK `alg` must match the token. EC
-    ///   curves and coordinate widths must match ES256/P-256 or ES384/P-384.
-    ///   Explicit `use` must be `sig` or `jwt-svid`; explicit `key_ops` must be
-    ///   a non-null string array without duplicates and include `verify`.
-    ///   Known encryption/derivation operations conflict with an explicit
-    ///   signature purpose. Other operations do not grant verification.
-    /// - **RSA strength**: Canonical unpadded `Base64urlUInt` `n` and `e`, without
-    ///   leading zero octets, an odd modulus with a significant size of at least
-    ///   2048 bits, and an odd exponent in `[3, 2^33 - 1]`
+    /// - **JOSE header**: only `alg`, `kid` (required) and `typ` (optional) are allowed, without
+    ///   duplicates. A present `typ` must be the string `JWT` or `JOSE`, not null.
+    /// - **Algorithm**: a [`JwtAlg`] other than `ES512`, which the verifier must also support.
+    /// - **Required claims**: `sub`, `aud` and `exp` must be present and valid. `exp` must be an
+    ///   integer number of seconds.
+    /// - **Audience (`aud`)**: at least one value must exactly match an `expected_audience` value,
+    ///   including case.
+    /// - **Expiration (`exp`)**: requires `now < exp`; equality is expired.
+    /// - **Not before (`nbf`)**: optional; when present, requires `now >= nbf`.
+    /// - **Trusted authority**: selected by `kid` from the bundle of the trust domain in `sub`. A
+    ///   bundle labeled for another trust domain counts as not found. The authority's JWK must
+    ///   satisfy these rules:
+    ///   - `alg`, if present, must match the token.
+    ///   - `use`, if present, must be `sig` or `jwt-svid`.
+    ///   - `key_ops`, if present, must be an array of distinct strings that includes `verify`. If
+    ///     `use` is also present, `key_ops` must not include an encryption, decryption, key
+    ///     wrapping or key derivation operation. Other operations are allowed.
+    ///   - EC: the curve and the coordinate widths must match the algorithm, P-256 for `ES256` and
+    ///     P-384 for `ES384`.
+    ///   - RSA: `n` and `e` must be canonical unpadded `Base64urlUInt`, without leading zero
+    ///     octets. The modulus must be odd, with a significant size of at least 2048 bits, and the
+    ///     exponent must be odd and in `[3, 2^33 - 1]`.
+    /// - **Signature**: verified by `verifier` with that authority. The verifier's own key validity
+    ///   and capacity checks still apply, and the signature can have at most 8192 bits.
     ///
-    /// JWK `alg`, `use`, and `key_ops` may be omitted. In particular, an RSA key
-    /// without `alg` is not bound to a single algorithm; provision explicit
-    /// trusted `alg` metadata when that restriction is required. The verifier's
-    /// own key validity and capacity checks still apply; it receives the
-    /// signature under the same token signature limit of 8192 bits.
+    /// An RSA key without `alg` is not bound to a single algorithm. If you need that restriction,
+    /// provision authorities with `alg`.
     ///
-    /// Both temporal checks use one observation of [`std::time::SystemTime`] with
-    /// nanosecond precision and no clock-skew leeway. A pre-epoch or out-of-range
-    /// clock fails closed. `exp` retains its required integer-seconds representation.
-    /// A present `nbf` must be a JSON number exactly representable as nanoseconds
-    /// in the inclusive range -377705116800 through 253402300799.999999999 seconds
-    /// since the Unix epoch (years -9999 through 9999). Negative dates, decimals,
-    /// and exponent notation are supported; nonzero sub-nanosecond precision and
-    /// exponents outside the signed 32-bit range reject rather than round.
+    /// Both time checks use one observation of [`std::time::SystemTime`], with nanosecond precision
+    /// and no clock-skew leeway. A clock before the Unix epoch or out of range fails closed.
     ///
-    /// This method does **not** validate:
-    /// - **Issued at (`iat`)**: Not checked
-    /// - **Issuer (`iss`)**: Claim format and ownership of the verification key
-    ///   are unchecked. The bundle is selected from the trust domain in `sub`.
-    /// - **Authorization**: Whether the SPIFFE ID may call you is your decision;
-    ///   see [`parse_and_validate`](Self::parse_and_validate) for an example
+    /// A present `nbf` must be a JSON number of seconds since the Unix epoch, from -377705116800
+    /// through 253402300799.999999999 (years -9999 through 9999), exactly representable as
+    /// nanoseconds. Negative dates, decimals and exponent notation are supported. Nonzero
+    /// sub-nanosecond precision and exponents outside the signed 32-bit range are rejected, not
+    /// rounded.
     ///
-    /// Applications relying on `iss` must establish the issuer's binding to
-    /// the verification key. Additional private payload claims remain permitted.
+    /// # Not validated
+    ///
+    /// - **Issuer (`iss`)**: neither its format nor that the issuer owns the verification key.
+    ///   Applications relying on `iss` must establish that binding.
+    /// - **Issued at (`iat`)** and any other claim. Additional private claims are allowed.
+    /// - **Authorization**: whether the SPIFFE ID may call you is your decision; see
+    ///   [`parse_and_validate`](Self::parse_and_validate) for an example.
     ///
     /// # Errors
     ///
     /// Returns [`JwtSvidError`] if:
-    /// - the token is malformed, exceeds the [input-size limits](self#input-size-limits),
-    ///   or cannot be decoded,
-    /// - required headers/claims are missing or invalid (e.g. `kid`, `sub`, `exp`),
-    /// - the token uses an unsupported signature algorithm,
-    /// - the trust domain bundle or authority (`kid`) cannot be found; a bundle
-    ///   labeled for another trust domain counts as not found,
-    /// - the selected authority has invalid or incompatible metadata, malformed
-    ///   public components, noncanonical RSA integers, or a weak RSA modulus,
+    /// - the token is malformed or exceeds the [input-size limits](self#input-size-limits),
+    /// - the token or the selected authority breaks a rule of the validation policy,
+    /// - the bundle or the authority is not found, or the bundle source returns an error,
     /// - `verifier` rejects the signature or cannot use the authority key,
-    /// - the token is expired or not yet active, or its audience does not match,
-    /// - a present `nbf` is malformed or outside the supported precision/range,
-    /// - the JOSE header contains unsupported fields or invalid field types,
-    /// - the verification clock cannot be represented safely,
-    /// - the bundle source returns an error while fetching bundles.
+    /// - the verification clock is before the Unix epoch or out of range.
     #[cfg(feature = "jwt-verify")]
     pub fn parse_and_validate_with_verifier<B, T>(
         token: &str,
@@ -1078,27 +1031,17 @@ impl JwtSvid {
         not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs")),
         doc = crate::doc_links::docs_rs_link!("`JwtSvidError::AmbiguousCryptoProvider`", "enum.JwtSvidError.html#variant.AmbiguousCryptoProvider")
     )]
-    /// Parses and validates `token` offline:
-    /// - verifies the signature using the compiled-in jsonwebtoken backend,
-    /// - validates the audience against `expected_audience`,
-    /// - validates expiration (`exp`) and a present not-before claim (`nbf`),
-    /// - rejects unsupported JOSE header fields and semantics.
+    /// Parses and validates `token` offline, with the signature checked by `jsonwebtoken`.
     ///
-    /// Requires a compiled-in JWT verification backend feature
-    /// (`jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs`); without one,
-    /// returns [`JwtSvidError::NoCryptoProvider`] for every token, and a
-    /// verifier can be supplied through
-    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier)
-    /// instead.
+    /// It applies the validation policy of
+    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier). The signature
+    /// check uses the `jsonwebtoken` process default if one is installed, and otherwise the backend
+    /// compiled in by the `jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs` feature.
     ///
-    /// Applies the same policy as
-    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier),
-    /// with the signature check run by the compiled-in backend instead of a
-    /// caller-supplied verifier. When both backend features are compiled in
-    /// and no `jsonwebtoken` process default is installed, every call returns
-    /// [`JwtSvidError::AmbiguousCryptoProvider`]: enable
-    /// only one backend, or use
-    /// [`parse_and_validate_with_verifier`](Self::parse_and_validate_with_verifier).
+    /// Enable exactly one of those features. Without either, every call returns
+    /// [`JwtSvidError::NoCryptoProvider`]. Otherwise, if both backends of `jsonwebtoken` are
+    /// compiled in, by these features or by another crate in the build, and no process default is
+    /// installed, every call returns [`JwtSvidError::AmbiguousCryptoProvider`].
     ///
     /// # Security
     ///
@@ -1175,22 +1118,12 @@ impl JwtSvid {
         Self::parse_and_validate_verified(token, bundle_source, expected_audience, clock, None)
     }
 
-    /// Resolves the signature backend `parse_and_validate` uses, before any
-    /// token parsing, so the result does not depend on the token.
+    /// Checks that `parse_and_validate` has a signature backend, before any token parsing, so the
+    /// result does not depend on the token.
     ///
-    /// In order: the process-default provider of the JWT library, then the
-    /// one enabled backend feature. With no backend feature enabled there is
-    /// no built-in verifier, and with both enabled there is no single one, so
-    /// the caller must choose (a `JwtSignatureVerifier`, or exactly one
-    /// backend feature). Mirrors spiffe-rustls's crypto provider resolution.
-    ///
-    /// jsonwebtoken panics on every call when its crate features leave it
-    /// without a provider, so check before parsing. With exactly one backend
-    /// compiled in and no default installed, `try_get_default` installs that
-    /// backend as jsonwebtoken's process default, as `decode` did before; it
-    /// now does so even when verification then fails early, for example on a
-    /// malformed token. With both backends enabled and no installed default,
-    /// it selects none.
+    /// `try_get_default` returns the process default of `jsonwebtoken`. If none is installed and
+    /// exactly one backend is compiled in, it installs that one; with both, it returns `None`, and
+    /// `jsonwebtoken` would panic on every call.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     fn builtin_backend() -> Result<(), JwtSvidError> {
         if jsonwebtoken::crypto::CryptoProvider::try_get_default().is_none() {
@@ -1199,9 +1132,7 @@ impl JwtSvid {
         Ok(())
     }
 
-    /// No backend feature is compiled in: `parse_and_validate` has no
-    /// built-in signature check. Unreachable without `jwt-verify`, where the
-    /// machinery (and this error variant) does not exist at all.
+    /// No backend feature is compiled in.
     #[cfg(all(
         feature = "jwt-verify",
         not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))
@@ -1226,16 +1157,11 @@ impl JwtSvid {
         B::Error: std::error::Error + Send + Sync + 'static,
         T: AsRef<str> + fmt::Debug,
     {
-        // Parse untrusted token to extract trust domain, kid, and alg.
-        // Note: The `aud` claim size limit is enforced during Claims deserialization,
-        // rejecting oversized arrays before signature verification and other expensive processing.
         let (untrusted, claims_json) = Self::parse_with_header(token, verification::parse_header)?;
         let not_before = temporal::parse_not_before(&claims_json)?;
         drop(claims_json);
 
-        // Reject ES512 before the bundle lookup, so the result does not depend
-        // on bundle state. The shared authority policy rejects P-521 keys; see
-        // `JwtAlg`.
+        // Before the bundle lookup, so the result does not depend on bundle state.
         if untrusted.alg == JwtAlg::ES512 {
             return Err(JwtSvidError::BackendUnsupportedAlgorithm(untrusted.alg));
         }
@@ -1253,12 +1179,8 @@ impl JwtSvid {
             .map_err(|source| JwtSvidError::InvalidAuthorityJwk(JsonError::new(source)))?;
         authority::validate(&jwk_json, untrusted.alg)?;
 
-        // Decode the signature and check its length in shared code, before
-        // either verification path runs, so both entry points classify the
-        // same token the same way: an undecodable signature segment is
-        // `InvalidBase64`, a decodable one of the wrong length for the
-        // algorithm and key (64 bytes for ES256, 96 for ES384, the modulus
-        // size for RSA) is `InvalidToken(Other)`.
+        // Decode the signature and check its length before either verification path runs, so both
+        // entry points report the same error for the same token.
         let (signed_bytes, signature) = Self::split_signature(token)?;
         let expected_length = authority::signature_length(&jwk_json, untrusted.alg)?;
         if signature.len() != expected_length {
@@ -1277,9 +1199,8 @@ impl JwtSvid {
                         &signature,
                     )
                     .map_err(|source| {
-                        // Only a failed signature check is an invalid
-                        // signature: a verifier that rejects the algorithm or
-                        // the key has not seen a forged signature.
+                        // A verifier that rejects the algorithm or the key has not seen a
+                        // forged signature.
                         let kind = match source.kind() {
                             JwtSignatureErrorKind::InvalidSignature => {
                                 JwtVerificationErrorKind::InvalidSignature
@@ -1291,9 +1212,7 @@ impl JwtSvid {
                     })?;
             }
             None => {
-                // Only reachable through `parse_and_validate*`, which resolves
-                // the built-in provider first; without a backend it fails
-                // before any parsing.
+                // `parse_and_validate` has already checked that there is a backend.
                 #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
                 Self::verify_with_builtin(
                     signed_bytes.as_bytes(),
@@ -1310,14 +1229,10 @@ impl JwtSvid {
             }
         }
 
-        // Read the clock only now, after signature verification: a
-        // caller-supplied verifier may take much longer than the built-in
-        // backends (for example a busy HSM), and a token must not be accepted
-        // after its `exp` because the clock was read before that call. This is
-        // the single clock observation.
+        // Read the clock only now, and only once: a caller-supplied verifier can be slow (for
+        // example a busy HSM), and a token that expires meanwhile must not be accepted.
         let now = temporal::clock_timestamp(clock())?;
 
-        // Enforce the audience independently of the backend's claim parsing.
         verification::validate_audience(&expected, untrusted.audience())?;
         verification::validate_times(untrusted.expiry, not_before, now)?;
         Ok(untrusted)
@@ -1327,8 +1242,6 @@ impl JwtSvid {
     /// into the bytes covered by the signature and the decoded signature.
     #[cfg(feature = "jwt-verify")]
     fn split_signature(token: &str) -> Result<(&str, Vec<u8>), JwtSvidError> {
-        // The last separator precedes the signature segment; earlier
-        // separators belong to the signed bytes.
         let (signed_bytes, signature_b64) = token
             .rsplit_once('.')
             .ok_or(JwtSvidError::InvalidJwtFormat)?;
@@ -1336,14 +1249,10 @@ impl JwtSvid {
         Ok((signed_bytes, signature))
     }
 
-    /// Runs the signature check through the resolved jsonwebtoken crypto
-    /// provider.
+    /// Checks the signature with the resolved `jsonwebtoken` crypto provider.
     ///
-    /// `jwk_json` is the authority key after the shared JWK policy check, and
-    /// `signature` the signature already decoded and length-checked in shared
-    /// code. Only the signature is checked here, so every claim decision
-    /// stays in this crate and the built-in path reports the same errors as a
-    /// caller-supplied verifier for the same token.
+    /// `jwk_json` has passed the shared JWK policy, and `signature` is decoded and length-checked.
+    /// Only the signature is checked here, so every claim decision stays in this crate.
     #[cfg(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs"))]
     fn verify_with_builtin(
         signed_bytes: &[u8],
@@ -1364,8 +1273,7 @@ impl JwtSvid {
             JwtSvidError::InvalidToken(JwtVerificationError::from_jsonwebtoken(source))
         })?;
 
-        // `builtin_backend` already resolved the provider; once resolved, the
-        // process default does not change.
+        // Already resolved by `builtin_backend`; a process default does not change.
         let provider =
             CryptoProvider::try_get_default().ok_or(JwtSvidError::AmbiguousCryptoProvider)?;
         let verifier = (provider.verifier_factory)(&jw_alg, &dec_key).map_err(|source| {
@@ -1380,7 +1288,6 @@ impl JwtSvid {
             )));
         }
 
-        // Authenticate the original bytes.
         verifier.verify(signed_bytes, signature).map_err(|source| {
             JwtSvidError::InvalidToken(JwtVerificationError::with_source(
                 JwtVerificationErrorKind::InvalidSignature,
@@ -1391,8 +1298,8 @@ impl JwtSvid {
 
     /// Returns a copy of this JWT-SVID with the given usage hint attached.
     ///
-    /// This hint is not part of the JWT; it is metadata returned by the SPIFFE Workload
-    /// API or SPIRE Delegated Identity API.
+    /// The hint is not part of the JWT. The SPIFFE Workload API and the SPIRE Delegated Identity
+    /// API return it next to the token.
     #[must_use]
     pub fn with_hint(mut self, hint: impl Into<Arc<str>>) -> Self {
         self.hint = Some(hint.into());
@@ -1421,8 +1328,7 @@ impl JwtSvid {
 
     /// Returns the `kid` header.
     ///
-    /// The key ID identifies which public key should be used to verify the token's signature.
-    /// It corresponds to the `kid` field in the JWT bundle.
+    /// It names the authority in the JWT bundle whose key verifies the token's signature.
     pub fn key_id(&self) -> &str {
         &self.kid
     }
@@ -1435,10 +1341,7 @@ impl JwtSvid {
         &self.claims
     }
 
-    /// Returns the usage hint (if any).
-    ///
-    /// This hint is not part of the JWT; it is metadata returned by the SPIFFE Workload
-    /// API or SPIRE Delegated Identity API when more than one SVID is available.
+    /// Returns the usage hint, if any. See [`Self::with_hint`].
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_deref()
     }
@@ -1530,7 +1433,6 @@ impl JwtSvid {
         let required: RequiredClaims = from_json_object(&claims_json)
             .map_err(|source| JwtSvidError::InvalidJson(JwtSvidJsonError::new(&source)))?;
 
-        // Validate typ if present.
         if let Some(t) = header.typ.as_deref() {
             match t {
                 "JWT" | "JOSE" => {}
@@ -1538,15 +1440,12 @@ impl JwtSvid {
             }
         }
 
-        // Validate alg.
         let alg = JwtAlg::parse(header.alg.as_str()).ok_or(JwtSvidError::UnsupportedAlgorithm)?;
 
         let kid = header.kid.ok_or(JwtSvidError::MissingKeyId)?;
 
-        // Parse SPIFFE ID.
         let spiffe_id = SpiffeId::from_str(&required.sub)?;
 
-        // Parse exp.
         let expiry = OffsetDateTime::from_unix_timestamp(required.exp)
             .map_err(|time::error::ComponentRange { .. }| JwtSvidError::InvalidExpiration)?;
         // Fail closed if this platform's `SystemTime` cannot represent it.
@@ -1575,19 +1474,15 @@ impl JwtSvid {
     }
 }
 
-/// Maximum number of audience values allowed in a JWT `aud` claim.
+/// Maximum number of values in the `aud` claim of a JWT-SVID, which typically has 1 to 3.
 ///
-/// This limit prevents `DoS` attacks through excessive memory allocation when processing
-/// JWT tokens with large audience arrays. A typical JWT-SVID has 1-3 audience values.
-/// A limit of 32 is conservative and sufficient for legitimate use cases while preventing
-/// resource exhaustion from adversarial or malformed tokens.
-///
-/// Parsing rejects a token whose `aud` has more values. JWT-SVID fetches reject a
-/// request for more audiences before sending it, since the token could not be parsed.
+/// Parsing rejects a token with more, which bounds the memory that a malformed or adversarial
+/// token can take. JWT-SVID fetches reject a request for more audiences before sending it, since
+/// the token could not be parsed.
 pub const MAX_JWT_AUDIENCE_COUNT: usize = 32;
 
-// Deserialize 'aud' claim being either a String or a sequence of strings.
-// Enforces MAX_JWT_AUDIENCE_COUNT during deserialization to prevent DoS attacks.
+// Deserializes `aud`, a string or an array of strings. Enforces `MAX_JWT_AUDIENCE_COUNT` while
+// reading, to cap allocations.
 fn string_or_seq_string<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -1612,13 +1507,9 @@ where
         where
             S: de::SeqAccess<'de>,
         {
-            // Enforce a hard upper bound during deserialization to cap allocations and prevent DoS attacks.
             let mut result = Vec::new();
             while let Some(elem) = seq.next_element::<String>()? {
                 if result.len() >= MAX_JWT_AUDIENCE_COUNT {
-                    // Exceeded limit during deserialization - return error to prevent further allocation.
-                    // This error will surface as InvalidJson (deserialization errors map to InvalidJson),
-                    // which is appropriate since the token's JSON structure violates size constraints.
                     return Err(de::Error::custom(format!(
                         "JWT `aud` claim has too many entries (max {MAX_JWT_AUDIENCE_COUNT})"
                     )));
@@ -1627,7 +1518,6 @@ where
             }
 
             // JWT-SVID §3.2 requires `aud` to contain one or more values.
-            // An empty JSON array does not satisfy that invariant.
             if result.is_empty() {
                 return Err(de::Error::custom(
                     "JWT `aud` claim must contain at least one value",
@@ -1642,8 +1532,7 @@ where
 
 /// Maximum size for a JWT segment (header or claims) after base64url decoding.
 ///
-/// This limit prevents excessive memory allocation from malicious or malformed tokens.
-/// 64KB is more than sufficient for any valid JWT-SVID.
+/// Bounds the memory that a malformed or adversarial token can take.
 const MAX_JWT_SEGMENT_SIZE: usize = 64 * 1024;
 const MAX_ENCODED_JWT_JSON_SEGMENT_SIZE: usize = MAX_JWT_SEGMENT_SIZE * 4 / 3;
 
@@ -1663,20 +1552,16 @@ fn split_segments(token: &str) -> Option<(&str, &str, &str)> {
 
 /// Rejects a segment too long to decode within `MAX_JWT_SEGMENT_SIZE`.
 const fn check_encoded_segment_size(segment: &str) -> Result<(), JwtSvidError> {
-    // Base64url encoding expands data by ~33%, so the encoded size gives us an upper bound.
     if segment.len() > MAX_ENCODED_JWT_JSON_SEGMENT_SIZE {
         return Err(JwtSvidError::InvalidBase64);
     }
     Ok(())
 }
 
-/// Decode base64url (no padding) into bytes.
-///
-/// Applies size limits to prevent excessive memory allocation from malicious input.
+/// Decodes unpadded base64url of at most `MAX_JWT_SEGMENT_SIZE` decoded bytes.
 fn decode_b64url_to_vec(input: &str) -> Result<Vec<u8>, JwtSvidError> {
     use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-    // Reject obviously oversized inputs before attempting to decode.
     check_encoded_segment_size(input)?;
 
     let mut buf = vec![0u8; input.len()];
@@ -1690,7 +1575,6 @@ fn decode_b64url_to_vec(input: &str) -> Result<Vec<u8>, JwtSvidError> {
         })?
         .len();
 
-    // Defensive check: decoded size should not exceed our limit.
     if len > MAX_JWT_SEGMENT_SIZE {
         return Err(JwtSvidError::InvalidBase64);
     }
@@ -1706,7 +1590,7 @@ fn mk_token(header_json: &str, claims_json: &str) -> String {
     let h = Base64UrlUnpadded::encode_string(header_json.as_bytes());
     let c = Base64UrlUnpadded::encode_string(claims_json.as_bytes());
 
-    // Signature bytes are irrelevant for parsing tests; only token shape matters.
+    // Parsing doesn't look at the signature.
     format!("{h}.{c}.sig")
 }
 
@@ -1737,9 +1621,8 @@ mod tests {
 
     #[test]
     fn jwt_input_size_compact_boundary_precedes_decoding() {
-        // The legacy encoded precheck allows 87,381 bytes per JSON segment.
-        // That length is invalid base64url, so exactly 176,130 bytes should
-        // reach the decoder and return its usual error.
+        // A segment of 87,381 bytes passes the encoded limit but is not valid base64url, so a
+        // token of exactly 176,130 bytes reaches the decoder and fails there.
         let invalid_base64 = "A".repeat(87_381);
         let mut token = format!("{invalid_base64}.{invalid_base64}.{}", "A".repeat(1_366));
         assert_eq!(token.len(), 176_130);
@@ -1766,7 +1649,7 @@ mod tests {
 
         let header = r#"{"alg":"ES256","kid":"k1"}"#;
         let claims = r#"{"sub":"spiffe://example.org/service","aud":"aud1","exp":4294967295}"#;
-        // The existing encoded precheck admits at most 65,535 decoded bytes.
+        // The encoded limit admits at most 65,535 decoded bytes.
         let first_rejected_len = 64 * 1024;
         let max_decoded_len = first_rejected_len - 1;
         let header_at_limit = pad_json(header, max_decoded_len);
@@ -1786,9 +1669,7 @@ mod tests {
 
     #[test]
     fn parse_only_entry_points_reject_duplicate_iss() {
-        // `iss` is part of the shared required-claims parse, so a duplicate
-        // rejects without any verification feature, like a duplicate `sub`.
-        // The value itself is not validated.
+        // No verification feature is needed for this rejection.
         let header = r#"{"alg":"ES256","kid":"k1"}"#;
         let base = r#""sub":"spiffe://example.org/service","aud":"aud1","exp":4294967295"#;
         let single = mk_token(header, &format!(r#"{{{base},"iss":7}}"#));
@@ -2368,10 +2249,7 @@ mod test {
         Base64UrlUnpadded::encode_string(data)
     }
 
-    /// Build a minimal ES256 public JWK JSON with `kid`.
-    ///
-    /// Shape matches what `jsonwebtoken::jwk::Jwk` expects:
-    /// { "kty":"EC", "crv":"P-256", "x":"...", "y":"...", "alg":"ES256", "use":"sig", "kid":"..." }
+    /// Builds a minimal ES256 public JWK.
     fn make_es256_public_jwk_json(signing_key: &SigningKey, kid: &str) -> Vec<u8> {
         let verifying_key = signing_key.verifying_key();
         let point = verifying_key.to_sec1_point(false); // uncompressed form
@@ -2392,16 +2270,13 @@ mod test {
     }
 
     fn new_es256_authority_and_encoding_key(kid: &str) -> (JwtAuthority, EncodingKey) {
-        // Stable ES256 keypair
         let signing_key = SigningKey::generate();
 
-        // jsonwebtoken expects a DER-encoded EC private key for signing (PKCS#8 works well here).
         let pkcs8_der = signing_key
             .to_pkcs8_der()
             .expect("pkcs8 der should serialize");
         let encoding_key = EncodingKey::from_ec_der(pkcs8_der.as_bytes());
 
-        // Public JWK JSON for verification side
         let jwk_json = make_es256_public_jwk_json(&signing_key, kid);
         let authority =
             JwtAuthority::from_jwk_json(&jwk_json).expect("authority should parse from JWK JSON");
@@ -2417,7 +2292,6 @@ mod test {
 
         let target_audience = vec!["audience".to_owned()];
 
-        // generate signed token
         let token = generate_token(
             target_audience.clone(),
             "spiffe://example.org/service".to_string(),
@@ -2428,7 +2302,6 @@ mod test {
             &encoding_key,
         );
 
-        // create a new source of JWT bundles
         let mut bundle_source = JwtBundleSet::default();
         let trust_domain = TrustDomain::new("example.org").unwrap();
         let mut bundle = JwtBundle::new(trust_domain);
@@ -2436,7 +2309,6 @@ mod test {
         bundle.add_jwt_authority(authority);
         bundle_source.add_bundle(bundle);
 
-        // parse and validate JWT-SVID from signed token
         let jwt_svid = JwtSvid::parse_and_validate(&token, &bundle_source, &["audience"]).unwrap();
 
         assert_eq!(
@@ -2451,7 +2323,6 @@ mod test {
     fn test_parse_jwt_svid_with_unsupported_algorithm() {
         let target_audience = vec!["audience".to_owned()];
 
-        // HS256 is not in your SUPPORTED_ALGORITHMS => should error
         let token = generate_token(
             target_audience,
             "spiffe://example.org/service".to_string(),
@@ -2468,14 +2339,12 @@ mod test {
 
     #[test]
     fn test_parse_and_validate_es512_fails_before_bundle_lookup() {
-        // ES512 is accepted by parse_insecure but is currently unsupported by
-        // offline verification with jsonwebtoken.
         let token = mk_token(
             r#"{"alg":"ES512","kid":"some_key_id"}"#,
             r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":4294967295}"#,
         );
 
-        // Unsupported algorithm should be reported before bundle lookup errors.
+        // The algorithm is rejected before the bundle lookup.
         let bundle_source = JwtBundleSet::default();
         let result =
             JwtSvid::parse_and_validate(&token, &bundle_source, &["audience"]).unwrap_err();
@@ -2487,7 +2356,6 @@ mod test {
 
     #[test]
     fn test_parse_invalid_jwt_svid_without_key_id() {
-        // kid is missing, but we still need a valid ES256 token for parse_insecure
         let (_authority, encoding_key) = new_es256_authority_and_encoding_key("ignored-kid");
 
         let target_audience = vec!["audience".to_owned()];
@@ -2534,7 +2402,6 @@ mod test {
 
         let target_audience = vec!["audience".to_owned()];
 
-        // expired token
         let token = generate_token(
             target_audience,
             "spiffe://example.org/service".to_string(),
@@ -2577,12 +2444,10 @@ mod test {
             Algorithm::ES256,
             &encoding_key,
         );
-        // Both entry points report a wrong audience as `InvalidAudience`, like
-        // `validate_jwt_token`, not as a verification kind.
         let err = JwtSvid::parse_and_validate(&token, &bundle_source, &["other"]).unwrap_err();
         assert!(matches!(err, JwtSvidError::InvalidAudience { .. }));
 
-        // Replace the signature with a correctly encoded, invalid ES256 signature.
+        // A well-formed ES256 signature that doesn't verify.
         let (unsigned, _) = token.rsplit_once('.').unwrap();
         let invalid = format!("{unsigned}.{}", b64u(&[0; 64]));
         let err = JwtSvid::parse_and_validate(&invalid, &bundle_source, &["audience"]).unwrap_err();
@@ -2649,10 +2514,8 @@ mod test {
         encode(&header, &claims, encoding_key).unwrap()
     }
 
-    /// Build an ES256 public JWK JSON with `use = "jwt-svid"` (SPIFFE-compliant).
-    ///
-    /// Per SPIFFE spec §4.2.2, the `use` field for JWT bundle keys is `"jwt-svid"`
-    /// or `"x509-svid"` (not `"sig"` / `"enc"`).
+    /// Builds an ES256 public JWK with `use = "jwt-svid"`, the value that the SPIFFE bundle format
+    /// (§4.2.2) defines for JWT-SVID keys, instead of the usual `"sig"`.
     fn make_es256_public_jwk_json_with_use_jwt_svid(
         signing_key: &SigningKey,
         kid: &str,
@@ -2675,10 +2538,7 @@ mod test {
         .expect("JWK should serialize")
     }
 
-    /// Regression test: accept SPIFFE-compliant JWKs with `use = "jwt-svid"`.
-    ///
-    /// This test protects against rejecting valid SPIFFE JWT bundle keys due to
-    /// non-SPIFFE expectations around the JWK `use` field.
+    /// Regression test: `jwt-svid` is not a `use` value that general JWK libraries expect.
     #[test]
     fn test_accepts_jwk_with_use_jwt_svid() {
         let kid = "test-key-id-jwt-svid";
@@ -2690,12 +2550,10 @@ mod test {
             .expect("PKCS#8 DER serialization should succeed");
         let encoding_key = EncodingKey::from_ec_der(pkcs8_der.as_bytes());
 
-        // Create JWK with SPIFFE-compliant `use`
         let jwk_json = make_es256_public_jwk_json_with_use_jwt_svid(&signing_key, kid);
         let authority = JwtAuthority::from_jwk_json(&jwk_json)
             .expect("issue regression: should accept JWK with use=jwt-svid");
 
-        // Bundle set for trust domain
         let trust_domain = TrustDomain::new("example.org").expect("valid trust domain");
         let mut bundle = JwtBundle::new(trust_domain);
         bundle.add_jwt_authority(authority);
@@ -2731,11 +2589,7 @@ mod test {
         assert_eq!(svid.audience(), &target_audience);
     }
 
-    /// Security test: JWT `aud` claim array size must be bounded to prevent `DoS` attacks.
-    ///
-    /// This test verifies that tokens with excessive `aud` claim values are rejected,
-    /// preventing `DoS` attacks through excessive memory allocation. The limit applies
-    /// to the token's `aud` claim content, not the caller's `expected_audience` parameter.
+    /// The limit applies to the token's `aud` claim, not to the caller's `expected_audience`.
     #[test]
     fn test_jwt_audience_claim_size_limit() {
         let kid = "test-key-id";
@@ -2755,7 +2609,6 @@ mod test {
         let mut bundle_set = JwtBundleSet::default();
         bundle_set.add_bundle(bundle);
 
-        // Use a near-future expiration to avoid boundary flakiness around "now".
         let exp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock before UNIX_EPOCH")
@@ -2764,7 +2617,6 @@ mod test {
             .try_into()
             .unwrap();
 
-        // Test with excessive `aud` claim values in token (MAX_JWT_AUDIENCE_COUNT is 32, so 33 should trigger)
         let excessive_audiences: Vec<String> = (0..33).map(|i| format!("aud{i}")).collect();
         let oversized_token = generate_token(
             excessive_audiences,
@@ -2776,23 +2628,18 @@ mod test {
             &encoding_key,
         );
 
-        // Should reject token with excessive `aud` claim values during parsing
-        // (before expensive signature verification)
         let result = JwtSvid::parse_and_validate(&oversized_token, &bundle_set, &["aud0"]);
         assert!(
             matches!(result, Err(JwtSvidError::InvalidJson(_))),
             "should reject token with excessive `aud` claim array size during deserialization"
         );
 
-        // Also verify parse_insecure rejects it early
         let result_insecure = JwtSvid::parse_insecure(&oversized_token);
         assert!(
             matches!(result_insecure, Err(JwtSvidError::InvalidJson(_))),
             "parse_insecure should reject oversized `aud` claim during deserialization"
         );
 
-        // Verify that large expected_audience arrays from caller are still accepted (not rejected due to size)
-        // Create a token with an audience that matches one in the large expected_audience list
         let matching_audience = "expected50".to_string();
         let matching_token_audiences = vec![matching_audience];
         let matching_token = generate_token(
@@ -2805,7 +2652,6 @@ mod test {
             &encoding_key,
         );
 
-        // Large expected_audience parameter should not cause rejection - validation should succeed
         let large_expected_audiences: Vec<String> =
             (0..100).map(|i| format!("expected{i}")).collect();
         let result =
@@ -2824,18 +2670,13 @@ mod test {
         bundle_source
     }
 
-    /// Algorithm-confusion: a symmetric `HS256` token must never be accepted
-    /// against an asymmetric (EC) bundle key, even when the attacker uses the
-    /// public key bytes as the HMAC secret (the classic JWT alg-confusion attack).
-    ///
-    /// `HS256` is not part of the SPIFFE JWT-SVID profile, so it is rejected
-    /// outright before any bundle lookup or signature verification.
+    /// Algorithm confusion: an `HS256` token must never be accepted against an asymmetric bundle
+    /// key, even when the attacker uses the public key bytes as the HMAC secret.
     #[test]
     fn parse_and_validate_rejects_hs256_token_against_asymmetric_bundle() {
         let kid = "k1";
         let (authority, _ec_key) = new_es256_authority_and_encoding_key(kid);
 
-        // Forge an HS256 token whose HMAC secret is the bundle's public JWK bytes.
         let hs_token = generate_token(
             vec!["audience".to_owned()],
             "spiffe://example.org/service".to_string(),
@@ -2856,14 +2697,11 @@ mod test {
         );
     }
 
-    /// Key-family mismatch: an `ES256` token referencing a `kid` whose bundle
-    /// authority is an RSA key must fail. The declared algorithm comes from the
-    /// token header; verification must not silently succeed across key families.
+    /// The algorithm comes from the token's header, so it must not select a key of another family.
     #[test]
     fn parse_and_validate_rejects_ec_token_against_rsa_bundle_key() {
         let kid = "rsa-mismatch-kid";
 
-        // Genuine ES256 token (header alg = ES256).
         let (_ec_authority, encoding_key) = new_es256_authority_and_encoding_key(kid);
         let token = generate_token(
             vec!["audience".to_owned()],
@@ -2875,7 +2713,7 @@ mod test {
             &encoding_key,
         );
 
-        // Bundle authority under the same kid is an RSA public key (RFC 7517 A.1).
+        // The RSA public key of RFC 7517 A.1.
         let rsa_jwk = format!(
             r#"{{"kty":"RSA","kid":"{kid}","use":"jwt-svid","alg":"RS256","e":"AQAB","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw"}}"#
         );
@@ -2897,14 +2735,11 @@ mod test {
         );
     }
 
-    /// A symmetric `oct` JWK present in the bundle must not create an acceptance
-    /// path for an asymmetric (`ES256`) token. Even if such a key is configured
-    /// under the token's `kid`, verification must fail.
+    /// A symmetric `oct` JWK under the token's `kid` must not make an `ES256` token acceptable.
     #[test]
     fn parse_and_validate_rejects_asymmetric_token_against_symmetric_oct_bundle_key() {
         let kid = "oct-kid";
 
-        // Genuine ES256 token.
         let (_ec_authority, encoding_key) = new_es256_authority_and_encoding_key(kid);
         let token = generate_token(
             vec!["audience".to_owned()],
@@ -2916,7 +2751,6 @@ mod test {
             &encoding_key,
         );
 
-        // Bundle authority under the same kid is a symmetric `oct` key.
         let oct_jwk = format!(
             r#"{{"kty":"oct","kid":"{kid}","k":"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"}}"#
         );
