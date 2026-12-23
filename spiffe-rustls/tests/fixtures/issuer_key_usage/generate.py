@@ -126,8 +126,7 @@ root, root_b, issuer, upper_a, upper_b, leaf = map(key,
 issue("root", "root", root, "root", root)
 issue("root-b", "root-b", root_b, "root-b", root_b)
 # Variants of root with the same subject and key, so every issuer-* variant and
-# leaf-direct chain to them. Only root-missing-ku and the root-pathlen* variants
-# may anchor a path.
+# leaf-direct chain to them. The README says which may anchor a path.
 root_variants = {
     "expired": dict(end=datetime(2029, 1, 1, tzinfo=timezone.utc)),
     "not-yet-valid": dict(start=datetime(2031, 1, 1, tzinfo=timezone.utc)),
@@ -140,18 +139,17 @@ root_variants = {
         constraints=x509.NameConstraints(None, [x509.DNSName("blocked.example")])),
     "digital-signature": dict(ku=b"\x03\x02\x07\x80"),
     # KeyUsage with no bits, or keyCertSign and cRLSign with a non-minimal
-    # unused-bits count. Go accepts both as a root; the anchor rule does not.
+    # unused-bits count. The anchor rule rejects both.
     "empty-ku": dict(ku=b"\x03\x01\x00"),
     "nonminimal-ku": dict(ku=b"\x03\x02\x00\x06"),
     "missing-ku": dict(ku=None),
     # pathLenConstraint 1 anchors leaf <- issuer-good but not a path with two
-    # intermediates; 0 anchors only leaf-direct. Go applies a root's path
-    # length, and so do the verifiers.
+    # intermediates; 0 anchors only leaf-direct.
     "pathlen": dict(path_length=1),
     "pathlen0": dict(path_length=0),
     "pathlen2": dict(path_length=2),
-    # pathLenConstraint 2**32, which Go reads and x509-parser does not: the
-    # authority is skipped.
+    # pathLenConstraint 2**32, which x509-parser cannot read: the authority is
+    # skipped.
     "pathlen-unreadable": dict(bc=b"\x30\x0a\x01\x01\xff\x02\x05\x01\x00\x00\x00\x00"),
 }
 for label, options in root_variants.items():

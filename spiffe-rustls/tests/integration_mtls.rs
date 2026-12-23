@@ -113,14 +113,12 @@ async fn run_case(
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
-    // Server: accept exactly one connection and report whether TLS accept succeeded.
     let server_task = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await?;
         let res = acceptor.accept(tcp).await;
         res.map(|_| ())
     });
 
-    // Client: connect + TLS connect and capture result.
     let tcp = TcpStream::connect(addr).await?;
     let server_name = ServerName::try_from("example.org")?;
     let client_res = connector.connect(server_name, tcp).await;

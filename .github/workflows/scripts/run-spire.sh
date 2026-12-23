@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Constants
 # CONTRIBUTING.md names the folder this version unpacks into.
 spire_version="1.16.0"
 spire_folder="spire-${spire_version}"
@@ -106,10 +105,9 @@ wait_for_workload_api() {
   local log_file="$3"
   local attempts="${4:-60}"
 
-  # 1) Wait for socket file
   wait_for_socket "${workload_socket_path}" "${description} (workload socket)" "${log_file}" "${attempts}"
 
-  # 2) Confirm Workload API is actually serving
+  # The socket file can exist before the agent serves the Workload API.
   for _ in $(seq 1 "${attempts}"); do
     echo "Testing spire-agent api fetch..."
     if bin/spire-agent api fetch x509 -socketPath "${workload_socket_path}" >/dev/null 2>&1; then
@@ -380,7 +378,6 @@ bin/spire-server bundle set \
   -id spiffe://example-federated.org \
   -path example-federated.org.bundle
 
-# Ingest bundle into the federate server
 bin/spire-server bundle set \
   -socketPath "${spire_server_federated_socket_path}" \
   -format spiffe \
@@ -441,7 +438,6 @@ cut -d ' ' -f 2 token_primary > token_primary_stripped
 echo "Starting primary SPIRE Agent"
 bin/spire-agent run -config conf/agent/agent.conf -joinToken "$(< token_primary_stripped)" > "${spire_agent_log_file}" 2>&1 &
 
-# Readiness: wait on Workload API (socket + fetch).
 wait_for_workload_api "${spire_agent_workload_socket_path}" "SPIRE Agent" "${spire_agent_log_file}"
 
 # --------------------------------

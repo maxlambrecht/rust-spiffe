@@ -1,7 +1,5 @@
-# Check the union of every workspace feature, including both JWT verification
-# backends and both rustls crypto providers. Cargo features are additive, so
-# this graph contains the dependencies of every feature lane in the Makefile.
-# Without it, cargo-deny skips dependencies that no default feature enables.
+# Without this, cargo-deny skips dependencies that no default feature enables.
+# Features are additive, so this graph covers every feature lane in the Makefile.
 [graph]
 all-features = true
 
@@ -23,8 +21,7 @@ allow = [
 ]
 
 [bans]
-# Duplicate versions are sometimes unavoidable in a feature-rich Rust graph;
-# keep them visible without turning routine ecosystem transitions into failures.
+# Duplicate versions are sometimes unavoidable, so report them without failing.
 multiple-versions = "warn"
 wildcards = "deny"
 # Private workspace tools/examples use path-only dependencies. Published crates

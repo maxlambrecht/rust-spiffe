@@ -1,4 +1,4 @@
-//! Public-consumer regressions for SPIRE protobuf credential.
+//! `Debug` output of the public SPIRE protobuf messages prints no credentials.
 
 #![allow(unused_crate_dependencies, reason = "used in the library target")]
 
@@ -118,7 +118,7 @@ mod tests {
                     !output.contains(segment) && !output.contains(&format!("{segment:?}")),
                     "{context}: token segment disclosed"
                 );
-                // Also check the recognizable prefix when quotes/newlines are escaped.
+                // An escaped quote or newline changes the rest of the segment.
                 let prefix = segment.split(['"', '\n', '\\']).next().unwrap_or(segment);
                 assert!(
                     !output.contains(prefix),
@@ -518,8 +518,8 @@ mod tests {
 
     #[test]
     fn credential_wire_bytes_and_public_fields_are_unchanged() {
-        // Struct literals above and typed field borrows below are external-consumer
-        // checks for the existing public paths, construction syntax and field types.
+        // The struct literals above and the typed borrows below pin the public paths and
+        // field types.
         let ascii = x509(ASCII_KEY, "/first");
         let _: &Option<types::X509svid> = &ascii.x509_svid;
         let _: &Bytes = &ascii.x509_svid_key;

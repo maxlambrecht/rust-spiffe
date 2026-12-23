@@ -1,11 +1,9 @@
 //! Offline JWT-SVID verification through a caller-supplied
 //! [`JwtSignatureVerifier`], with no signature backend compiled in.
 //!
-//! Uses only spiffe's public API, the way an out-of-tree embedder would. A
-//! stub verifier observes the policy the crate enforces around the signature
-//! check, and a real OpenSSL-backed verifier (the shape of a FIPS deployment's
-//! system module) runs the check end to end. The last test additionally pins
-//! `parse_and_validate`'s behavior in the `jwt-verify`-without-backend lane.
+//! Uses only spiffe's public API, as an application would. A stub verifier observes
+//! the policy that the crate enforces around the signature check, and an OpenSSL
+//! verifier runs the check end to end.
 //!
 //! [`JwtSignatureVerifier`]: spiffe::svid::jwt::JwtSignatureVerifier
 
@@ -137,13 +135,9 @@ mod tests {
         padded
     }
 
-    /// An unsigned token: the signature segment is a correctly sized dummy,
-    /// which only a stub verifier (or a policy failure before the signature
-    /// check) tolerates.
+    /// A token whose signature is 64 zero bytes: the ES256 length, so that the token
+    /// passes the signature length check and reaches the verifier.
     fn unsigned_token(header: &str, claims: &str) -> String {
-        // The signature segment decodes to exactly 64 zero bytes, the ES256
-        // length the shared signature-length check requires, so these tokens
-        // reach the verifier instead of failing that check.
         format!(
             "{}.{}.{}",
             b64(header.as_bytes()),
@@ -215,9 +209,8 @@ mod tests {
 
     // --------------------------------------------------------- OpenSSL backend
 
-    /// A real verifier implementation: parses the authority JWK, rebuilds the
-    /// public key, and checks the compact JWS with OpenSSL, the way an embedder
-    /// routing signatures through the system module would.
+    /// Checks signatures with OpenSSL, as an application that has to use its system's
+    /// crypto module (for example in a FIPS deployment) would.
     struct OpenSslVerifier;
 
     impl OpenSslVerifier {
@@ -563,10 +556,8 @@ mod tests {
             ),
             Err(JwtSvidError::AuthorityCurveMismatch(_))
         ));
-        // An RSA authority with exponent 1: the shared exponent policy rejects
-        // the key component. Exponent 1 makes every signature trivially
-        // forgeable, and a raw-OpenSSL verifier would otherwise accept
-        // forgeries under such a key.
+        // An RSA authority with exponent 1, under which every signature is trivially
+        // forgeable. The crate rejects it, because the OpenSSL verifier wouldn't.
         let key = Rsa::generate(2048).unwrap();
         let jwk = serde_json::json!({"kid":"k1", "kty":"RSA",
             "n":b64(&key.n().to_vec()), "e":b64(&[1])});

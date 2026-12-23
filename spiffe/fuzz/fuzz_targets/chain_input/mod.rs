@@ -4,8 +4,8 @@
 //! `seed_corpus.py`, which writes inputs in this format.
 //!
 //! Byte 0 holds flags: bit 0 selects fuzzed bundle authorities, bits 1-2 are a
-//! selector each target interprets (see [`ChainInput::selector`]). The remaining bytes are items, each
-//! starting with a tag whose low two bits select its kind:
+//! selector each target interprets (see [`ChainInput::selector`]). The remaining
+//! bytes are items, each starting with a tag whose low two bits select its kind:
 //!
 //! - `0`: raw certificate. A 2-byte big-endian length, then that many bytes
 //!   (fewer at the end of the input).

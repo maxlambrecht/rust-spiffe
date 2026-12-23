@@ -1,8 +1,7 @@
 # Contributing to Rust SPIFFE Libraries
 
-Thank you for your interest in contributing to the Rust SPIFFE libraries!
-
-This project values clear APIs, disciplined changes, and a low-noise contribution process.
+Thanks for contributing! This project values clear APIs, disciplined changes and a
+low-noise contribution process.
 
 ---
 
@@ -148,9 +147,6 @@ Fuzz targets live in two `cargo-fuzz` crates that are not published:
 - `spiffe-rustls/fuzz/`: the server and client certificate verifiers on fuzzed
   peer chains, cross-checked against `verify_chain`.
 
-Fuzzing is used to harden parsing against malformed or adversarial inputs and
-to enforce core invariants such as round-trip stability and API consistency.
-
 Targets that need crate internals reach them through a `fuzzing` module that
 only exists under `--cfg fuzzing`, which `cargo fuzz` sets. It is not public
 API. The chain targets share an input format, documented in
@@ -180,51 +176,44 @@ python3 spiffe/fuzz/seed_corpus.py
 cd spiffe/fuzz && cargo +nightly fuzz run fuzz_verify_chain -- -max_total_time=1200 -max_len=8192
 ```
 
-Fuzz tests are not required for every pull request, but contributors touching
-parsing, validation, or security-sensitive code are encouraged to run them
-locally.
-
-The scheduled fuzz workflow builds every target and performs short bounded smoke
-runs. Longer campaigns remain a local maintainer task; set `FUZZ_SECONDS` to
-increase the duration.
+Fuzzing isn't required for every pull request, but if you change parsing, validation
+or security-sensitive code, you're encouraged to run the targets locally. The scheduled
+fuzz workflow builds every target and runs each one only briefly. Longer campaigns are a
+local maintainer task: set `FUZZ_SECONDS` to increase the duration.
 
 ---
 
 ## Pull Request Process
 
 1. **Fork and branch**: Create a feature branch from `main`
-2. **Make changes**: Follow code style guidelines
-3. **Test**: Ensure all tests pass (`make all`, or `make ci` for the CI checks). For
-   documentation changes, run `make doc-check`, `make doc-test`, `make doc-links` and
+2. **Make changes**: Follow the [code style](#code-style)
+3. **Test**: Run `make all`, which includes the formatting and lint checks. Then run
+   `make msrv`. Or run `make ci` for the [CI checks](#ci-and-policy-checks), which include
+   the MSRV. The [integration tests](#integration-tests) also have to pass, if they apply.
+   For documentation changes, run `make doc-check`, `make doc-test`, `make doc-links` and
    `make doc-examples`
 4. **Document**: Update README/docs if needed. Add an entry to the crate's
    `CHANGELOG.md` if its users can observe the change after upgrading
 5. **Submit**: Open a PR and fill in the
-   [template](.github/PULL_REQUEST_TEMPLATE.md)
+   [template](.github/PULL_REQUEST_TEMPLATE.md). Call out any change that is breaking
+   under the [stability policy](STABILITY.md#beyond-cargos-semver-rules)
 
 Reviews are done on a best-effort basis. Please allow time for feedback.
 
-### PR Checklist
-
-* [ ] Code follows style guidelines (`make fmt-check`, `make lint`)
-* [ ] All tests pass (`make all`)
-* [ ] MSRV compatibility verified (`make msrv` or `make ci`)
-* [ ] Integration tests pass (if applicable)
-* [ ] Documentation updated (if needed)
-* [ ] CHANGELOG updated (if applicable)
-* [ ] Breaking changes called out under the [stability policy](STABILITY.md#beyond-cargos-semver-rules) (if any)
-
 ### Compatibility
 
-Changes follow the [stability and versioning policy](STABILITY.md). New APIs and
-features ship in compatible releases. A breaking change waits for the next scheduled
-breaking release; say so in the PR. Where an API is replaced, add the replacement first
-and mark the old item `#[deprecated(since = "<version>", note = "...")]`; it can be
-removed six months later at the earliest. Two kinds of change can ship in a compatible
-release even though they make input fail: a security fix, and rejecting input the
-SPIFFE specifications forbid. List them under `Security` or `Fixed` with what now
-fails. Don't add a public dependency on a pre-1.0 crate outside a breaking release or
-an experimental feature.
+Changes follow the [stability and versioning policy](STABILITY.md):
+
+- New APIs and features ship in compatible releases. A breaking change waits for the next
+  scheduled breaking release; say so in the PR.
+- Where an API is replaced, add the replacement first and mark the old item
+  `#[deprecated(since = "<version>", note = "...")]`. It can be removed six months later
+  at the earliest.
+- Two kinds of change can ship in a compatible release even though they make input fail:
+  a security fix, and rejecting input the SPIFFE specifications forbid. List them under
+  `Security` or `Fixed` with what now fails.
+- Don't add a public dependency on a pre-1.0 crate outside a breaking release or an
+  experimental feature.
 
 ---
 
@@ -254,6 +243,8 @@ This project follows **Conventional Commits** and **Conventional Pull Requests**
 ### Commits
 
 * Commits must follow Conventional Commits.
+* Sign off every commit with `git commit -s`. Pull requests have to pass the
+  [DCO](https://developercertificate.org/) check.
 * Release commits use the format:
   `chore(release): <crate> <version>`
 
@@ -261,7 +252,7 @@ This project follows **Conventional Commits** and **Conventional Pull Requests**
 
 ## CI and Policy Checks
 
-Pull requests are checked using automated CI, including:
+CI checks pull requests, including:
 
 * Formatting and linting, including `xtask`, the gRPC examples and the fuzz
   targets (`make lint`, `make fuzz-check`)
@@ -276,17 +267,13 @@ Pull requests are checked using automated CI, including:
 * Dependency, license, and source policy checks (`cargo-deny`)
 
 `make ci` runs these checks locally, with the full feature matrix where CI uses
-reduced test lanes. It leaves out `make loom`, `make fuzz-check` and
-`make examples`, which CI runs on their own: `loom` and `examples` in their own
-jobs, and `fuzz-check` in the lint job. It doesn't run the example pairs either.
-`make ci` also needs the
-[integration test setup](#integration-tests), the Rust 1.88 toolchain, `cargo-audit`
-and `cargo-deny`.
+reduced test lanes. It leaves out `make loom`, `make fuzz-check`, `make examples` and
+the example pairs. It needs the [integration test setup](#integration-tests), the Rust
+1.88 toolchain, `cargo-audit` and `cargo-deny`.
 
-Release checks additionally validate package contents and public API
-compatibility with `cargo-semver-checks`. They intentionally run at release time
-rather than on every pull request because registry/tool availability failures
-are not source regressions.
+Release checks also validate package contents, and public API compatibility with
+`cargo-semver-checks`. They run only at release time, because they can fail when the
+registry or a tool is unavailable, without a source regression.
 
 CI runs `make secret-inventory codegen-check`; run both after changing a
 `.proto` file, the `spire-api-sdk` submodule, `xtask` or a generator

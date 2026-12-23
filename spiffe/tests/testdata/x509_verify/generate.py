@@ -151,7 +151,7 @@ root_a, int_a, root_b, int_b, leaf, int_a2 = map(ed25519, [
 # Trust domain example.org: root-a -> intermediate-a.
 issue("root-a", "example.org root", root_a, "example.org root", root_a, ca=True)
 # Variants of root-a with the same subject and key, so intermediate-a and
-# leaf-direct chain to any of them. Only root-a-no-ku may anchor a path.
+# leaf-direct chain to any of them. The README says which may anchor a path.
 ROOT_A = ("example.org root", root_a, "example.org root", root_a)
 issue("root-a-expired", *ROOT_A, ca=True, end=datetime(2029, 1, 1, tzinfo=timezone.utc))
 issue("root-a-not-yet-valid", *ROOT_A, ca=True,
@@ -161,17 +161,15 @@ issue("root-a-no-bc", *ROOT_A, ca=True, bc=False)
 # cA TRUE encoded as the BER BOOLEAN 0x01 instead of the DER 0xff.
 issue("root-a-ber-ca", *ROOT_A, ca=True, bc=b"\x30\x03\x01\x01\x01")
 # KeyUsage present with no bits, or keyCertSign and cRLSign with a non-minimal
-# unused-bits count. Go accepts both as a root; the anchor rule does not.
+# unused-bits count. The anchor rule rejects both.
 issue("root-a-empty-ku", *ROOT_A, ca=True, ku=b"\x03\x01\x00")
 issue("root-a-nonminimal-ku", *ROOT_A, ca=True, ku=b"\x03\x02\x00\x06")
 # pathLenConstraint 1 anchors leaf <- intermediate-a but not leaf-below-a2 <-
-# intermediate-a2 <- intermediate-a; 0 anchors only leaf-direct. Go applies a
-# root's path length, and so does verify_chain.
+# intermediate-a2 <- intermediate-a; 0 anchors only leaf-direct.
 issue("root-a-pathlen", *ROOT_A, ca=True, path_length=1)
 issue("root-a-pathlen0", *ROOT_A, ca=True, path_length=0)
 issue("root-a-pathlen2", *ROOT_A, ca=True, path_length=2)
-# pathLenConstraint 2**32, which Go reads and x509-parser does not: the
-# authority is skipped.
+# pathLenConstraint 2**32, which x509-parser cannot read: the authority is skipped.
 issue("root-a-pathlen-unreadable", *ROOT_A, ca=True,
       bc=b"\x30\x0a\x01\x01\xff\x02\x05\x01\x00\x00\x00\x00")
 # The subject of root-a with another key, as during a rotation that keeps the

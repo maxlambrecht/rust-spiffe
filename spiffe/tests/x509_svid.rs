@@ -49,7 +49,7 @@ mod x509_svid_tests {
 
     #[test]
     fn test_x509_svid_parse_from_single_der() {
-        // the cert has a DNS, besides the URI SAN.
+        // The certificate has a DNS SAN besides the URI SAN.
         let cert_bytes: &[u8] = include_bytes!("testdata/svid/x509/svid-with-dns.der");
         let key_bytes: &[u8] = include_bytes!("testdata/svid/x509/svid-with-dns-key.der");
 
@@ -99,22 +99,16 @@ mod x509_svid_tests {
         assert_forwards_without_repeating(&error);
     }
 
-    /// Security test: `Certificate::try_from` must reject DER bytes that contain
-    /// trailing garbage after a valid certificate.  Before the fix,
-    /// `parse_der_encoded_bytes_as_x509_certificate` silently discarded the
-    /// remaining bytes, allowing `as_bytes()` to return more data than the
-    /// actual DER certificate.
+    /// The DER parser returns the bytes after the certificate instead of failing. If
+    /// they were ignored, `as_bytes()` would return more than the certificate.
     #[test]
     fn test_certificate_rejects_trailing_bytes() {
         use spiffe::cert::Certificate;
 
-        // Use a known single-certificate DER file.
         let valid_cert: &[u8] = include_bytes!("testdata/svid/x509/svid-with-dns.der");
 
-        // Sanity: the valid single certificate should be accepted.
         Certificate::try_from(valid_cert).expect("valid single cert should parse");
 
-        // Append garbage bytes after the valid certificate.
         let mut with_trailing = valid_cert.to_vec();
         with_trailing.extend_from_slice(b"\x00\x01\x02\x03");
 
@@ -459,14 +453,8 @@ mod x509_svid_tests {
         openssl::pkey::PKey::private_key_from_der(x509_svid.private_key().as_ref()).unwrap();
     }
 
-    /// Regression test for issue #147: X.509-SVID with an empty Subject Name (0-element `RDNSequence`).
-    ///
-    /// Historically, certificates whose Subject is present but empty triggered ASN.1 decoding
-    /// failures in some parsing paths, resulting in errors such as:
-    /// `InvalidX509Svid(Certificate(ChainDecode(EmptyBuffer)))`.
-    ///
-    /// This test ensures that `X509Svid::parse_from_der` continues to accept such certificates
-    /// and that the SPIFFE ID and associated key material remain usable.
+    /// Regression test for issue #147: an X.509-SVID with an empty Subject (an
+    /// `RDNSequence` with no elements) failed to parse.
     #[test]
     fn test_x509_svid_with_empty_subject_name_sequence() {
         let cert_bytes: &[u8] = include_bytes!("testdata/svid/x509/empty-subject-name.der");
@@ -488,12 +476,10 @@ mod x509_svid_tests {
             "private key mismatch"
         );
 
-        // SPIFFE ID extraction must work.
         let expected = SpiffeId::from_str("spiffe://example.org/test-empty-subject")
             .expect("test SPIFFE ID must be valid");
         assert_eq!(x509_svid.spiffe_id(), &expected, "SPIFFE ID mismatch");
 
-        // Interop sanity checks
         for cert in x509_svid.cert_chain() {
             openssl::x509::X509::from_der(cert.as_ref())
                 .expect("OpenSSL should parse certificate DER");
@@ -501,15 +487,11 @@ mod x509_svid_tests {
         openssl::pkey::PKey::private_key_from_der(x509_svid.private_key().as_ref())
             .expect("OpenSSL should parse private key DER");
     }
-    /// Security test: Certificate chain length must be bounded to prevent `DoS` attacks.
-    ///
-    /// This test verifies that `X509Svid::parse_from_der` rejects certificate chains
-    /// exceeding `MAX_CERT_CHAIN_LENGTH` (16 certificates), preventing resource exhaustion.
+    /// `MAX_CERT_CHAIN_LENGTH` keeps a long chain from exhausting resources.
     #[test]
     fn test_certificate_chain_length_limit() {
         use spiffe::cert::error::CertificateError;
 
-        // Build a chain exceeding MAX_CERT_CHAIN_LENGTH by concatenating the test certificate chain.
         let cert_chain: &[u8] = include_bytes!("testdata/svid/x509/1-svid-chain.der");
         let key_bytes: &[u8] = include_bytes!("testdata/svid/x509/1-key.der");
 
@@ -530,18 +512,13 @@ mod x509_svid_tests {
         );
     }
 
-    // --- Helpers for extension corruption tests ---
-
     /// DER-encoded OID for `BasicConstraints` (2.5.29.19).
     const OID_BASIC_CONSTRAINTS_DER: &[u8] = b"\x06\x03\x55\x1d\x13";
     /// DER-encoded OID for `KeyUsage` (2.5.29.15).
     const OID_KEY_USAGE_DER: &[u8] = b"\x06\x03\x55\x1d\x0f";
 
-    /// Corrupts the content of an X.509 extension identified by its DER-encoded OID.
-    ///
-    /// Finds the first occurrence of `oid_der` in `der`, then replaces the associated
-    /// OCTET STRING content with invalid bytes. This produces a certificate where the
-    /// extension OID is present but the value cannot be parsed.
+    /// Overwrites the value of the first extension with this OID, so that the extension
+    /// is present but can't be parsed.
     #[expect(
         clippy::indexing_slicing,
         clippy::expect_used,
@@ -556,23 +533,21 @@ mod x509_svid_tests {
 
         let mut pos = oid_pos + oid_der.len();
 
-        // Skip optional BOOLEAN (critical flag): tag=0x01, length=0x01, value
+        // The optional `critical` BOOLEAN: tag, length and value.
         if pos < der.len() && der[pos] == 0x01 {
             pos += 3;
         }
 
-        // Expect OCTET STRING tag (0x04)
         assert_eq!(
             der[pos], 0x04,
             "expected OCTET STRING tag after extension OID"
         );
         pos += 1;
 
-        // Read single-byte length (sufficient for test extension values)
+        // A one-byte length is enough for these extensions.
         let content_len = der[pos] as usize;
         pos += 1;
 
-        // Replace content with invalid bytes
         for byte in &mut result[pos..pos + content_len] {
             *byte = 0xFF;
         }
@@ -580,8 +555,7 @@ mod x509_svid_tests {
         result
     }
 
-    /// Splits a concatenated DER certificate chain into individual certificates
-    /// by parsing the outer SEQUENCE tag and length of each certificate.
+    /// Splits a concatenated DER certificate chain into its certificates.
     #[expect(
         clippy::indexing_slicing,
         clippy::missing_asserts_for_indexing,
@@ -668,12 +642,8 @@ mod x509_svid_tests {
         }
     }
 
-    // --- Unparseable extension tests ---
-    //
-    // These tests verify that certificates with malformed (present but unparseable)
-    // BasicConstraints or KeyUsage extensions are rejected with the dedicated
-    // `UnparseableExtension` error, preventing validation bypass via malformed
-    // extensions.
+    // An extension that is present but malformed must not count as absent, which would
+    // bypass its validation. `UnparseableExtension` reports it.
 
     #[test]
     fn test_leaf_unparseable_basic_constraints() {
@@ -718,7 +688,6 @@ mod x509_svid_tests {
         let leaf = certs.next().unwrap();
         let signing = certs.next().unwrap();
 
-        // Corrupt BasicConstraints in the signing certificate only
         let corrupted_signing = corrupt_extension_value(&signing, OID_BASIC_CONSTRAINTS_DER);
         let mut corrupted_chain = leaf;
         corrupted_chain.extend_from_slice(&corrupted_signing);
@@ -743,7 +712,6 @@ mod x509_svid_tests {
         let leaf = certs.next().unwrap();
         let signing = certs.next().unwrap();
 
-        // Corrupt KeyUsage in the signing certificate only
         let corrupted_signing = corrupt_extension_value(&signing, OID_KEY_USAGE_DER);
         let mut corrupted_chain = leaf;
         corrupted_chain.extend_from_slice(&corrupted_signing);
@@ -802,7 +770,6 @@ mod x509_svid_tests {
 
         builder.set_pubkey(&pkey).unwrap();
 
-        // For leaf SVIDs, CA must be false.
         let basic_constraints = BasicConstraints::new().critical().build().unwrap();
         builder.append_extension(basic_constraints).unwrap();
 

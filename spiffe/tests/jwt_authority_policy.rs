@@ -486,8 +486,8 @@ mod tests {
                     "accepted exponent {exponent:?}"
                 );
             }
-            // The odd upper bound 2^33 - 1 passes the exponent policy (the
-            // signature then fails: the authority key was replaced).
+            // The upper bound 2^33 - 1 passes the exponent policy. The signature
+            // fails, because the authority's key was replaced.
             let mut jwk = row.jwk.clone();
             jwk["e"] = json!(Base64UrlUnpadded::encode_string(&[
                 0x01, 0xFF, 0xFF, 0xFF, 0xFF
@@ -501,8 +501,7 @@ mod tests {
                 ),
                 "2^33 - 1 must pass the exponent policy"
             );
-            // An even modulus is not an RSA modulus. It is an invalid key
-            // component under the shared policy, at full strength.
+            // An even modulus is not an RSA modulus.
             let mut n = Base64UrlUnpadded::decode_vec(row.jwk["n"].as_str().unwrap()).unwrap();
             *n.last_mut().unwrap() &= 0xFE;
             let mut jwk = row.jwk.clone();
@@ -576,10 +575,9 @@ mod tests {
         }
     }
 
-    /// The corpus through `parse_and_validate_with_verifier`, with no
-    /// signature backend compiled in: a counting stub stands in for the
-    /// embedder's verifier, so these tests observe which rows reach the
-    /// signature check and what the shared policy has already rejected.
+    /// The corpus through `parse_and_validate_with_verifier`, without a signature
+    /// backend. A counting stub shows which rows reach the signature check and which
+    /// the policy has already rejected.
     #[cfg(feature = "jwt-verify")]
     mod verifier_path {
         use super::*;
@@ -679,9 +677,8 @@ mod tests {
                 let result = verify(&row, &row.jwk, &stub);
                 assert_eq!(stub.calls.get(), 1, "{}", row.name);
                 match row.name.as_str() {
-                    // The stub accepted, so the token stands as far as
-                    // parse_and_validate_with_verifier is concerned: the
-                    // signature decision belongs to the verifier.
+                    // The signature decision belongs to the verifier, and the stub
+                    // accepted.
                     "control_wrong_signature" => {
                         assert!(result.is_ok(), "{}: {result:?}", row.name);
                     }
@@ -723,8 +720,7 @@ mod tests {
                     assert_eq!(stub.calls.get(), 0, "invalid {field} reached the verifier");
                 }
             }
-            // Exponent values outside the shared policy are invalid key
-            // components before any verifier runs.
+            // Exponents outside the policy are rejected before any verifier runs.
             for exponent in [
                 vec![2],                // even
                 vec![4],                // even, within the permitted numeric range

@@ -5,10 +5,9 @@ Models of the TLS material revision gate: `X509Source` publication,
 invariants, and the places the model diverges from production are in
 [`docs/design/concurrency-model-checking.md`](../docs/design/concurrency-model-checking.md).
 
-These tests run an abstract protocol under Loom. Production `X509Source`,
-`MaterialWatcher`, `arc_swap`, and Tokio are not executed. `spiffe-loom-models`
-is an unpublished crate with its own workspace and `Cargo.lock`, outside the
-root workspace and its dependency audits.
+These tests run an abstract protocol under Loom, not production code, `arc_swap`
+or Tokio. `spiffe-loom-models` is an unpublished crate with its own workspace and
+`Cargo.lock`, outside the root workspace and its dependency audits.
 
 ## Running
 
@@ -121,7 +120,9 @@ A new variant needs all of these:
 - an entry in `LOOM_VARIANTS` in `make/loom.mk`.
 
 A new assertion needs a defect that fails it for the expected reason. Where
-that cannot be done, as with S2, say why in the design document.
+that cannot be done, as with
+[S2](../docs/design/concurrency-model-checking.md#what-is-checked), say why in the
+design document.
 
 Change a canonical count only with a reviewed model change. The count catches
 an added or removed schedule point. It is a drift canary, not the completeness
@@ -133,29 +134,13 @@ model in the same pull request, or explain there why the model is unaffected.
 
 ## Assumptions
 
-`ArcSwap::load_full` and `store` are taken to be linearizable. Tokio `watch`
-`changed` is taken to complete while the receiver has an unseen version,
-including one sent after `subscribe` and before the call. Several sends can
-coalesce into one completion, so a subscriber can skip intermediate versions.
-The model does not check either crate.
-
-Only the supervisor publishes source state, so revisions are unique and
-increase by construction. Only the watcher publishes material. Production
-handshakes also convert and publish a revision the watcher hasn't reached, and
-the model doesn't cover that yet; see
-[Acquisition](../docs/design/concurrency-model-checking.md#acquisition).
 A run covers three revisions, two overlapping acquisitions, and the configured
-preemption bound.
+preemption bound. The model takes the guarantees of `ArcSwap` and Tokio's `watch`
+as given, and checks neither crate. It doesn't cover material that production
+handshakes publish, terminal policy and source closure, expiry, conversion errors,
+several watchers, verifier caches, or `JwtSource`.
 
-The model does not check that one observation's revision and material come from
-the same snapshot. `variant-torn-revision-first` mixes two snapshots and passes,
-because the assertions apply to what acquisition returns.
-
-Left out: terminal policy and source closure, expiry, conversion errors,
-several watchers, verifier caches, and `JwtSource`. Production
-`spawn_watching` returns an error when the initial conversion fails, and no
-`TlsStatus` is created. The model publishes `Blocked` and keeps going.
-
-S2, the withdrawal check, stays in the assertions. No single planted defect
-makes it fail: conversion to `Blocked`, the revision gate, and the permission
-check each refuse a withdrawn revision on their own.
+The design document lists the assumptions and the differences from production in
+[The model](../docs/design/concurrency-model-checking.md#the-model), and the
+properties that the assertions don't check in
+[What is checked](../docs/design/concurrency-model-checking.md#what-is-checked).

@@ -115,7 +115,7 @@ mod protobuf_debug;
 
 pub mod agent;
 
-/// Selector types used by SPIRE APIs.
+/// Selectors, which describe a workload to the agent.
 pub mod selectors;
 
 /// Common re-exports.

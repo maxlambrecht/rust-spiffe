@@ -27,7 +27,7 @@ any variant, independently of that variant's KU eligibility or higher path.
 | `root-v1.der`, `root-v2.der`                                  | `root` re-signed as version 1 (eligible) or version 2, without extensions                         |
 | `root-empty-ku.der`, `root-nonminimal-ku.der`                 | `root` subject and key, KU `03 01 00` (no bits) or `03 02 00 06` (non-minimal)                    |
 | `root-pathlen.der`, `root-pathlen0.der`                       | `root` subject and key, pathLenConstraint=1 or 0 (anchors at most that many intermediates)        |
-| `root-pathlen2.der`                                           | `root` subject and key, pathLenConstraint=2                                                       |
+| `root-pathlen2.der`                                           | `root` subject and key, pathLenConstraint=2 (eligible)                                            |
 | `root-pathlen-unreadable.der`                                 | `root` subject and key, pathLenConstraint=2^32, which x509-parser cannot read (ineligible)        |
 | `root-rekeyed.der`                                            | `root` subject with another key, as in a rotation that keeps the subject                          |
 | `issuer-self-issued.der`, `leaf-below-self-issued.der`       | Self-issued issuer (another key, signed by issuer-good's key) and a leaf it issued                |
@@ -75,12 +75,8 @@ Tests are in `src/verifier/issuer_key_usage_tests.rs` and its nested
 `leaf_basic_constraints_tests.rs`, `trust_anchor_tests.rs` and
 `verify_chain_parity_tests.rs` modules. Every `root-*` variant has the subject
 and key of `root`, so the issuer variants and `leaf-direct` chain to any of
-them. Callback cases exercise
-both actual SPIFFE verifiers. Protocol cases use those verifiers with fixed
-rustls time providers, mandatory client authentication, disabled resumption,
-and an in-memory record pump. Successful peers complete both sides of the
-handshake and exchange application data in both directions. Rejections are
-asserted on the verifier side, before authorization for invalid paths.
+them. Rejections are asserted on the verifier side, before authorization for
+invalid paths.
 
 TLS 1.3 runs normally. TLS 1.2 is exercised when explicitly enabled with
 `--features rustls/tls12`; otherwise that test's body is skipped. Run the
@@ -94,6 +90,4 @@ cargo test --locked -p spiffe-rustls --lib issuer_key_usage_tests --no-default-f
 The original verifier must succeed before issuer filtering. The 101 repeated
 bad-signature issuer candidates exhaust webpki's signature budget before the
 good alternative can be reached; filtering first would incorrectly rescue
-that originally rejected input. This control protects the original acceptance
-boundary, as well as the independent signature, validity, path length, EKU,
-name-constraint, identity, trust-domain, bundle, and authorization controls.
+that originally rejected input.

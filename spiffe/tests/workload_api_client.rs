@@ -1,4 +1,5 @@
-//! These tests requires a running SPIRE server and agent with workloads registered (see `scripts/run-spire.sh`).
+//! `WorkloadApiClient` against a running SPIRE agent, with the workloads that
+//! `.github/workflows/scripts/run-spire.sh` registers.
 
 #![allow(unused_crate_dependencies, reason = "used in the library target")]
 
@@ -174,14 +175,12 @@ mod integration_tests_workload_api_client {
 
         match svids.as_slice() {
             [first_svid, second_svid] => {
-                // Checking the first SVID
                 assert!(
                     expected_ids.contains(&first_svid.spiffe_id()),
                     "Unexpected SPIFFE ID"
                 );
                 assert_eq!(first_svid.cert_chain().len(), 1);
 
-                // Checking the second SVID
                 assert!(
                     expected_ids.contains(&second_svid.spiffe_id()),
                     "Unexpected SPIFFE ID"

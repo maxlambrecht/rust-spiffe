@@ -1,10 +1,8 @@
-//! Selectors conforming to SPIRE standards.
 use crate::pb::spire::api::types::Selector as SpiffeSelector;
 
 const K8S_TYPE: &str = "k8s";
 const UNIX_TYPE: &str = "unix";
 
-/// Converts user-defined selectors into SPIFFE selectors.
 impl From<Selector> for SpiffeSelector {
     fn from(s: Selector) -> Self {
         match s {
@@ -26,11 +24,11 @@ impl From<Selector> for SpiffeSelector {
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-/// Represents various types of SPIFFE identity selectors.
+/// A SPIRE selector: a type and a value that describe a workload.
 pub enum Selector {
-    /// Represents a SPIFFE identity selector based on Kubernetes constructs.
+    /// A selector of type `k8s`.
     K8s(K8s),
-    /// Represents a SPIFFE identity selector based on Unix system constructs such as PID, GID, and UID.
+    /// A selector of type `unix`.
     Unix(Unix),
     /// A selector given by its SPIRE type and value, such as `kind: "docker"` and
     /// `value: "label:app:web"`. They are sent as given.
@@ -45,7 +43,6 @@ pub enum Selector {
 const K8S_SA_TYPE: &str = "sa";
 const K8S_NS_TYPE: &str = "ns";
 
-/// Converts Kubernetes selectors to their string representation.
 impl From<K8s> for String {
     fn from(k: K8s) -> Self {
         match k {
@@ -57,11 +54,11 @@ impl From<K8s> for String {
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-/// Represents a SPIFFE identity selector for Kubernetes.
+/// A Kubernetes selector.
 pub enum K8s {
-    /// SPIFFE identity selector for a Kubernetes service account.
+    /// A service account name, sent as `sa:<name>`.
     ServiceAccount(String),
-    /// SPIFFE identity selector for a Kubernetes namespace.
+    /// A namespace, sent as `ns:<name>`.
     Namespace(String),
 }
 
@@ -69,7 +66,6 @@ const UNIX_PID_TYPE: &str = "pid";
 const UNIX_GID_TYPE: &str = "gid";
 const UNIX_UID_TYPE: &str = "uid";
 
-/// Converts a Unix selector into a formatted string representation.
 impl From<Unix> for String {
     fn from(value: Unix) -> Self {
         match value {
@@ -110,18 +106,15 @@ impl std::fmt::Display for UnixId {
     }
 }
 
-/// A positive Unix process identifier used in a SPIFFE selector.
+/// A process ID in `1..=u32::MAX`, for a selector.
 ///
-/// Accepts values in `1..=u32::MAX`. Requests for PID-based delegated attestation
-/// use the narrower range of
+/// Requests that name a workload by PID use the narrower range of
 /// [`DelegatePid`](crate::agent::delegated_identity::DelegatePid).
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub struct UnixPid(std::num::NonZeroU32);
 
 impl UnixPid {
-    /// Creates a selector process identifier in the `1..=u32::MAX` range.
-    ///
-    /// Returns `None` if `value` is zero.
+    /// Creates a process ID, or returns `None` if `value` is zero.
     pub const fn new(value: u32) -> Option<Self> {
         match std::num::NonZeroU32::new(value) {
             Some(value) => Some(Self(value)),
@@ -157,13 +150,13 @@ pub struct InvalidUnixPid;
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-/// Represents SPIFFE identity selectors based on Unix process-related attributes.
+/// A Unix process selector.
 pub enum Unix {
-    /// Specifies a selector for a Unix process ID (PID).
+    /// A process ID, sent as `pid:<id>`.
     Pid(UnixPid),
-    /// Specifies a selector for a Unix group ID (GID).
+    /// A group ID, sent as `gid:<id>`.
     Gid(UnixId),
-    /// Specifies a selector for a Unix user ID (UID).
+    /// A user ID, sent as `uid:<id>`.
     Uid(UnixId),
 }
 

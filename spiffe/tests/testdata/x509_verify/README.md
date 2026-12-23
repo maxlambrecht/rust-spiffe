@@ -28,7 +28,7 @@ chain to any of them as a bundle authority.
 | `root-a-v1.der`, `root-a-v2.der` | `root-a` re-signed as version 1 (eligible) or version 2, without extensions |
 | `root-a-empty-ku.der`, `root-a-nonminimal-ku.der` | `root-a` subject and key, `KeyUsage` `03 01 00` (no bits) or `03 02 00 06` (non-minimal) |
 | `root-a-pathlen.der`, `root-a-pathlen0.der` | `root-a` subject and key, `pathLenConstraint` 1 or 0 (eligible; anchors at most that many intermediates) |
-| `root-a-pathlen2.der` | `root-a` subject and key, `pathLenConstraint` 2 |
+| `root-a-pathlen2.der` | `root-a` subject and key, `pathLenConstraint` 2 (eligible) |
 | `root-a-pathlen-unreadable.der` | `root-a` subject and key, `pathLenConstraint` 2^32, which x509-parser cannot read (ineligible) |
 | `root-a-rekeyed.der` | `root-a` subject with another key, as in a rotation that keeps the subject |
 | `intermediate-a-self-issued.der`, `leaf-below-self-issued.der` | Self-issued intermediate (another key, signed by `intermediate-a`'s key) and a leaf it issued |

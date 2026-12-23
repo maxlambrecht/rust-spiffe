@@ -1,17 +1,5 @@
-//! Integration tests for `JwtSource`.
-//!
-//! These tests require a running SPIRE server and agent with workloads registered
-//! (see `scripts/run-spire.sh`).
-//!
-//! The tests cover:
-//! - Basic bundle retrieval
-//! - JWT SVID fetching
-//! - Update notifications
-//! - Custom client factories
-//! - Resource limits
-//! - Health checks
-//! - Shutdown behavior
-//! - Convenience methods
+//! `JwtSource` against a running SPIRE agent, with the workloads that
+//! `.github/workflows/scripts/run-spire.sh` registers.
 
 #![allow(unused_crate_dependencies, reason = "used in the library target")]
 
@@ -52,7 +40,6 @@ mod integration_tests_jwt_source {
         TrustDomain::new("example.org").unwrap()
     }
 
-    /// Test metrics recorder that tracks all recorded metrics.
     #[derive(Debug)]
     struct TestMetricsRecorder {
         updates: AtomicU64,
@@ -72,9 +59,6 @@ mod integration_tests_jwt_source {
         }
 
         fn record_error(&self, kind: MetricsErrorKind) {
-            // Use a blocking lock since this is called from async context
-            // and we need to avoid deadlocks. In a real implementation,
-            // we'd use async locking, but for tests this is acceptable.
             let mut errors = self.errors.blocking_lock();
             *errors.entry(kind).or_insert(0) += 1;
         }
@@ -94,7 +78,6 @@ mod integration_tests_jwt_source {
             self.updates.load(Ordering::Relaxed)
         }
 
-        /// Returns a handle to the update notification.
         fn update_notify(&self) -> Arc<tokio::sync::Notify> {
             Arc::clone(&self.update_notify)
         }
@@ -134,13 +117,11 @@ mod integration_tests_jwt_source {
     async fn test_try_bundle_for_trust_domain() {
         let source = get_source().await;
 
-        // Should succeed when source is healthy
         let bundle = source
             .try_bundle_for_trust_domain(&trust_domain())
             .expect("try_bundle_for_trust_domain() should return Some when healthy");
         assert_eq!(bundle.trust_domain().as_ref(), trust_domain().as_ref());
 
-        // After shutdown, should return None
         source.shutdown().await.unwrap();
         assert!(
             source
@@ -212,7 +193,6 @@ mod integration_tests_jwt_source {
             "If is_healthy() returns true, bundle_for_trust_domain() should succeed"
         );
 
-        // After shutdown, should be unhealthy
         source.shutdown().await.unwrap();
         assert!(
             !source.is_healthy(),
@@ -271,7 +251,6 @@ mod integration_tests_jwt_source {
     #[tokio::test]
     #[ignore = "requires running SPIFFE Workload API"]
     async fn test_resource_limits() {
-        // Test with very restrictive limits (should still work if actual values are below limits)
         let limits = ResourceLimits::new(Some(10), Some(1024 * 1024));
 
         let source = JwtSourceBuilder::new()
@@ -280,7 +259,6 @@ mod integration_tests_jwt_source {
             .await
             .unwrap();
 
-        // Should work if limits are not exceeded
         let bundle = source.bundle_for_trust_domain(&trust_domain()).unwrap();
         assert!(
             bundle.is_some(),
@@ -291,7 +269,6 @@ mod integration_tests_jwt_source {
     #[tokio::test]
     #[ignore = "requires running SPIFFE Workload API"]
     async fn test_unlimited_resource_limits() {
-        // Test with unlimited limits
         let limits = ResourceLimits::unlimited();
 
         let source = JwtSourceBuilder::new()
@@ -300,7 +277,6 @@ mod integration_tests_jwt_source {
             .await
             .unwrap();
 
-        // Should work with unlimited limits
         let bundle = source.bundle_for_trust_domain(&trust_domain()).unwrap();
         assert!(bundle.is_some(), "Should get bundle with unlimited limits");
     }
@@ -320,7 +296,6 @@ mod integration_tests_jwt_source {
                 .unwrap()
         };
 
-        // Verify the source is working and the metrics recorder is wired.
         let _bundle = source.bundle_for_trust_domain(&trust_domain()).unwrap();
 
         // Initial sync does not record an update. The post-construction reconnect may
@@ -349,13 +324,11 @@ mod integration_tests_jwt_source {
             .await
             .unwrap();
 
-        // Shutdown should complete within timeout
         let result = tokio::time::timeout(Duration::from_secs(10), source.shutdown()).await;
 
         assert!(result.is_ok(), "Shutdown should complete");
         result.unwrap().expect("Shutdown should succeed");
 
-        // After shutdown, operations should fail
         assert!(
             source.bundle_for_trust_domain(&trust_domain()).is_err(),
             "bundle_for_trust_domain() should fail after shutdown"
@@ -371,10 +344,8 @@ mod integration_tests_jwt_source {
             .await
             .unwrap();
 
-        // First shutdown
         source.shutdown().await.unwrap();
 
-        // Second shutdown should also succeed (idempotent)
         let result = source.shutdown().await;
         assert!(result.is_ok(), "Shutdown should be idempotent");
     }
@@ -388,7 +359,6 @@ mod integration_tests_jwt_source {
             .await
             .unwrap();
 
-        // Should work with custom backoff
         let bundle = source.bundle_for_trust_domain(&trust_domain()).unwrap();
         assert!(
             bundle.is_some(),
@@ -399,8 +369,6 @@ mod integration_tests_jwt_source {
     #[tokio::test]
     #[ignore = "requires running SPIFFE Workload API"]
     async fn test_custom_endpoint() {
-        // Test that custom endpoint configuration works
-        // This will use the default endpoint from environment if custom endpoint fails
         let source = JwtSourceBuilder::new()
             .endpoint("unix:/tmp/spire-agent/public/api.sock")
             .build()
@@ -416,7 +384,6 @@ mod integration_tests_jwt_source {
     async fn test_health_check_guarantees_bundle_success() {
         let source = get_source().await;
 
-        // If is_healthy() returns true, bundle_for_trust_domain() must succeed
         if source.is_healthy() {
             let bundle_result = source.bundle_for_trust_domain(&trust_domain());
             assert!(
@@ -425,7 +392,6 @@ mod integration_tests_jwt_source {
             );
         }
 
-        // Test multiple times to ensure consistency
         for _ in 0..10 {
             if source.is_healthy() {
                 assert!(
@@ -465,7 +431,6 @@ mod integration_tests_jwt_source {
         let initial_seq1 = updates1.last();
         let initial_seq2 = updates2.last();
 
-        // Both should start with the same sequence
         assert_eq!(
             initial_seq1, initial_seq2,
             "Receivers should start with same sequence"
@@ -489,7 +454,6 @@ mod integration_tests_jwt_source {
     #[tokio::test]
     #[ignore = "requires running SPIFFE Workload API"]
     async fn test_builder_defaults() {
-        // Test that builder with defaults works
         let source = JwtSourceBuilder::new().build().await.unwrap();
 
         let bundle = source.bundle_for_trust_domain(&trust_domain()).unwrap();
@@ -505,7 +469,6 @@ mod integration_tests_jwt_source {
         let source = get_source().await;
         source.shutdown().await.unwrap();
 
-        // After shutdown, bundle set operations should fail
         assert!(
             source.bundle_set().is_err(),
             "bundle_set() should fail after shutdown"
@@ -518,14 +481,10 @@ mod integration_tests_jwt_source {
         let source = get_source().await;
         let mut updates = source.updated();
 
-        // Shutdown the source
         source.shutdown().await.unwrap();
 
-        // Receiver should still be valid (watch channels don't close on sender drop)
-        // But we can't receive new updates
         let seq_before = updates.last();
 
-        // Verify immediately that sequence hasn't changed
         let seq_immediate = updates.last();
         assert_eq!(
             seq_before, seq_immediate,
@@ -570,7 +529,6 @@ mod integration_tests_jwt_source {
         let audience = vec!["test-audience".to_string()];
         let result = source.fetch_jwt_svid(&audience).await;
 
-        // Should fail after shutdown
         assert!(
             result.is_err(),
             "fetch_jwt_svid() should fail after shutdown"
@@ -586,7 +544,6 @@ mod integration_tests_jwt_source {
         let audience = vec!["test-audience".to_string()];
         let result = source.fetch_jwt_svid_for(&audience, &spiffe_id_1()).await;
 
-        // Should fail after shutdown
         assert!(
             result.is_err(),
             "fetch_jwt_svid_for() should fail after shutdown"

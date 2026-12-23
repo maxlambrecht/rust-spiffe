@@ -23,22 +23,18 @@ fn env_var(name: &str) -> Result<String, String> {
     })
 }
 
-/// Federation cross-trust-domain handshake.
+/// Preconditions, which `.github/workflows/scripts/run-spire.sh` sets up:
 ///
-/// Preconditions:
-/// - A Workload API for `example.org` is running and reachable via `SPIFFE_ENDPOINT_SOCKET`.
-/// - A Workload API for `example-federated.org` is running and reachable via `SPIFFE_ENDPOINT_SOCKET_FEDERATED`.
-/// - Federation is established such that each side receives the other's bundle in its bundle set.
-/// - Each agent has an entry that matches the running test process (selector unix:uid:<id -u>),
-///   so the process can obtain an X.509 SVID from each trust domain.
+/// - A Workload API for `example.org` at `SPIFFE_ENDPOINT_SOCKET`, and one for
+///   `example-federated.org` at `SPIFFE_ENDPOINT_SOCKET_FEDERATED`.
+/// - The trust domains federate, so that each side receives the other's bundle.
+/// - Each agent has an entry for this process (selector `unix:uid:<id -u>`).
 #[tokio::test]
 #[ignore = "requires two running SPIFFE Workload API endpoints (primary + federated)"]
 async fn integration_mtls_federation_cross_trust_domain() -> Result<(), Box<dyn std::error::Error>>
 {
-    // Primary agent socket (example.org)
     let primary_socket = env_var("SPIFFE_ENDPOINT_SOCKET")?;
 
-    // Federated agent socket (example-federated.org)
     let federated_socket = env_var("SPIFFE_ENDPOINT_SOCKET_FEDERATED")?;
 
     let primary = X509Source::builder()
@@ -71,7 +67,6 @@ async fn integration_mtls_federation_cross_trust_domain() -> Result<(), Box<dyn 
         }
     }
 
-    // Authorization: verify the peer is in the expected trust domain.
     let server_auth = authorizer::trust_domains(["example.org"])?;
     let client_auth = authorizer::trust_domains(["example-federated.org"])?;
 
@@ -85,7 +80,6 @@ async fn integration_mtls_federation_cross_trust_domain() -> Result<(), Box<dyn 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
-    // Server: accept exactly one connection; handshake must succeed.
     let server_task = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await?;
         acceptor
@@ -95,7 +89,6 @@ async fn integration_mtls_federation_cross_trust_domain() -> Result<(), Box<dyn 
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })
     });
 
-    // Client: connect + handshake must succeed.
     let tcp = TcpStream::connect(addr).await?;
     let server_name = ServerName::try_from("example.org")?;
     let client_res = connector.connect(server_name, tcp).await;

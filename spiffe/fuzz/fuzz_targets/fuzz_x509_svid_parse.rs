@@ -11,7 +11,6 @@ const VALID_CHAIN: &[u8] = include_bytes!("../../tests/testdata/svid/x509/1-svid
 const VALID_KEY: &[u8] = include_bytes!("../../tests/testdata/svid/x509/1-key.der");
 
 fuzz_target!(|data: &[u8]| {
-    // Exercise raw attacker-controlled certificate and key inputs independently.
     let raw_chain = X509Svid::parse_from_der(data, VALID_KEY);
     let raw_chain_again = X509Svid::parse_from_der(data, VALID_KEY);
     assert_eq!(raw_chain.is_ok(), raw_chain_again.is_ok());
@@ -31,7 +30,6 @@ fuzz_target!(|data: &[u8]| {
     let mutated_again = X509Svid::parse_from_der(&mutated_chain, VALID_KEY);
     assert_eq!(mutated.is_ok(), mutated_again.is_ok());
 
-    // Also vary the certificate/key boundary for concatenated untrusted input.
     let split = data.len() / 2;
     let _unused = X509Svid::parse_from_der(&data[..split], &data[split..]);
 });
