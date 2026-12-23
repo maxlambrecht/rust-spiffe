@@ -76,11 +76,10 @@ impl VerifierSettings {
 ///
 /// ```no_run
 /// # #[cfg(feature = "aws-lc-rs")]
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, server_cert_verifier};
 /// use std::sync::Arc;
 ///
-/// let source = spiffe::X509Source::new().await?;
 /// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let verifier = server_cert_verifier(source, authorizer::exact(["spiffe://example.org/api"])?)
@@ -226,11 +225,10 @@ impl ServerCertVerifierBuilder {
 ///
 /// ```no_run
 /// # #[cfg(feature = "aws-lc-rs")]
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe_rustls::{authorizer, client_cert_verifier};
 /// use std::sync::Arc;
 ///
-/// let source = spiffe::X509Source::new().await?;
 /// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 ///
 /// let verifier = client_cert_verifier(source, authorizer::trust_domains(["example.org"])?)

@@ -38,17 +38,12 @@ use helloworld::HelloRequest;
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    env_logger::init();
-
     // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
     // seconds without an SVID; `X509Source::new()` waits without a bound.
     let source = X509Source::builder()
         .initial_sync_timeout(Duration::from_secs(30))
         .build()
         .await?;
-
-    // Choose the crypto provider; see grpc_client_mtls.rs.
-    let provider = Arc::new(ring_provider());
 
     let client_cfg = mtls_client(
         source.clone(),
@@ -57,9 +52,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "spiffe://example.org/myservice2",
         ])?,
     )
-    .crypto_provider(provider)
     .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
-    .alpn_protocols([b"h2"])
+    .alpn_protocols(["h2"])
     .build()?;
     let connector = TlsConnector::new(Arc::new(client_cfg));
 
@@ -102,14 +96,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("X.509 source shutdown: {e}");
     }
     Ok(())
-}
-
-/// The rustls `ring` provider. rustls 0.23.48 deprecates it for lacking
-/// post-quantum key exchange and offers no replacement.
-fn ring_provider() -> rustls::crypto::CryptoProvider {
-    #![allow(
-        deprecated,
-        reason = "rustls 0.23.48 deprecates its ring provider and has no replacement"
-    )]
-    rustls::crypto::ring::default_provider()
 }

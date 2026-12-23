@@ -30,6 +30,7 @@ workload that needs its own identity should use the Workload API through `spiffe
 ```toml
 [dependencies]
 spire-api = "0.12"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ```
 
 The crate has no features. It emits no logs: every failure is returned as an error or a
@@ -44,11 +45,19 @@ defines:
 export SPIRE_ADMIN_ENDPOINT_SOCKET=unix:/tmp/spire-agent/private/admin.sock
 ```
 
+The client has no timeouts of its own, so bound each call. This is the body of an async
+function that returns `Result<(), Box<dyn std::error::Error>>`:
+
 ```rust
 use spire_api::selectors::{Selector, Unix, UnixId};
 use spire_api::{DelegateAttestationRequest, DelegatedIdentityClient};
+use std::time::Duration;
+use tokio::time::timeout;
 
-let client = DelegatedIdentityClient::connect_env().await?;
+// An example limit for connecting and for each request.
+const LIMIT: Duration = Duration::from_secs(10);
+
+let client = timeout(LIMIT, DelegatedIdentityClient::connect_env()).await??;
 
 // The workload is described by selectors, or by `DelegateAttestationRequest::for_pid(pid)`
 // to let the agent attest a process.
@@ -56,7 +65,7 @@ let request = DelegateAttestationRequest::for_selectors(vec![
     Selector::Unix(Unix::Uid(UnixId::new(1000))),
 ])?;
 
-let x509 = client.fetch_x509_svids(request).await?;
+let x509 = timeout(LIMIT, client.fetch_x509_svids(request)).await??;
 for svid in x509.svids() {
     println!("{} (hint {:?})", svid.spiffe_id(), svid.hint());
 }
@@ -71,14 +80,15 @@ result's `is_empty()` is `true`.
 ## Streaming updates
 
 `stream_x509_svids`, `stream_x509_bundles` and `stream_jwt_bundles` deliver updates as the
-agent sends them. Each item replaces the previous one.
+agent sends them. Each item replaces the previous one. With `client` and `LIMIT` from the
+quick start:
 
 ```rust
 use futures_util::StreamExt;
 
-let mut updates = client
-    .stream_x509_svids(DelegateAttestationRequest::for_pid(1234)?)
-    .await?;
+let subscribe = client.stream_x509_svids(DelegateAttestationRequest::for_pid(1234)?);
+let mut updates = timeout(LIMIT, subscribe).await??;
+// No timeout here: the stream is silent for as long as nothing changes.
 while let Some(update) = updates.next().await {
     let snapshot = update?;
     if snapshot.is_empty() {
@@ -87,6 +97,7 @@ while let Some(update) = updates.next().await {
     }
     // Replace the identities you serve with `snapshot`.
 }
+// The agent closed the stream, and the client doesn't reconnect.
 ```
 
 This example needs
@@ -96,10 +107,12 @@ drop the stream and discard what it delivered.
 
 ## JWT-SVIDs
 
+With `client` and `LIMIT` from the quick start:
+
 ```rust
-let jwt_svids = client
-    .fetch_jwt_svids(&["https://api.example.org"], request)
-    .await?;
+let request = DelegateAttestationRequest::for_pid(1234)?;
+let fetch = client.fetch_jwt_svids(&["https://api.example.org"], request);
+let jwt_svids = timeout(LIMIT, fetch).await??;
 ```
 
 The audience rules are those of `spiffe`: at least one value, none empty, at most 32, and a

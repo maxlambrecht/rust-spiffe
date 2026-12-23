@@ -28,6 +28,7 @@ reqwest and tonic. It does not check certificate revocation, and it does not mat
 [dependencies]
 spiffe = { version = "0.20", features = ["x509-source"] }
 spiffe-rustls = "0.12"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 The default crypto backend is `aws-lc-rs`, as in rustls, and building it needs a C compiler.
@@ -36,7 +37,8 @@ For `ring` or another provider see [Crypto provider](#crypto-provider).
 ## Quick start
 
 A server that accepts clients of its own trust domain, and a client that accepts one server
-identity. Both read `SPIFFE_ENDPOINT_SOCKET`.
+identity. Both read `SPIFFE_ENDPOINT_SOCKET`. This is the body of an async function that
+returns `Result<(), Box<dyn std::error::Error>>`:
 
 ```rust
 use spiffe::X509Source;
@@ -63,8 +65,8 @@ let client_config = mtls_client(source.clone(), authorizer::exact(["spiffe://exa
 
 Pass the configurations to `tokio_rustls::TlsAcceptor` and `TlsConnector`, to
 `spiffe-rustls-tokio`, or to your HTTP or gRPC stack. The
-[crate documentation](https://docs.rs/spiffe-rustls) has this example with the accept and
-connect calls.
+[integration recipes](../docs/spiffe-rustls-integrations.md) have servers with a connection
+limit and timeouts, which the configurations don't set.
 
 Clones of a source share one background task. Keep one clone and call
 `source.shutdown().await` when the application stops; see
@@ -373,11 +375,9 @@ cargo run -p spiffe-rustls-grpc-examples --bin grpc_server_mtls
 cargo run -p spiffe-rustls-grpc-examples --bin grpc_client_mtls
 ```
 
-`tonic-rustls` 0.3 always enables rustls's `ring` backend. Next to it, depend on
-`spiffe-rustls` with `default-features = false, features = ["ring"]`, as the example crate
-does, so that `spiffe-rustls` adds no aws-lc-rs. If another dependency still enables rustls's
-`aws_lc_rs` (a default `rustls = "0.23"` does), install a process default as shown in
-[Crypto provider](#crypto-provider).
+`tonic-rustls` 0.3 always enables rustls's `ring` backend. The
+[recipe](../docs/spiffe-rustls-integrations.md#with-tonic-rustls) has the dependencies that
+build only that backend, and the limits of its server.
 
 ## Security
 

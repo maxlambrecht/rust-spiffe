@@ -64,12 +64,10 @@ type ServerConfigCustomizer = Box<dyn FnOnce(&mut ServerConfig) + Send + Sync>;
 /// # Examples
 ///
 /// ```no_run
-/// use spiffe::X509Source;
+/// # use spiffe::X509Source;
 /// use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = X509Source::new().await?;
-///
+/// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// let server_config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 ///     .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
 ///     .build()?;
@@ -117,9 +115,7 @@ impl ServerConfigBuilder {
     /// ```no_run
     /// use spiffe_rustls::{authorizer, ServerConfigBuilder};
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    ///
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// // Pass string literals directly
     /// let config = ServerConfigBuilder::new(
     ///     source.clone(),
@@ -188,9 +184,8 @@ impl ServerConfigBuilder {
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_server};
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    /// let config = mtls_server(source, authorizer::any())
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
+    /// let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
     ///     .alpn_protocols(["h2"])
     ///     .build()?;
     /// # Ok(())
@@ -228,9 +223,9 @@ impl ServerConfigBuilder {
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_server};
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = spiffe::X509Source::new().await?;
-    /// let mut config = mtls_server(source, authorizer::any()).build()?;
+    /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
+    ///     .build()?;
     /// // Cap the size of TLS records this side sends.
     /// config.max_fragment_size = Some(4096);
     /// # Ok(())

@@ -17,27 +17,33 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 ///
 /// ```no_run
 /// # use spiffe::X509Source;
-/// # use spiffe_rustls::{authorizer, mtls_server};
+/// # use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 /// # use spiffe_rustls_tokio::TlsAcceptor;
 /// # use std::sync::Arc;
 /// # use std::time::Duration;
+/// # use tokio::io::AsyncWriteExt as _;
 /// # use tokio::net::TcpListener;
+/// # use tokio::sync::Semaphore;
 /// # use tokio::time::{sleep, timeout};
-///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// // Bounds startup; `X509Source::new()` waits with no timeout.
 /// let source = X509Source::builder()
 ///     .initial_sync_timeout(Duration::from_secs(30))
 ///     .build()
 ///     .await?;
-/// // Accept clients from the trust domain `example.org`.
+/// // Accepts every client in the trust domain `example.org`.
 /// let server_config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
+///     .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
 ///     .build()?;
 ///
 /// let acceptor = TlsAcceptor::new(Arc::new(server_config));
 /// let listener = TcpListener::bind("127.0.0.1:8443").await?;
 ///
+/// // An example limit. Clients in the TLS handshake count too.
+/// let connections = Arc::new(Semaphore::new(1000));
 /// loop {
+///     // At the limit, new clients wait in the listen backlog.
+///     let permit = Arc::clone(&connections).acquire_owned().await?;
 ///     let stream = match listener.accept().await {
 ///         Ok((stream, _)) => stream,
 ///         Err(e) => {
@@ -50,17 +56,17 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 ///     let acceptor = acceptor.clone();
 ///
 ///     tokio::spawn(async move {
+///         let _permit = permit; // Held until the connection ends.
 ///         // `accept` sets no handshake timeout of its own.
-///         match timeout(Duration::from_secs(10), acceptor.accept(stream)).await {
-///             Ok(Ok((tls_stream, peer_identity))) => {
-///                 if let Some(spiffe_id) = peer_identity.spiffe_id() {
-///                     println!("Connected peer: {}", spiffe_id);
-///                 }
-///                 // Use tls_stream, with a timeout on its reads and writes...
-///             }
-///             Ok(Err(e)) => eprintln!("TLS connection failed: {}", e),
-///             Err(_) => eprintln!("TLS handshake timed out"),
-///         }
+///         let handshake = timeout(Duration::from_secs(10), acceptor.accept(stream));
+///         let Ok(Ok((mut stream, peer))) = handshake.await else { return };
+///         let Ok(id) = peer.require_spiffe_id() else { return };
+///         // Bounds the whole exchange: a silent client would hold its permit.
+///         let _ = timeout(Duration::from_secs(10), async {
+///             stream.write_all(format!("hello, {id}\n").as_bytes()).await?;
+///             stream.shutdown().await
+///         })
+///         .await;
 ///     });
 /// }
 /// # Ok(())

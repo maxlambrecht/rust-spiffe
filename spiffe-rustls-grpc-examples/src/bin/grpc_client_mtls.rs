@@ -34,8 +34,6 @@ use helloworld::HelloRequest;
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    env_logger::init();
-
     // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
     // seconds without an SVID; `X509Source::new()` waits without a bound.
     let source = X509Source::builder()
@@ -43,10 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
 
-    // Choose the crypto provider. tonic-rustls enables rustls's `ring`, and a
-    // workspace build can also enable `aws-lc-rs`; with both compiled in,
-    // spiffe-rustls has no single fallback and would return
-    // AmbiguousCryptoProvider.
+    // tonic-rustls always enables rustls's `ring` backend, so use it here too.
     let provider = Arc::new(ring_provider());
 
     // Example 1: Authorization by exact SPIFFE IDs
@@ -73,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client_cfg = mtls_client(source.clone(), authorizer::exact(allowed_server_ids)?)
         .crypto_provider(provider)
         .trust_domain_policy(trust_domain_policy)
-        .alpn_protocols([b"h2"])
+        .alpn_protocols(["h2"])
         .build()?;
 
     // The server is authenticated by its SPIFFE ID, not by a DNS name, so

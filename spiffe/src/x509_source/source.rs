@@ -39,8 +39,7 @@ use crate::WorkloadApiError;
 ///
 /// ```no_run
 /// # use spiffe::X509Source;
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let source = X509Source::new().await?;
+/// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
 /// let mut updates = source.updated();
 ///
 /// // Wait for an update
@@ -471,8 +470,7 @@ impl X509Source {
     ///
     /// ```no_run
     /// # use spiffe::X509Source;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = X509Source::new().await?;
+    /// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// let mut updates = source.updated();
     /// // Wait for the first update notification
     /// updates.changed().await?;
@@ -521,9 +519,7 @@ impl X509Source {
     ///
     /// ```no_run
     /// # use spiffe::X509Source;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = X509Source::new().await?;
-    ///
+    /// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// if source.is_healthy() {
     ///     println!("Source appears healthy");
     /// } else {
@@ -623,9 +619,7 @@ impl X509Source {
     ///
     /// ```no_run
     /// # use spiffe::X509Source;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = X509Source::new().await?;
-    ///
+    /// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// if let Some(svid) = source.try_svid() {
     ///     println!("Got SVID: {}", svid.spiffe_id());
     /// } else {
@@ -661,8 +655,7 @@ impl X509Source {
     ///
     /// ```no_run
     /// # use spiffe::{TrustDomain, X509Source};
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = X509Source::new().await?;
+    /// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// let trust_domain = TrustDomain::new("example.org")?;
     ///
     /// if let Some(bundle) = source.try_bundle_for_trust_domain(&trust_domain) {
@@ -762,10 +755,9 @@ impl X509Source {
     /// # Examples
     ///
     /// ```no_run
-    /// use spiffe::X509Source;
+    /// # use spiffe::X509Source;
     /// use std::time::Duration;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = X509Source::new().await?;
+    /// # async fn example(source: X509Source) -> Result<(), Box<dyn std::error::Error>> {
     /// // Shutdown with 10 second timeout (graceful, then abort if needed)
     /// source.shutdown_with_timeout(Duration::from_secs(10)).await?;
     /// # Ok(())

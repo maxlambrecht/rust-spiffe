@@ -27,7 +27,7 @@ the [integration recipes](../docs/spiffe-rustls-integrations.md).
 spiffe = { version = "0.20", features = ["x509-source"] }
 spiffe-rustls = "0.12"
 spiffe-rustls-tokio = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "time"] }
 # For `ServerName`, which `connect` and `connect_addr` take.
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 ```
@@ -37,16 +37,26 @@ decides it. It emits no logs; every failure is returned to the caller.
 
 ## Quick start
 
-A server that accepts clients of the trust domain `example.org`:
+The snippets are the body of an async function that returns
+`Result<(), Box<dyn std::error::Error>>`.
+
+A server that accepts every client in the trust domain `example.org`:
 
 ```rust
 use spiffe::X509Source;
-use spiffe_rustls::{authorizer, mtls_server};
+use spiffe_rustls::{authorizer, mtls_server, TrustDomainPolicy};
 use spiffe_rustls_tokio::TlsAcceptor;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
+
+// Example limits; choose yours. Clients in the TLS handshake count as connections.
+const MAX_CONNECTIONS: usize = 1000;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // `X509Source::new()` waits for the agent with no timeout, as go-spiffe does.
 // This fails after 30 seconds instead.
@@ -55,11 +65,16 @@ let source = X509Source::builder()
     .build()
     .await?;
 
-let config = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?).build()?;
+let config = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?)
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+    .build()?;
 let acceptor = TlsAcceptor::new(Arc::new(config));
 
 let listener = TcpListener::bind("127.0.0.1:8443").await?;
+let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
 loop {
+    // At the limit, new clients wait in the listen backlog.
+    let permit = Arc::clone(&connections).acquire_owned().await?;
     let tcp = match listener.accept().await {
         Ok((tcp, _)) => tcp,
         Err(err) => {
@@ -71,27 +86,33 @@ loop {
     };
     let acceptor = acceptor.clone();
     tokio::spawn(async move {
-        // A client that fails verification or authorization, or doesn't finish
-        // the handshake in 10 seconds, is rejected here.
-        let handshake = timeout(Duration::from_secs(10), acceptor.accept(tcp));
-        let Ok(Ok((stream, peer))) = handshake.await else { return };
+        let _permit = permit; // Held until the connection ends.
+
+        // A client that fails verification or authorization is rejected here.
+        let handshake = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp));
+        let Ok(Ok((mut stream, peer))) = handshake.await else { return };
         let Ok(id) = peer.require_spiffe_id() else { return };
-        println!("accepted {id}");
-        // Read and write `stream`, with a timeout: a silent client would hold it.
-        drop(stream);
+
+        // Your protocol goes here. The timeout bounds all of it, so a client that
+        // goes silent can't hold its place.
+        let _ = timeout(EXCHANGE_TIMEOUT, async {
+            stream.write_all(format!("hello, {id}\n").as_bytes()).await?;
+            stream.shutdown().await
+        })
+        .await;
     });
 }
 ```
 
-The handshake timeout doesn't limit how many connections are open. Cap those too, for
-example with a `tokio::sync::Semaphore`.
+What each limit covers, and HTTP and gRPC servers:
+[integration recipes](../docs/spiffe-rustls-integrations.md#server-limits).
 
 A client that accepts only the server `spiffe://example.org/api`:
 
 ```rust
 use rustls::pki_types::ServerName;
 use spiffe::X509Source;
-use spiffe_rustls::{authorizer, mtls_client};
+use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 use spiffe_rustls_tokio::TlsConnector;
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,7 +123,9 @@ let source = X509Source::builder()
     .build()
     .await?;
 
-let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?).build()?;
+let config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
+    .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
+    .build()?;
 let connector = TlsConnector::new(Arc::new(config));
 
 // Sent as SNI only: the server is authenticated by its SPIFFE ID, not by this name.

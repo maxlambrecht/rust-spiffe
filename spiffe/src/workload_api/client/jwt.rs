@@ -62,9 +62,12 @@ impl WorkloadApiClient {
     /// # Examples
     ///
     /// ```no_run
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = spiffe::WorkloadApiClient::connect_env().await?;
-    /// let svid = client.fetch_jwt_svid(["service-a"]).await?;
+    /// use std::time::Duration;
+    /// use tokio::time::timeout;
+    ///
+    /// # async fn example(client: spiffe::WorkloadApiClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// let fetch = client.fetch_jwt_svid(["service-a"]);
+    /// let svid = timeout(Duration::from_secs(10), fetch).await??;
     /// let bearer = svid.token();
     /// # let _ = bearer;
     /// # Ok(())
@@ -101,10 +104,13 @@ impl WorkloadApiClient {
     /// # Examples
     ///
     /// ```no_run
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = spiffe::WorkloadApiClient::connect_env().await?;
+    /// use std::time::Duration;
+    /// use tokio::time::timeout;
+    ///
+    /// # async fn example(client: spiffe::WorkloadApiClient) -> Result<(), Box<dyn std::error::Error>> {
     /// let spiffe_id = "spiffe://example.org/myservice".parse()?;
-    /// let svid = client.fetch_jwt_svid_for(["service-a"], &spiffe_id).await?;
+    /// let fetch = client.fetch_jwt_svid_for(["service-a"], &spiffe_id);
+    /// let svid = timeout(Duration::from_secs(10), fetch).await??;
     /// assert_eq!(svid.spiffe_id(), &spiffe_id);
     /// # Ok(())
     /// # }

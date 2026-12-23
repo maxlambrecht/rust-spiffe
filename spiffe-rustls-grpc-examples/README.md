@@ -13,8 +13,9 @@ The core library intentionally avoids gRPC, HTTP and protobuf build dependencies
 | `grpc_client_mtls_connector` | tonic with no TLS crate for tonic: `spiffe-rustls-tokio` connects inside `Endpoint::connect_with_connector` |
 | `axum_server_mtls` | axum and hyper over `spiffe-rustls-tokio`, with the client's SPIFFE ID as a request extension |
 
-The [integration recipes](../docs/spiffe-rustls-integrations.md) explain each of
-them, and show a reqwest client.
+To copy one into your own crate, use the dependencies in its
+[integration recipe](../docs/spiffe-rustls-integrations.md), not this crate's. That page
+also has a reqwest client.
 
 ---
 
@@ -22,12 +23,13 @@ them, and show a reqwest client.
 
 The examples require:
 
-- A running **SPIRE agent**
-- A valid SPIFFE Workload API socket (`SPIFFE_ENDPOINT_SOCKET`)
+- `protoc`, to build them
+- A running SPIRE agent
+- `SPIFFE_ENDPOINT_SOCKET` set to its Workload API socket
 
-They connect to `127.0.0.1`; no DNS name or `/etc/hosts` entry is needed. SPIFFE
-authenticates the server by the SPIFFE ID in its X.509-SVID, not by a DNS name, and the
-`spiffe-rustls` verifier doesn't match the TLS server name against the certificate.
+They connect to `127.0.0.1`; no DNS name or `/etc/hosts` entry is needed, because the
+`spiffe-rustls` verifier identifies the server by the SPIFFE ID in its X.509-SVID, not by
+the TLS server name.
 
 The clients accept only the servers `spiffe://example.org/myservice` and
 `spiffe://example.org/myservice2`, and the servers accept any client in the
@@ -63,20 +65,13 @@ The HTTPS server listens on `127.0.0.1:8443` and serves HTTP/1.1 and HTTP/2:
 cargo run -p spiffe-rustls-grpc-examples --bin axum_server_mtls
 ```
 
-Enable debug logging if needed:
-
-```bash
-RUST_LOG=debug cargo run -p spiffe-rustls-grpc-examples --bin grpc_server_mtls
-```
-
 ---
 
 ## Notes
 
-* These examples use the SPIFFE Workload API; they do not start or configure SPIRE.
-* The clients need a TLS server name, but any valid name works, including an IP
-  address: the `spiffe-rustls` verifier identifies the server by its SPIFFE ID and
-  ignores the name.
-* `tonic-rustls` 0.3 always enables rustls's `ring` backend, so this crate uses
-  `spiffe-rustls` with the `ring` feature, and every example passes the ring provider
-  with `crypto_provider(...)`.
+* The servers limit open connections and drop clients that go silent. The values are
+  examples; for what each limit covers, see
+  [Server limits](../docs/spiffe-rustls-integrations.md#server-limits).
+* `tonic-rustls` 0.3 always enables rustls's `ring` backend, so its two examples pass the
+  ring provider with `crypto_provider(...)`. The others use the `spiffe-rustls` default,
+  aws-lc-rs.

@@ -5,8 +5,8 @@
 //! Workload API client for fetching SPIFFE X.509 and JWT material.
 //!
 //! `WorkloadApiClient` provides one-shot RPCs (fetch SVIDs/bundles) and streaming RPCs for
-//! receiving updates as material rotates. Higher-level types like [`crate::X509Source`] handle
-//! reconnection and provide an always-up-to-date view of the X.509 context.
+//! receiving updates as material rotates. Higher-level types like [`crate::X509Source`] follow
+//! the agent's updates, reconnect, and keep the last accepted material while it is unreachable.
 //!
 //! A single workload may be issued **multiple SVIDs** by the SPIFFE Workload API. When this
 //! happens, the agent may attach an optional **hint** to each SVID to help distinguish identities.
@@ -79,17 +79,22 @@ pub(crate) type JwtFetchTestHook = Arc<
 /// Client for the SPIFFE Workload API.
 ///
 /// Makes single requests and opens streams for X.509 and JWT SVIDs and bundles, without
-/// caching or reconnecting. For material that is kept current, use
+/// caching, reconnecting or timeouts. To follow the agent's updates across reconnects, use
 /// [`X509Source`][crate::X509Source] or [`JwtSource`][crate::JwtSource].
 ///
 /// ```no_run
 /// # #[cfg(feature = "workload-api-x509")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use spiffe::WorkloadApiClient;
+/// use std::time::Duration;
+/// use tokio::time::timeout;
+///
+/// // An example limit for connecting and for each request.
+/// const LIMIT: Duration = Duration::from_secs(10);
 ///
 /// // Or `connect_to("unix:/tmp/spire-agent/public/api.sock")`.
-/// let client = WorkloadApiClient::connect_env().await?;
-/// let context = client.fetch_x509_context().await?;
+/// let client = timeout(LIMIT, WorkloadApiClient::connect_env()).await??;
+/// let context = timeout(LIMIT, client.fetch_x509_context()).await??;
 /// println!("{} SVIDs", context.svids().len());
 /// # Ok(())
 /// # }

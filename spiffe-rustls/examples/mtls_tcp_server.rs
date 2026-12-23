@@ -7,8 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::time::timeout;
+use tokio::sync::Semaphore;
+use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
+
+// Example limits; choose yours. Clients in the TLS handshake count as connections.
+const MAX_CONNECTIONS: usize = 1000;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds the whole exchange, so a client that goes silent can't hold its place.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
@@ -59,48 +66,51 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("  - Accept clients from trust domains: example.org");
     eprintln!("  - Trust domain policy: only (example.org)");
 
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        tokio::select! {
-            res = listener.accept() => {
-                let (tcp, peer) = match res {
-                    Ok(accepted) => accepted,
-                    Err(e) => {
-                        eprintln!("accept failed: {e}");
-                        // Some errors persist, such as too many open files: don't spin.
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                };
-                let acceptor = acceptor.clone();
-
-                tokio::spawn(async move {
-                    let handshake = timeout(Duration::from_secs(10), acceptor.accept(tcp));
-                    match handshake.await {
-                        Ok(Ok(tls)) => {
-                            println!("TLS handshake OK from {peer}");
-
-                            // Bounds the exchange: a client that goes silent would
-                            // hold the connection open forever.
-                            match timeout(Duration::from_secs(10), exchange(tls)).await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(e)) => eprintln!("exchange with {peer} failed: {e}"),
-                                Err(_) => eprintln!("exchange with {peer} timed out"),
-                            }
-                        }
-                        Ok(Err(e)) => eprintln!("TLS handshake failed from {peer}: {e}"),
-                        Err(_) => eprintln!("TLS handshake with {peer} timed out"),
-                    }
-                });
+        // At the limit, new clients wait in the listen backlog.
+        let permit = tokio::select! {
+            permit = Arc::clone(&connections).acquire_owned() => permit?,
+            _ = &mut shutdown => break,
+        };
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = &mut shutdown => break,
+        };
+        let (tcp, addr) = match accepted {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                eprintln!("accept failed: {e}");
+                // Some errors persist, such as too many open files: don't spin.
+                sleep(Duration::from_millis(100)).await;
+                continue;
             }
-
-            _ = &mut shutdown => {
-                println!("shutdown requested");
-                break;
+        };
+        let acceptor = acceptor.clone();
+        tokio::spawn(async move {
+            let _permit = permit; // Held until the connection ends.
+            let tls = match timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                Ok(Ok(tls)) => tls,
+                Ok(Err(e)) => {
+                    eprintln!("TLS handshake with {addr} failed: {e}");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("TLS handshake with {addr} timed out");
+                    return;
+                }
+            };
+            println!("TLS handshake OK from {addr}");
+            match timeout(EXCHANGE_TIMEOUT, exchange(tls)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("exchange with {addr} failed: {e}"),
+                Err(_) => eprintln!("exchange with {addr} timed out"),
             }
-        }
+        });
     }
+    println!("shutdown requested");
 
     // Waits up to the builder's shutdown_timeout (30 s by default), then requests
     // an abort and keeps waiting for the background task to finish.

@@ -4,13 +4,30 @@
     reason = "the example binaries share one dependency list"
 )]
 
+mod limited_stream;
+
+use limited_stream::LimitedStream;
 use spiffe::{TrustDomain, X509Source};
 use spiffe_rustls::{authorizer, mtls_server, peer_spiffe_id, TrustDomainPolicy};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Semaphore};
+use tokio::time::sleep;
+use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::StreamExt as _;
 use tonic::{Request, Response, Status};
-use tonic_rustls::server::{TcpConnectInfo, TlsConnectInfo};
+use tonic_rustls::server::{Connected, TlsConnectInfo};
 use tonic_rustls::Server;
+
+// Example limits; choose yours. Clients in the TLS handshake count as connections.
+const MAX_CONNECTIONS: usize = 1000;
+/// How long a connection may move no bytes in either direction. tonic-rustls 0.3 has
+/// no handshake timeout: this ends a silent handshake, but not one that trickles
+/// bytes. `grpc_server_mtls_incoming.rs` bounds both.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Has to be shorter than `IDLE_TIMEOUT`, to keep healthy idle clients connected.
+const HTTP2_PING_INTERVAL: Duration = Duration::from_secs(20);
 
 #[expect(
     clippy::allow_attributes,
@@ -30,6 +47,13 @@ pub mod helloworld {
 use helloworld::greeter_server::{Greeter, GreeterServer};
 use helloworld::{HelloReply, HelloRequest};
 
+/// tonic-rustls requires connection info; it adds the TLS session's own.
+impl Connected for LimitedStream<TcpStream> {
+    type ConnectInfo = ();
+
+    fn connect_info(&self) {}
+}
+
 #[derive(Default)]
 struct MyGreeter;
 
@@ -44,7 +68,7 @@ impl Greeter for MyGreeter {
         // stores its own `TlsConnectInfo` type, so read the extension directly.
         let caller = request
             .extensions()
-            .get::<TlsConnectInfo<TcpConnectInfo>>()
+            .get::<TlsConnectInfo<()>>()
             .and_then(TlsConnectInfo::peer_certs)
             .ok_or_else(|| Status::unauthenticated("no peer certificates"))
             .and_then(|certs| {
@@ -57,11 +81,34 @@ impl Greeter for MyGreeter {
     }
 }
 
+/// Accepts TCP connections and sends them to tonic-rustls, which runs the TLS
+/// handshakes. Its own accept loop has no connection limit, and stops serving on
+/// an accept error such as too many open files.
+#[expect(clippy::print_stderr, reason = "example")]
+async fn accept_loop(listener: TcpListener, incoming: mpsc::Sender<LimitedStream<TcpStream>>) {
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    // At the limit, new clients wait in the listen backlog.
+    while let Ok(permit) = Arc::clone(&connections).acquire_owned().await {
+        let tcp = match listener.accept().await {
+            Ok((tcp, _)) => tcp,
+            Err(e) => {
+                eprintln!("accept failed: {e}");
+                // Some errors persist, such as too many open files: don't spin.
+                sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        // Holds the permit until the connection ends.
+        let tcp = LimitedStream::new(tcp, permit, IDLE_TIMEOUT);
+        if incoming.send(tcp).await.is_err() {
+            return; // The server has stopped.
+        }
+    }
+}
+
 #[expect(clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    env_logger::init();
-
     // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
     // seconds without an SVID; `X509Source::new()` waits without a bound.
     let source = X509Source::builder()
@@ -69,10 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
 
-    // Choose the crypto provider. tonic-rustls enables rustls's `ring`, and a
-    // workspace build can also enable `aws-lc-rs`; with both compiled in,
-    // spiffe-rustls has no single fallback and would return
-    // AmbiguousCryptoProvider.
+    // tonic-rustls always enables rustls's `ring` backend, so use it here too.
     let provider = Arc::new(ring_provider());
 
     // Example 1: Authorization by trust domain
@@ -104,26 +148,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .crypto_provider(provider)
     .trust_domain_policy(TrustDomainPolicy::only(local_trust_domain))
-    .alpn_protocols([b"h2"])
+    .alpn_protocols(["h2"])
     .build()?;
 
-    let addr = "127.0.0.1:50051".parse()?;
+    let addr = "127.0.0.1:50051";
+    let listener = TcpListener::bind(addr).await?;
     eprintln!("gRPC server listening on https://{addr}");
     eprintln!("Server configured to:");
     eprintln!("  - Accept clients from trust domains: example.org");
     eprintln!("  - Trust domain policy: only (example.org)");
 
-    // tonic-rustls 0.3 has no handshake timeout, and stops serving on an accept
-    // error such as too many open files. grpc_server_mtls_incoming.rs avoids both.
-    let mut server = Server::builder().tls_config(server_cfg)?;
+    let (sender, incoming) = mpsc::channel(64);
+    let accept = tokio::spawn(accept_loop(listener, sender));
 
-    server
+    Server::builder()
+        .tls_config(server_cfg)?
+        .http2_keepalive_interval(Some(HTTP2_PING_INTERVAL))
         .add_service(GreeterServer::new(MyGreeter))
-        .serve_with_shutdown(addr, async {
-            let _unused: std::io::Result<()> = tokio::signal::ctrl_c().await;
-        })
+        .serve_with_incoming_shutdown(
+            ReceiverStream::new(incoming).map(Ok::<_, std::io::Error>),
+            async {
+                let _unused: std::io::Result<()> = tokio::signal::ctrl_c().await;
+            },
+        )
         .await?;
 
+    accept.abort();
     // Waits up to the builder's shutdown_timeout (30 s by default), then requests
     // an abort and keeps waiting for the background task to finish.
     if let Err(e) = source.shutdown().await {
