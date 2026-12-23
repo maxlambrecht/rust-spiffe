@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Compiles the Rust blocks of the READMEs and guides as a reader would.
+"""Compiles the Rust blocks of the READMEs and guides as a reader would, and runs the tests
+of the guides in TESTS.
 
 Each block goes through `cargo check` exactly as its document shows it, in a crate
 outside the workspace that has the dependencies of the TOML block above it. A block with
 a `main` is a whole program; any other is the body of an async function that returns
 `Result<(), Box<dyn std::error::Error>>`. If a block needs more than that, say what in
-CONTEXT.
+CONTEXT. The blocks of a guide in TESTS are one test file, and go through `cargo test`.
 
     examples.py              against this checkout, with the versions in Cargo.lock
     examples.py --published  against crates.io, with the newest versions
@@ -37,6 +38,9 @@ DOCUMENTS = ["README.md", *(f"{crate}/README.md" for crate in CRATES)] + [
     guide for guide in GUIDES.splitlines() if not guide.startswith("docs/migration-")
 ]
 
+# The guides whose Rust blocks are one test file, in the order of the document.
+TESTS = {"docs/testing-without-spire.md"}
+
 GUIDE = "docs/spiffe-rustls-integrations.md"
 EXAMPLES = ROOT / "spiffe-rustls-grpc-examples"
 SOURCE = "source: spiffe::X509Source"
@@ -56,7 +60,7 @@ def rest_of_program(name, *shown):
 
 # The languages of blocks that aren't built. Any other tag, or none, is an error, so that
 # a mistyped one can't hide a Rust block.
-OTHER_LANGUAGES = {"bash", "toml"}
+OTHER_LANGUAGES = {"bash", "text", "toml"}
 
 # Documents without a TOML block, and the document whose first one their blocks use.
 INSTALL = {"docs/observability.md": "spiffe/README.md"}
@@ -157,6 +161,17 @@ def fenced_blocks(document):
         sys.exit(f"error: {document}:{start - 1}: this block has no end")
 
 
+def test_file(blocks):
+    """The same blocks, with the Rust ones joined, each on the lines it has in the document."""
+    rust = [block for block in blocks if block[0] in ("rust", "rs")]
+    language, section, start, _ = rust[0]
+    text = ""
+    for _, _, line, block in rust:
+        text += "\n" * (line - start - text.count("\n")) + block
+    others = [block for block in blocks if block not in rust]
+    return [*others, (language, section, start, text + "fn main() {}\n")]
+
+
 def dependencies(document, install, context):
     """The document's TOML block, with what the context changes in it."""
     if "commented" in context:
@@ -198,10 +213,12 @@ def program(blocks, context, deps):
 
 
 def collect(published):
-    """Returns {dependencies: (crate name, {program name: code})}, and the block count."""
+    """Returns {dependencies: (crate name, {program name: code})}, and the example count."""
     crates, sections, count = {}, set(), 0
     for document in DOCUMENTS:
         blocks = list(fenced_blocks(document))
+        if document in TESTS:
+            blocks = test_file(blocks)
         installs = {}  # line of the TOML block: whether something is built with it
         install = install_line = None
         if document in INSTALL:
@@ -305,14 +322,16 @@ def main():
     environment = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target")}
     for name, programs in crates.values():
         print(f"==> {name}: {', '.join(programs)}", flush=True)
+        tests = name.startswith(tuple(map(slug, TESTS)))
+        command = ["test", "--no-fail-fast"] if tests else ["check", "--keep-going"]
         # One crate at a time, so that the features of one don't reach another.
-        build = [CARGO, "check", "--quiet", "--keep-going", "--package", name]
+        build = [CARGO, *command, "--quiet", "--package", name]
         if subprocess.run(build, cwd=OUT, env=environment).returncode:
             failed.append(name)
     if failed:
-        print("error: these don't build:", *failed)
+        print("error: these don't build, or their tests fail:", *failed)
         sys.exit("If a block needs something that its text gives, add it to CONTEXT in this script.")
-    print(f"{count} blocks build")
+    print(f"{count} examples pass")
 
 
 if __name__ == "__main__":

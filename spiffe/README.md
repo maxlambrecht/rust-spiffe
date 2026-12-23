@@ -251,6 +251,8 @@ after an empty one. `source.is_healthy()` says whether the source currently has 
 material. The rustdoc of [`X509Source`](https://docs.rs/spiffe/latest/spiffe/struct.X509Source.html)
 and [`JwtSource`](https://docs.rs/spiffe/latest/spiffe/struct.JwtSource.html) has the details,
 and [Observability](../docs/observability.md) says what to log, count and alert on.
+[Testing without SPIRE](../docs/testing-without-spire.md) shows how to test your code without an
+agent.
 
 `shutdown()` waits for the background task up to the builder's `shutdown_timeout` (30 seconds
 by default). If the task is still running then, it requests an abort, keeps waiting until the
