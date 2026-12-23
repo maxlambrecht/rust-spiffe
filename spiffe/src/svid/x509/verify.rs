@@ -39,10 +39,9 @@ pub struct X509VerifyOptions<'a> {
 impl<'a> X509VerifyOptions<'a> {
     /// Creates options that allow `algorithms` for signatures on the path.
     ///
-    /// With rustls, pass the `signature_verification_algorithms.all` of the
-    /// `CryptoProvider` the TLS configuration uses, which also covers FIPS and
-    /// other third-party providers. Without rustls, the `ring` or
-    /// `aws-lc-rs` features of `rustls-webpki` provide algorithm lists such as
+    /// With rustls, pass the `signature_verification_algorithms.all` of the `CryptoProvider` that
+    /// the TLS configuration uses; this also covers FIPS and other third-party providers. Without
+    /// rustls, the `ring` or `aws-lc-rs` features of `rustls-webpki` provide lists such as
     /// `webpki::ALL_VERIFICATION_ALGS`.
     ///
     /// Signatures made with any other algorithm fail verification.
@@ -75,26 +74,24 @@ impl<'a> X509VerifyOptions<'a> {
 
 /// The extended key usage (EKU) a verified chain must permit.
 ///
-/// The X509-SVID specification asks issuers to set both `id-kp-serverAuth` and
-/// `id-kp-clientAuth` when a leaf has an EKU extension, and requires no EKU
-/// check during validation. TLS callers can match rustls by passing the role
-/// of the peer.
+/// [X509-SVID §4.4] asks issuers to set both `id-kp-serverAuth` and `id-kp-clientAuth` when a
+/// leaf has an EKU extension, and validation requires no EKU check. To check it as rustls does,
+/// pass the TLS role of the peer.
 ///
 /// New purposes may be added, so matches need a wildcard arm.
+///
+/// [X509-SVID §4.4]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md#44-extended-key-usage
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum X509KeyPurpose {
-    /// Accept any extended key usage, or none. A present EKU extension must
-    /// still be well formed. This matches go-spiffe's `x509svid.ParseAndVerify`.
+    /// Accept any extended key usage, or none. A present EKU extension must still be well formed.
     #[default]
     Any,
-    /// Require `id-kp-serverAuth` in every EKU extension on the path. A
-    /// certificate without the extension is accepted. Use it to verify a TLS
-    /// server, as rustls does.
+    /// Require `id-kp-serverAuth` in every EKU extension on the path, to verify a TLS server. A
+    /// certificate without the extension is accepted.
     ServerAuth,
-    /// Require `id-kp-clientAuth` in every EKU extension on the path. A
-    /// certificate without the extension is accepted. Use it to verify a TLS
-    /// client, as rustls does.
+    /// Require `id-kp-clientAuth` in every EKU extension on the path, to verify a TLS client. A
+    /// certificate without the extension is accepted.
     ClientAuth,
 }
 
@@ -129,10 +126,9 @@ impl VerifiedX509Svid {
 
 /// An error returned when an X.509 certificate path does not verify.
 ///
-/// Use [`Self::kind`] to classify the failure. This wrapper is transparent.
-/// Formatting it formats the underlying error, and [`std::error::Error::source`]
-/// returns that error's source. The underlying error type is not part of this
-/// crate's public API and may change between releases.
+/// Use [`Self::kind`] to classify the failure. `Display` and
+/// [`source`](std::error::Error::source) are those of the underlying error, whose type is not
+/// part of this crate's public API and may change between releases.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct X509VerificationError {
@@ -183,8 +179,10 @@ impl X509VerificationError {
 
 /// The kind of failure encountered during X.509 path verification.
 ///
-/// Verification reports one failure. A chain may have other problems, and when
-/// several paths are possible the reported failure belongs to one of them.
+/// Verification reports one failure, and a chain may have others. When several paths are
+/// possible, it is the most specific failure that webpki finds among them. A search that exceeds
+/// webpki's limit on signature checks, path building steps or name constraint comparisons stops
+/// there and is reported as [`Self::Other`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum X509VerificationErrorKind {
@@ -207,81 +205,75 @@ pub enum X509VerificationErrorKind {
     /// constraint that cannot be evaluated, such as a URI constraint. Both fail
     /// closed.
     NameConstraintViolated,
-    /// The path is longer than a `pathLenConstraint` on it allows, the bundle
-    /// authority's included, or has more intermediates than the verifier
-    /// supports.
+    /// The path is longer than a `pathLenConstraint` on it allows, the bundle authority's included,
+    /// or has more intermediates than the verifier supports.
+    ///
+    /// These failures of another candidate path are reported instead of a violated
+    /// `pathLenConstraint`: a certificate that is expired or not yet valid, a bad signature, a key
+    /// purpose that isn't allowed, a violated name constraint, or an empty extended key usage
+    /// extension. So is a presented intermediate whose two signature algorithm fields differ, on a
+    /// candidate path or not. The last two are reported as [`Self::Other`].
     PathTooLong,
     /// A certificate on the path has a critical extension the verifier does not
     /// understand.
     UnsupportedCriticalExtension,
     /// Another verification failure. The error source provides details.
     ///
-    /// This is still a rejection. Do not treat it as recoverable: future
-    /// releases may classify some of these failures under a more specific kind.
+    /// This is still a rejection. Do not treat it as recoverable: future releases may classify
+    /// some of these failures under a more specific kind.
     Other,
 }
 
 /// Verifies a peer's X509-SVID certificate chain against a bundle source.
 ///
-/// `chain` is the chain the peer presented, leaf first, as DER. It is the Rust
-/// counterpart of go-spiffe's `x509svid.ParseAndVerify`. The function:
+/// `chain` is the chain the peer presented, leaf first, as DER. The function checks:
 ///
-/// 1. rejects an empty chain, or one with more than 16 certificates, before
-///    parsing it;
-/// 2. validates the leaf as an X509-SVID leaf: exactly one URI SAN, holding a
-///    SPIFFE ID with a non-root path; a `BasicConstraints` extension with
-///    `cA=false`; and a `KeyUsage` extension with `digitalSignature` and
-///    without `keyCertSign` or `cRLSign`;
-/// 3. takes the bundle for the leaf's trust domain from `bundle_source`, and no
-///    other bundle. A bundle whose own [`X509Bundle::trust_domain`] differs
-///    from the one requested is rejected, as if the source had no bundle for
-///    it, so a source that answers with the wrong bundle cannot anchor the leaf;
-/// 4. validates the certificate path from the leaf to an authority in that
-///    bundle under RFC 5280, using the presented intermediates: validity
-///    periods at the configured time, signatures with the allowed algorithms,
-///    CA basic constraints, path length and name constraints, and the
-///    configured [`X509KeyPurpose`].
+/// 1. **Size**: the chain has between 1 and 16 certificates. This is checked before parsing any.
+/// 2. **Leaf** ([X509-SVID §5.2], and [§4.3] for `digitalSignature`): exactly one URI SAN,
+///    holding a SPIFFE ID with a non-root path; a `BasicConstraints` extension with `cA=false`;
+///    and a `KeyUsage` extension with `digitalSignature` and without `keyCertSign` or `cRLSign`.
+/// 3. **Bundle**: `bundle_source` has a bundle for the leaf's trust domain. No other bundle is
+///    used. One whose own [`X509Bundle::trust_domain`] differs from the one requested is
+///    rejected as if it were missing, so a source that answers with the wrong bundle cannot
+///    anchor the leaf.
+/// 4. **Path**: a path that is valid under RFC 5280 leads from the leaf to an authority in that
+///    bundle, through the presented intermediates. This covers validity periods at the
+///    configured time, signatures with the allowed algorithms, CA basic constraints, path length
+///    and name constraints, and the configured [`X509KeyPurpose`]. URI name constraints are not
+///    supported and fail closed.
 ///
-/// An intermediate whose `KeyUsage` extension is present but does not include
-/// `keyCertSign`, is malformed, or is duplicated, is not used, and neither is
-/// an intermediate this crate cannot parse. A path that verifies without them
-/// is accepted. URI name constraints are not supported and fail closed.
+/// An intermediate is not used if this crate cannot parse it, or if its `KeyUsage` extension is
+/// present but does not include `keyCertSign`, is malformed, or is duplicated.
 ///
-/// A bundle authority anchors a path only if it may issue certificates at the
-/// verification time: its validity period covers that time, its
-/// `BasicConstraints` extension has `cA=true` (only a version 1 certificate
-/// may omit it), and its `KeyUsage` extension, if present, includes
-/// `keyCertSign` under the intermediate rule above. Other authorities, and
-/// those that cannot be parsed, are skipped. A path that only reaches a
-/// skipped authority fails with [`X509VerificationErrorKind::UnknownIssuer`].
-/// An authority whose `BasicConstraints` has a `pathLenConstraint` of `n`
-/// anchors only paths with at most `n` intermediates, counting every
-/// intermediate, self-issued ones included; one whose path length cannot be
-/// read is skipped. When no path verifies, the error is the most specific
-/// failure webpki finds among the candidate paths: a path that is too long
-/// fails with [`X509VerificationErrorKind::PathTooLong`], unless another
-/// candidate path is expired or not yet valid, has a bad signature or a
-/// signature algorithm mismatch, fails the key purpose, or violates a name
-/// constraint, which outrank it.
+/// A bundle authority is skipped, and anchors no path, unless it may issue certificates at the
+/// verification time:
 ///
-/// This follows the X509-SVID requirements for signing certificates and
-/// go-spiffe's checks of a root, with one difference: go-spiffe accepts a root
-/// whose `KeyUsage` has no bits set or is not minimally DER-encoded, and this
-/// function does not. A signing certificate must set `keyCertSign`, and the
-/// strict encoding is the one applied to intermediates.
+/// - it parses, and its validity period covers that time;
+/// - its `BasicConstraints` extension has `cA=true` and a readable path length; only a version 1
+///   certificate may omit the extension;
+/// - its `KeyUsage` extension, if present, includes `keyCertSign`, under the rule for
+///   intermediates. An extension with no bits set or with a non-minimal DER encoding fails it,
+///   although go-spiffe accepts both in a root.
 ///
-/// The function does not authorize the peer. A bundle source that holds
-/// federated bundles authenticates SPIFFE IDs from those trust domains too, so
-/// callers must check [`VerifiedX509Svid::spiffe_id`], including its trust
-/// domain. It does not check revocation, and it does not match DNS names or IP
-/// addresses.
+/// An authority with a `pathLenConstraint` of `n` anchors only paths with at most `n`
+/// intermediates. Every intermediate counts, self-issued ones included.
 ///
-/// It also does not prove that the peer holds the leaf's private key. A chain is
-/// public data, so a successful return only says the chain is a valid X509-SVID
-/// chain for that SPIFFE ID. In TLS the handshake proves possession of the key;
-/// any other protocol must do so itself before treating the peer as that SPIFFE ID.
+/// A path that verifies without the unused intermediates and the skipped authorities is accepted.
+/// One that only reaches a skipped authority fails with
+/// [`X509VerificationErrorKind::UnknownIssuer`].
 ///
-/// Requires the `x509-verify` feature.
+/// # Security
+///
+/// - **This does not authorize the peer.** A bundle source that holds federated bundles
+///   authenticates SPIFFE IDs from those trust domains too, so check
+///   [`VerifiedX509Svid::spiffe_id`], including its trust domain.
+/// - **It does not prove that the peer holds the leaf's private key.** A chain is public data. In
+///   TLS the handshake proves possession of the key; any other protocol must do so itself before
+///   treating the peer as that SPIFFE ID.
+/// - It does not check revocation, and it does not match DNS names or IP addresses.
+///
+/// [X509-SVID §5.2]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md#52-leaf-validation
+/// [§4.3]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md#43-key-usage
 ///
 /// # Examples
 ///
@@ -308,11 +300,11 @@ pub enum X509VerificationErrorKind {
 ///
 /// Returns [`X509SvidError`]:
 /// - [`X509SvidError::EmptyChain`] for an empty chain;
-/// - [`X509SvidError::Certificate`] for a chain that is too long, a leaf that
-///   does not parse as one DER certificate, or a leaf without exactly one URI
-///   SAN holding a valid SPIFFE ID;
-/// - a `Leaf*` variant or [`X509SvidError::UnparseableExtension`] for a leaf
-///   that violates the X509-SVID leaf profile;
+/// - [`X509SvidError::Certificate`] for a chain that is too long, or a leaf that does not parse
+///   as one DER certificate, has no `BasicConstraints` or `KeyUsage` extension, or does not have
+///   exactly one URI SAN holding a valid SPIFFE ID;
+/// - a `Leaf*` variant or [`X509SvidError::UnparseableExtension`] for a leaf that breaks another
+///   rule of step 2;
 /// - [`X509SvidError::InvalidVerificationTime`] if the time is before the Unix
 ///   epoch;
 /// - [`X509SvidError::BundleSourceError`] if the bundle source fails;
@@ -348,8 +340,7 @@ where
         .bundle_for_trust_domain(trust_domain)
         .map_err(|source| X509SvidError::BundleSourceError(Box::new(source)))?
         .ok_or_else(|| X509SvidError::BundleNotFound(trust_domain.clone()))?;
-    // Fail closed on a source that answers with another trust domain's bundle,
-    // whatever the reason: its authorities must never anchor this leaf.
+    // Fail closed on another trust domain's bundle: its authorities must never anchor this leaf.
     if bundle.trust_domain() != trust_domain {
         return Err(X509SvidError::BundleNotFound(trust_domain.clone()));
     }
@@ -480,9 +471,8 @@ fn eligible_intermediate(der: &CertificateDer<'_>) -> Option<Certificate> {
 
 /// Whether an issuer candidate's `KeyUsage` permits certificate signing.
 ///
-/// Missing `KeyUsage` remains eligible under RFC 5280 section 6.1.4(n). Parsing
-/// failures and duplicate extensions are never read as missing. This is the
-/// rule `spiffe-rustls` applies to peer intermediates.
+/// Missing `KeyUsage` remains eligible under RFC 5280 section 6.1.4(n). Parsing failures and
+/// duplicate extensions are never read as missing.
 ///
 /// Keep the functions from here to [`key_usage_allows_certificate_signing`] in
 /// sync with their counterparts in `spiffe-rustls/src/verifier.rs`. `spiffe`
@@ -495,15 +485,9 @@ fn issuer_allows_certificate_signing(der: &[u8]) -> bool {
 /// The constraints under which a bundle authority may anchor a path, or why it
 /// may never anchor one.
 ///
-/// A webpki trust anchor is only a subject, a key and name constraints, so the
-/// authority's own certificate is checked here: `BasicConstraints` must be
-/// present with `cA=true`, except in a version 1 certificate, which cannot carry
-/// extensions; a `KeyUsage` must permit certificate signing, by the strict
-/// intermediate rule; the validity period must cover the verification time; and
-/// a path may have no more intermediates than its `pathLenConstraint`. An
-/// authority that fails to parse may not anchor a path. This is how Go's
-/// `crypto/x509` (used by go-spiffe) checks a root, except that Go treats a
-/// `KeyUsage` with no bits as absent and accepts a non-minimal encoding.
+/// A webpki trust anchor is only a subject, a key and name constraints, so the authority's own
+/// certificate is checked here, by the rules that [`verify_chain`] documents. RFC 5280 leaves
+/// these checks to the relying party.
 pub(super) fn trust_anchor_constraints(
     der: &[u8],
 ) -> Result<AnchorConstraints, IneligibleAuthority> {
@@ -550,10 +534,9 @@ impl AnchorConstraints {
         self.validity.contains(time)
     }
 
-    /// Whether a path with `count` intermediates below the authority satisfies
-    /// its `pathLenConstraint`. Every intermediate counts, self-issued ones
-    /// included, as in Go's `crypto/x509` and in webpki's check of
-    /// intermediates.
+    /// Whether a path with `count` intermediates below the authority satisfies its
+    /// `pathLenConstraint`. Unlike in RFC 5280, self-issued intermediates count, as they do in
+    /// webpki's check of intermediates.
     fn allows_intermediates(self, count: usize) -> bool {
         self.max_intermediates
             .is_none_or(|max| u64::try_from(count).is_ok_and(|count| count <= u64::from(max)))
@@ -614,19 +597,18 @@ fn key_usage_permits_signing(cert: &x509_parser::certificate::X509Certificate<'_
 /// The `pathLenConstraint` of a `BasicConstraints` that permits certificate
 /// signing.
 ///
-/// `BasicConstraints` permits signing when present with a DER `cA=true`, or
-/// absent from a version 1 certificate, which has no path length. Malformed or
-/// duplicate extensions do not ([`IneligibleAuthority::NotCa`]). A `cA=true`
-/// whose `pathLenConstraint` x509-parser cannot read, such as one over
-/// `u32::MAX`, which Go reads, is [`IneligibleAuthority::UnreadablePathLength`].
+/// `BasicConstraints` permits signing when present with a DER `cA=true`, or absent from a
+/// version 1 certificate, which has no path length. Malformed or duplicate extensions do not
+/// ([`IneligibleAuthority::NotCa`]). A `cA=true` whose `pathLenConstraint` x509-parser cannot
+/// read, such as one over `u32::MAX`, is [`IneligibleAuthority::UnreadablePathLength`].
 fn ca_path_length(
     cert: &x509_parser::certificate::X509Certificate<'_>,
 ) -> Result<Option<u32>, IneligibleAuthority> {
     use x509_parser::prelude::FromDer as _;
 
     match cert.get_extension_unique(&x509_parser::oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS) {
-        // Version 1 cannot carry extensions, and Go accepts such a root. Go
-        // also accepts version 2, but webpki and rustls cannot use it as an anchor.
+        // Version 1 cannot carry extensions. Version 2 cannot either, but webpki and rustls
+        // cannot use it as an anchor.
         Ok(None) if cert.version() == x509_parser::x509::X509Version::V1 => Ok(None),
         Ok(Some(extension)) => {
             // cA must be the DER BOOLEAN TRUE (0xff), the first element of a

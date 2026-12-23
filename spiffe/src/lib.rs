@@ -101,9 +101,10 @@
 //! | `workload-api-core` | The shared base of `workload-api-x509` and `workload-api-jwt`: `transport-grpc` plus the runtime and protobuf dependencies. Adds no public items of its own |
 //! | `broker-api`, `broker-api-server` | [Experimental]: [SPIFFE Broker API] client and server bindings ([`broker_api`]) |
 //!
-//! Enable only one `jwt-verify-*` backend. With both compiled in, whether directly or through
-//! another crate, and no `jsonwebtoken` process default installed, `parse_and_validate` returns
-//! `AmbiguousCryptoProvider` for every token; `parse_and_validate_with_verifier` still works.
+//! Enable only one `jwt-verify-*` backend. When at least one is enabled, `parse_and_validate`
+//! returns `AmbiguousCryptoProvider` for every token if both crypto backends of `jsonwebtoken` are
+//! compiled in, by these features or by another crate, and no `jsonwebtoken` process default is
+//! installed; `parse_and_validate_with_verifier` still works.
 //! Libraries should leave the backend to the application.
 //!
 //! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md

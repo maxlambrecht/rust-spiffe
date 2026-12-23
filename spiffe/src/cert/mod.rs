@@ -1,6 +1,4 @@
-//! `Certificate` and `PrivateKey` types and helpers.
-//!
-//! These types wrap DER-encoded bytes and validate them at construction time.
+//! X.509 certificates and private keys, held as DER.
 
 use crate::cert::error::{CertificateError, Pkcs8DecodeError, PrivateKeyError};
 use crate::cert::parsing::{
@@ -15,7 +13,7 @@ pub(crate) mod parsing;
 
 /// A single DER-encoded X.509 certificate.
 ///
-/// Invariant: instances are always validated as parseable DER-encoded X.509.
+/// Construction checks that the bytes parse as one X.509 certificate.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Certificate(Vec<u8>);
 
@@ -25,16 +23,19 @@ impl Certificate {
         &self.0
     }
 
-    /// Extracts the SPIFFE ID from the certificate's URI SAN.
+    /// Returns the SPIFFE ID in the certificate's URI SAN.
     ///
-    /// This requires the certificate to contain **exactly one** URI SAN that parses
-    /// as a SPIFFE ID.
+    /// The certificate must contain **exactly one** URI SAN, and it must be a SPIFFE ID.
     ///
     /// # Errors
-    /// - [`CertificateError::MissingSpiffeId`] if no SPIFFE ID is present in the URI SAN.
-    /// - [`CertificateError::MultipleUriSanEntries`] if the certificate contains multiple URI SAN entries.
-    /// - [`CertificateError::OversizedUriSan`] if a URI SAN exceeds the maximum allowed length.
-    /// - [`CertificateError::ParseX509Certificate`] for parsing errors, including malformed URI SAN entries.
+    ///
+    /// - [`CertificateError::MissingX509Extension`] if there is no SAN extension.
+    /// - [`CertificateError::MissingSpiffeId`] if there is no URI SAN, or its URI doesn't have the
+    ///   `spiffe` scheme.
+    /// - [`CertificateError::InvalidSpiffeId`] if a `spiffe` URI is not a valid SPIFFE ID.
+    /// - [`CertificateError::MultipleUriSanEntries`] if there is more than one URI SAN.
+    /// - [`CertificateError::OversizedUriSan`] if the URI SAN exceeds the maximum length.
+    /// - [`CertificateError::ParseX509Certificate`] if parsing fails, malformed URI SANs included.
     pub fn spiffe_id(&self) -> Result<SpiffeId, CertificateError> {
         let x509 = parse_der_encoded_bytes_as_x509_certificate(self.as_bytes())?;
         extract_single_spiffe_id_from_uri_san(&x509)
@@ -73,9 +74,7 @@ impl TryFrom<Vec<u8>> for Certificate {
 
 /// A DER-encoded private key in PKCS#8 format.
 ///
-/// Invariant: instances are always validated as parseable PKCS#8.
-///
-/// This type is zeroized on drop.
+/// Construction checks that the bytes parse as PKCS#8. The key is zeroized on drop.
 #[derive(Clone, Eq, PartialEq, Zeroize)]
 #[zeroize(drop)]
 pub struct PrivateKey(Vec<u8>);
@@ -97,7 +96,6 @@ impl TryFrom<&[u8]> for PrivateKey {
     type Error = PrivateKeyError;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        // Validate that the bytes are a valid PKCS#8 private key.
         PrivateKeyInfoRef::try_from(bytes)
             .map_err(|source| PrivateKeyError::DecodePkcs8(Pkcs8DecodeError::new(source)))?;
         Ok(Self(Vec::from(bytes)))
@@ -108,7 +106,6 @@ impl TryFrom<Vec<u8>> for PrivateKey {
     type Error = PrivateKeyError;
 
     fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        // Validate that the bytes are a valid PKCS#8 private key.
         PrivateKeyInfoRef::try_from(bytes.as_slice())
             .map_err(|source| PrivateKeyError::DecodePkcs8(Pkcs8DecodeError::new(source)))?;
         Ok(Self(bytes))
@@ -123,16 +120,14 @@ impl std::fmt::Debug for PrivateKey {
     }
 }
 
-/// Extracts a SPIFFE ID from a DER-encoded X.509 certificate.
+/// Returns the SPIFFE ID in the URI SAN of a DER-encoded X.509 certificate.
 ///
-/// This requires the certificate to contain **exactly one** URI SAN that parses
-/// as a SPIFFE ID.
+/// Like [`Certificate::spiffe_id`], it requires exactly one URI SAN.
 ///
 /// # Errors
-/// - [`CertificateError::MissingSpiffeId`] if no SPIFFE ID is present in the URI SAN.
-/// - [`CertificateError::MultipleUriSanEntries`] if the certificate contains multiple URI SAN entries.
-/// - [`CertificateError::OversizedUriSan`] if a URI SAN exceeds the maximum allowed length.
-/// - [`CertificateError::ParseX509Certificate`] for parsing errors, including malformed URI SAN entries.
+///
+/// Returns [`CertificateError::ParseX509Certificate`] if `der` is not one X.509 certificate, or
+/// an error of [`Certificate::spiffe_id`].
 pub fn spiffe_id_from_der(der: &[u8]) -> Result<SpiffeId, CertificateError> {
     let x509 = parse_der_encoded_bytes_as_x509_certificate(der)?;
     extract_single_spiffe_id_from_uri_san(&x509)

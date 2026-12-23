@@ -284,10 +284,11 @@ No feature is on by default. [Installation](#installation) shows the usual choic
 `broker-api`, `broker-api-server` and `jwt-verify` are
 [experimental](../STABILITY.md#experimental-features).
 
-Enable only one `jwt-verify-*` backend. With both compiled in, whether directly or through
-another crate, and no `jsonwebtoken` process default installed, `parse_and_validate` returns
+Enable only one `jwt-verify-*` backend. When at least one is enabled, `parse_and_validate` returns
 [`JwtSvidError::AmbiguousCryptoProvider`](https://docs.rs/spiffe/latest/spiffe/enum.JwtSvidError.html#variant.AmbiguousCryptoProvider)
-for every token. A library should leave the choice to the application.
+for every token if both crypto backends of `jsonwebtoken` are compiled in, by these features or by
+another crate, and no `jsonwebtoken` process default is installed. A library should leave the
+choice to the application.
 
 ## Security
 

@@ -102,9 +102,8 @@ impl Fixture {
         self.sign(JwtAlg::ES256, HEADER, &payload(exp, nbf))
     }
 
-    /// Runs the token through both entry points, the built-in backend and
-    /// [`OpenSslVerifier`], and asserts they classify it identically; returns
-    /// the built-in path's result.
+    /// Returns the built-in path's result, after checking that the path through
+    /// [`OpenSslVerifier`] classifies the token identically.
     fn validate(&self, token: &str, nanos: u32) -> Result<JwtSvid, JwtSvidError> {
         let (builtin, through_verifier) = self.validate_both(token, nanos);
         assert_entry_points_agree(&builtin, &through_verifier);
@@ -179,10 +178,8 @@ fn assert_entry_points_agree(
     }
 }
 
-/// A real verifier implementation, the way an embedder routing signatures
-/// through the system OpenSSL module would write one. `Fixture::validate`
-/// runs every case through it next to the built-in backend, so the two entry
-/// points are exercised against each other.
+/// A verifier as an embedder on the system OpenSSL module would write it. `Fixture::validate`
+/// runs every case through it and through the built-in backend.
 struct OpenSslVerifier;
 
 impl OpenSslVerifier {
@@ -310,8 +307,7 @@ impl JwtSignatureVerifier for OpenSslVerifier {
             | JwtAlg::PS256
             | JwtAlg::PS384
             | JwtAlg::PS512 => Self::verify_rsa(algorithm, &jwk, signed_bytes, signature),
-            // ES512 is rejected by the shared policy before the verifier
-            // runs; the arm keeps this implementation safe to call directly.
+            // The shared policy rejects ES512 before the verifier runs.
             _ => Err(JwtSignatureError::unsupported_algorithm(
                 "ES512 is not supported",
             )),
@@ -337,10 +333,7 @@ fn jwt_signed_audience_and_claims_regression() {
     audiences.extend((0..32).map(|index| format!("other{index}")));
     let oversized_aud = format!(r#""aud":{}"#, serde_json::to_string(&audiences).unwrap());
 
-    // Claims parsing rejects absent or unparsable `aud` before the audience
-    // check. The backend no longer parses claims at all, so the audience
-    // decision is entirely this crate's. `validate_audience` has its own unit
-    // tests.
+    // Claims parsing rejects these before the audience check, which has its own unit tests.
     assert!(matches!(
         verify(r#""exp":2000000600"#, &["expected"]),
         Err(JwtSvidError::InvalidJson(_))
@@ -383,8 +376,6 @@ fn jwt_signed_audience_and_claims_regression() {
 
     verify_aud(r#""aud":"expected""#, &["expected"]).unwrap();
     verify_aud(r#""aud":["other","expected"]"#, &["expected"]).unwrap();
-    // A wrong audience reports `InvalidAudience`, like `validate_jwt_token`,
-    // on every verification path: the backend no longer checks the audience.
     assert!(matches!(
         verify_aud(r#""aud":"other""#, &["expected"]),
         Err(JwtSvidError::InvalidAudience { .. })
@@ -392,10 +383,7 @@ fn jwt_signed_audience_and_claims_regression() {
     verify_aud(r#""aud":"expected""#, &[]).unwrap_err();
 }
 
-// The decoded signature length is checked in shared code before either
-// verification path runs, so a decodable signature of the wrong length for
-// the algorithm classifies as `InvalidToken(Other)` on both paths and never
-// reaches a verifier.
+// A decodable signature of the wrong length for the algorithm never reaches a verifier.
 #[test]
 fn jwt_signature_length_checked_before_verification() {
     use std::cell::Cell;
@@ -441,7 +429,6 @@ fn jwt_signature_length_checked_before_verification() {
         "verifier reached with a wrong-length signature"
     );
 
-    // A correctly sized signature still reaches the verifier.
     JwtSvid::parse_and_validate_verified(
         &fixture.token(N + 600, None),
         &fixture.bundles,
@@ -453,10 +440,8 @@ fn jwt_signature_length_checked_before_verification() {
     assert_eq!(calls.get(), 1);
 }
 
-// The single clock reading happens after signature verification: time spent
-// inside a caller-supplied verifier (for example a busy HSM) counts against
-// the token, so a verifier that returns after `exp` has passed must not
-// salvage an expired token.
+// The clock is read after signature verification, so a token that expires while a slow
+// verifier (for example a busy HSM) runs is rejected.
 #[test]
 fn jwt_clock_read_after_signature_verification() {
     use std::cell::Cell;
@@ -476,8 +461,7 @@ fn jwt_clock_read_after_signature_verification() {
         }
     }
 
-    // The verifier call takes so long that the wall clock passes `exp` (N + 600)
-    // while it runs.
+    // Past `exp` (N + 600).
     let stalled = UNIX_EPOCH + Duration::new(u64::try_from(N + 601).unwrap(), 0);
 
     let fixture = Fixture::es256();
@@ -494,9 +478,8 @@ fn jwt_clock_read_after_signature_verification() {
     );
 }
 
-// Claims the backend's `decode` used to reject while validating them (a
-// negative `exp`, a lone surrogate in `iss`) classify identically through
-// both entry points now that claims validation is entirely this crate's.
+// Claims validation is entirely this crate's, so both entry points classify these claims
+// identically.
 #[test]
 fn jwt_entry_points_agree_on_claims_validation() {
     struct AcceptingVerifier;
@@ -523,7 +506,7 @@ fn jwt_entry_points_agree_on_claims_validation() {
         )
     };
 
-    // `iss` is never validated; a lone surrogate stays acceptable.
+    // `iss` is never validated, so a lone surrogate is accepted.
     let claims = format!(
         r#"{{"sub":"spiffe://example.org/service","aud":"audience","exp":{},"iss":"\ud800A"}}"#,
         N + 600
@@ -900,8 +883,6 @@ fn jwt_verification_controls_and_private_claims() {
     let claims_json = r#"{"sub":"spiffe://example.org/service","aud":"audience","exp":2000000600,"iat":"unrestricted","iss":{"private":true},"extra":{"roles":["reader"]}}"#;
     let token = fixture.sign(JwtAlg::ES256, HEADER, claims_json);
     fixture.validate(&token, 0).unwrap();
-    // A wrong audience reports `InvalidAudience`, like `validate_jwt_token`;
-    // `AudienceMismatch` is deprecated and no longer returned here.
     for audience in [vec!["wrong"], vec![]] {
         assert!(matches!(
             JwtSvid::parse_and_validate_with_clock(&token, &fixture.bundles, &audience, || {
@@ -1073,10 +1054,8 @@ fn jwt_temporal_clock_read_once_and_failure() {
     }
 }
 
-// Retaining the claim set must not change which tokens parse or verify. The
-// expected outcomes were recorded against the parser before retention existed.
-// Each unusual payload is one where reading every claim into a JSON value could
-// otherwise add a rejection.
+// Retaining the claim set must not change which tokens parse or verify. Each unusual payload is
+// one where reading every claim into a JSON value could otherwise add a rejection.
 #[test]
 fn jwt_claim_retention_preserves_acceptance() {
     let fixture = Fixture::es256();
@@ -1092,8 +1071,7 @@ fn jwt_claim_retention_preserves_acceptance() {
         (r#","iat":1,"iat":2"#.to_owned(), true),
         (r#","iat":"later","nbf":1999999999,"iss":1,"jti":{}"#.to_owned(), true),
         (r#","iat":null,"iss":null,"jti":null"#.to_owned(), true),
-        // The issuer is never validated; a lone surrogate in `iss` stays
-        // acceptable now that the backend verifies only the signature.
+        // The issuer is never validated.
         (r#","iss":"\ud800A""#.to_owned(), true),
         (
             r#","act":{"sub":"spiffe://example.org/actor","act":{"sub":"spiffe://example.org/root"}}"#
@@ -1118,10 +1096,7 @@ fn jwt_claim_retention_preserves_acceptance() {
         assert_eq!(fixture.validate(&token, 0).is_ok(), *verifies, "{extra}");
     }
 
-    // A duplicate `iss` rejects during shared claims parsing, like a duplicate
-    // `sub` or `exp`, before signature verification; the parse-only path and
-    // both verification entry points report `InvalidJson`. The issuer value
-    // itself stays unvalidated (see the surrogate case above).
+    // Shared claims parsing rejects a duplicate `iss`, although it doesn't validate the value.
     let token = fixture.sign(
         JwtAlg::ES256,
         HEADER,
@@ -1280,10 +1255,7 @@ fn jwt_json_errors_omit_token_text() {
         }
     }
 
-    // The signature segment is decoded in shared code before either
-    // verification path runs: text that is not base64url returns
-    // `InvalidBase64`, and a decodable signature of the wrong length for the
-    // algorithm returns `InvalidToken`. Neither error contains the segment.
+    // Neither signature segment is valid base64url. The error must not contain it.
     let signed = fixture.token(N + 600, None);
     let unsigned = signed.rsplit_once('.').unwrap().0;
     for signature in ["\u{1b}[31mforged-canary", "canary"] {

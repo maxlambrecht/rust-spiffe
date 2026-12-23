@@ -615,8 +615,7 @@ fn an_authority_that_cannot_sign_does_not_hide_one_that_can() {
 
 #[test]
 fn accepts_a_version_1_authority_without_basic_constraints() {
-    // A version 1 certificate cannot carry extensions. Go's crypto/x509 also
-    // accepts one as a root.
+    // A version 1 certificate cannot carry extensions.
     for names in [&["leaf", "intermediate-a"][..], &["leaf-direct"]] {
         let verified = verify_under(&["root-a-v1"], names, VERIFY_AT)
             .unwrap_or_else(|e| panic!("{names:?}: {e}"));
@@ -643,11 +642,10 @@ fn only_a_version_1_authority_may_omit_basic_constraints() {
             "root-a-no-key-cert-sign",
             IneligibleAuthority::NoKeyCertSign,
         ),
-        // Stricter than Go's crypto/x509, which treats an empty KeyUsage as
-        // absent and accepts a non-minimal encoding.
+        // go-spiffe accepts these two.
         ("root-a-empty-ku", IneligibleAuthority::NoKeyCertSign),
         ("root-a-nonminimal-ku", IneligibleAuthority::NoKeyCertSign),
-        // Go reads a pathLenConstraint of 2^32; x509-parser does not.
+        // A pathLenConstraint of 2^32, which x509-parser does not read.
         (
             "root-a-pathlen-unreadable",
             IneligibleAuthority::UnreadablePathLength,
@@ -662,8 +660,7 @@ fn only_a_version_1_authority_may_omit_basic_constraints() {
 
 #[test]
 fn applies_the_path_length_constraint_of_an_authority() {
-    // An authority with pathLenConstraint n anchors paths with at most n
-    // intermediates, as in Go's crypto/x509. webpki anchors carry no path length.
+    // webpki anchors carry no path length, so this crate applies the authority's.
     let direct = &["leaf-direct"][..];
     let one = &["leaf", "intermediate-a"][..];
     let two = &["leaf-below-a2", "intermediate-a2", "intermediate-a"][..];
@@ -699,8 +696,8 @@ fn a_path_length_constraint_does_not_hide_another_authority() {
 
 #[test]
 fn counts_a_self_issued_intermediate_against_the_path_length() {
-    // As in Go's crypto/x509, and unlike RFC 5280, a self-issued intermediate
-    // counts: this path has two intermediates below the authority.
+    // Unlike in RFC 5280, a self-issued intermediate counts: this path has two intermediates
+    // below the authority.
     let names = [
         "leaf-below-self-issued",
         "intermediate-a-self-issued",

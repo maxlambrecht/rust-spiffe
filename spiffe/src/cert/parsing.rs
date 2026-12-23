@@ -15,25 +15,15 @@ use x509_parser::prelude::GeneralName;
 
 const MAX_URI_LENGTH: usize = 2048;
 
-/// Maximum number of certificates allowed in a certificate chain.
+/// Maximum number of certificates in a certificate chain.
 ///
-/// This limit prevents `DoS` attacks through excessive memory allocation and processing time.
-/// A typical SPIFFE X.509-SVID chain contains 1-3 certificates (leaf + intermediate(s) + optional root).
-/// A limit of 16 certificates is conservative and sufficient for legitimate use cases while preventing
-/// resource exhaustion attacks from adversarial or malformed inputs.
+/// Bounds the memory and time that a malformed or adversarial chain can take. An X.509-SVID
+/// chain typically has 1 to 3 certificates.
 pub(crate) const MAX_CERT_CHAIN_LENGTH: usize = 16;
 
-/// Takes a concatenated chain of DER-encoded certificates and parses it
-/// into a `Vec<Certificate>`.
+/// Parses a chain of concatenated DER certificates, of at most [`MAX_CERT_CHAIN_LENGTH`].
 ///
-/// # Security
-///
-/// Enforces a maximum chain length to prevent `DoS` attacks through
-/// excessive memory allocation. See [`MAX_CERT_CHAIN_LENGTH`] for details.
-///
-/// **Note**: Intended for parsing certificate chains (e.g., X.509-SVID chains).
-/// For parsing X.509 bundles, use [`to_certificate_vec_unbounded`] instead, as bundles
-/// may legitimately contain many certificates.
+/// Bundles can hold more certificates: use [`to_certificate_vec_unbounded`] for them.
 pub(crate) fn to_certificate_vec(
     cert_chain_der: &[u8],
 ) -> Result<Vec<Certificate>, CertificateError> {
@@ -41,7 +31,6 @@ pub(crate) fn to_certificate_vec(
     let mut certs = Vec::new();
 
     while !rest.is_empty() {
-        // Enforce maximum chain length before parsing to prevent resource exhaustion.
         if certs.len() >= MAX_CERT_CHAIN_LENGTH {
             return Err(CertificateError::TooManyCertificates {
                 max: MAX_CERT_CHAIN_LENGTH,
@@ -50,7 +39,6 @@ pub(crate) fn to_certificate_vec(
 
         let (new_rest, cert) = parse_x509_certificate(rest)?;
 
-        // Validate and store the original DER bytes
         certs.push(Certificate::from_x509(&cert));
 
         rest = new_rest;
@@ -59,16 +47,10 @@ pub(crate) fn to_certificate_vec(
     Ok(certs)
 }
 
-/// Takes a concatenated list of DER-encoded certificates and parses it
-/// into a `Vec<Certificate>` without enforcing a maximum length limit.
+/// Parses the concatenated DER certificates of an X.509 bundle, with no limit on their number.
 ///
-/// Intended for parsing X.509 bundles, which may legitimately
-/// contain many trust anchors. For certificate chains (e.g., X.509-SVID
-/// chains), use [`to_certificate_vec`] instead, which enforces a length limit.
-///
-/// **Note**: Intentionally unbounded. Callers must enforce
-/// input limits (e.g., via resource limits or size checks) if needed to prevent
-/// resource exhaustion from adversarial inputs.
+/// Callers must limit the input if it can be adversarial. For certificate chains, use
+/// [`to_certificate_vec`].
 pub(crate) fn to_certificate_vec_unbounded(
     cert_list_der: &[u8],
 ) -> Result<Vec<Certificate>, CertificateError> {
@@ -78,7 +60,6 @@ pub(crate) fn to_certificate_vec_unbounded(
     while !rest.is_empty() {
         let (new_rest, cert) = parse_x509_certificate(rest)?;
 
-        // Validate and store the original DER bytes
         certs.push(Certificate::from_x509(&cert));
 
         rest = new_rest;
@@ -87,13 +68,7 @@ pub(crate) fn to_certificate_vec_unbounded(
     Ok(certs)
 }
 
-/// Parses the given DER-encoded bytes as a single X.509 certificate.
-///
-/// The input must contain exactly one DER-encoded certificate with no trailing
-/// bytes. Any data after the parsed certificate is rejected as invalid.
-///
-/// Returns a [`CertificateError`] if the input is not a parseable DER-encoded
-/// X.509 certificate or contains trailing bytes.
+/// Parses exactly one DER-encoded X.509 certificate. Trailing bytes are an error.
 pub(crate) fn parse_der_encoded_bytes_as_x509_certificate(
     der_bytes: &[u8],
 ) -> Result<X509Certificate<'_>, CertificateError> {
@@ -107,9 +82,8 @@ pub(crate) fn parse_der_encoded_bytes_as_x509_certificate(
 /// Parses the DER certificate at the start of `input` and returns the bytes
 /// after it.
 ///
-/// Only `tbsCertificate` is signed, so the rest of the certificate is checked
-/// here (see [`unsigned_parts_are_exact`]): x509-parser accepts unsigned bytes
-/// that Go's `crypto/x509` and webpki reject.
+/// Only `tbsCertificate` is signed, and x509-parser accepts deviations in the rest of the
+/// certificate, so [`unsigned_parts_are_exact`] checks it.
 fn parse_x509_certificate(input: &[u8]) -> Result<(&[u8], X509Certificate<'_>), CertificateError> {
     let (rest, cert) = x509_parser::parse_x509_certificate(input).map_err(|e| match e {
         Err::Incomplete(_) => invalid_certificate(),
@@ -126,8 +100,7 @@ fn parse_x509_certificate(input: &[u8]) -> Result<(&[u8], X509Certificate<'_>), 
 /// Whether the parts of a DER certificate outside the signature are exact: the
 /// outer SEQUENCE holds `tbsCertificate`, `signatureAlgorithm` and
 /// `signatureValue` and nothing after them, each with a minimal DER length, and
-/// `signatureAlgorithm` equals the TBS `signature` field, as Go's `crypto/x509`
-/// and webpki require.
+/// `signatureAlgorithm` equals the TBS `signature` field. webpki requires the same.
 ///
 /// x509-parser discards bytes after `signatureValue` and after the algorithm
 /// parameters, does not compare the two algorithm identifiers, and reads
@@ -244,8 +217,9 @@ pub(crate) fn get_x509_extension<'a>(
     }
 }
 
-/// Returns the SPIFFE ID in the certificate's only URI SAN, or `None` if that URI isn't a
-/// SPIFFE ID or there is no URI SAN. A second URI SAN of any scheme is an error.
+/// Returns the SPIFFE ID in the certificate's only URI SAN, or `None` if there is no URI SAN or
+/// its scheme isn't `spiffe`. A second URI SAN of any scheme is an error, and so is a `spiffe`
+/// URI that isn't a valid SPIFFE ID.
 pub(crate) fn extract_spiffe_id_from_uri_san(
     cert: &X509Certificate<'_>,
 ) -> Result<Option<SpiffeId>, CertificateError> {
@@ -284,8 +258,6 @@ pub(crate) fn extract_spiffe_id_from_uri_san(
         };
 
         uri_count += 1;
-        // X.509-SVID leaf certificates must contain exactly one URI SAN entry.
-        // Reject early as soon as a second URI SAN appears, regardless of scheme.
         if uri_count > 1 {
             return Err(CertificateError::MultipleUriSanEntries);
         }
@@ -300,7 +272,6 @@ pub(crate) fn extract_spiffe_id_from_uri_san(
             continue;
         }
 
-        // Strict: any SPIFFE-scheme URI must parse as a valid SPIFFE ID.
         id = Some(SpiffeId::new(uri)?);
     }
 

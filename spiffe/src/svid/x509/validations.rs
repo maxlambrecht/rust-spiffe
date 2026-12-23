@@ -46,8 +46,8 @@ fn validate_x509_leaf_certificate(cert: &X509Certificate<'_>) -> Result<(), X509
             Err(X509SvidError::LeafCertificateHasCaFlag)
         }
         ParsedExtension::BasicConstraints(_) => Ok(()),
-        // Extension OID is present but content could not be parsed.
-        // Reject to prevent bypassing validation via malformed extensions.
+        // Present but unparseable, here and below: reject, so that a malformed extension can't
+        // bypass the check.
         _ => Err(X509SvidError::UnparseableExtension {
             extension: "BasicConstraints",
         }),
@@ -62,8 +62,6 @@ fn validate_signing_certificate(cert: &X509Certificate<'_>) -> Result<(), X509Sv
         ParsedExtension::BasicConstraints(_) => {
             return Err(X509SvidError::SigningCertificateMissingCaFlag);
         }
-        // Extension OID is present but content could not be parsed.
-        // Reject to prevent bypassing validation via malformed extensions.
         _ => {
             return Err(X509SvidError::UnparseableExtension {
                 extension: "BasicConstraints",
@@ -77,8 +75,6 @@ fn validate_signing_certificate(cert: &X509Certificate<'_>) -> Result<(), X509Sv
         ParsedExtension::KeyUsage(_) => {
             return Err(X509SvidError::SigningCertificateMissingKeyCertSign);
         }
-        // Extension OID is present but content could not be parsed.
-        // Reject to prevent bypassing validation via malformed extensions.
         _ => {
             return Err(X509SvidError::UnparseableExtension {
                 extension: "KeyUsage",
@@ -102,8 +98,6 @@ fn validate_leaf_certificate_key_usage(cert: &X509Certificate<'_>) -> Result<(),
             Err(X509SvidError::LeafCertificateHasKeyCertSign)
         }
         ParsedExtension::KeyUsage(_) => Ok(()),
-        // Extension OID is present but content could not be parsed.
-        // Reject to prevent bypassing validation via malformed extensions.
         _ => Err(X509SvidError::UnparseableExtension {
             extension: "KeyUsage",
         }),

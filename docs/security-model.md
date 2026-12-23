@@ -91,8 +91,8 @@ anchor is outside the protection this library can provide.
   signed, so the rest is checked exactly: the outer SEQUENCE holds
   `tbsCertificate`, `signatureAlgorithm` and `signatureValue` and nothing
   after them, each with a minimal DER length, and `signatureAlgorithm` equals
-  the TBS `signature` field, as Go's `crypto/x509` and webpki require. Go
-  accepts bytes after `signatureValue`; they are rejected here.
+  the TBS `signature` field, as webpki requires. Go's `crypto/x509` accepts
+  bytes after `signatureValue`; they are rejected here.
 - `X509Svid::parse_from_der` checks the SPIFFE certificate profile and that the
   private key matches the leaf's public key, as go-spiffe does: the RSA modulus
   and exponent, or the EC curve and point. It reads the key's public part from

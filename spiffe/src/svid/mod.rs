@@ -8,13 +8,7 @@ pub mod jwt;
 #[cfg(feature = "x509")]
 pub mod x509;
 
-/// Represents a source of SVIDs.
-///
-/// This trait returns an `Arc` to avoid forcing either:
-/// - cloning large SVID structs, or
-/// - exposing borrowing lifetimes in the public API.
-///
-/// Implementations are free to internally cache and rotate SVIDs.
+/// A source of SVIDs, which implementations can cache and rotate.
 pub trait SvidSource {
     /// The type of the SVIDs provided by the source.
     type Item: Send + Sync + 'static;

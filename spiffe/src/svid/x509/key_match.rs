@@ -56,8 +56,6 @@ pub(super) fn ensure_private_key_matches(
             if key_curve != spki_curve {
                 return Err(X509SvidError::PrivateKeyMismatch);
             }
-            // The point may be in the ECPrivateKey, in the PKCS#8 v2 publicKey
-            // field, or in both, where they must agree.
             let key_point = match (ec_key.public_key, key.public_key) {
                 (Some(inner), Some(outer)) => {
                     let (inner, outer) = (ec_point(inner)?, ec_point(outer)?);
