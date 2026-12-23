@@ -153,7 +153,8 @@ accept any rustls configuration, and `PeerIdentity` only reports the URI SAN of 
 the configured verifier let through. With another verifier, `require_spiffe_id()` can return
 an ID that no trust bundle vouched for.
 
-`PeerIdentity::new` builds a value for tests.
+`PeerIdentity::new` builds a value for tests. To test whole handshakes without an agent, see
+[Testing without SPIRE](../docs/testing-without-spire.md).
 
 ## Errors
 

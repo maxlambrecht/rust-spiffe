@@ -118,7 +118,8 @@ already run works only if it's configured as the script does it.
 
 `make doc-examples` compiles the Rust blocks of the READMEs and of the guides in `docs/`
 as shown, with `cargo check`, outside the workspace and with the dependencies of the TOML
-block above them. It doesn't run them, and leaves out the migration guides.
+block above them. It leaves out the migration guides, and runs only the guides in `TESTS`, in
+`doc-checks/examples.py`: their blocks are one test file, which goes through `cargo test`.
 
 - A new block needs no registration. If it uses something that its text gives, such as a
   `source` or a value from an earlier block, add that to `CONTEXT` in

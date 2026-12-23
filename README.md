@@ -29,6 +29,7 @@ with [rustls](https://crates.io/crates/rustls), and a client for the SPIRE agent
 | Accept JWT-SVIDs from other workloads | `spiffe` with `jwt-source` and a `jwt-verify-*` backend: [validate the token, then authorize the caller](spiffe/README.md#validate-a-token-you-receive) |
 | Parse and compare SPIFFE IDs and trust domains only | `spiffe` with no features |
 | Verify an X.509-SVID chain in your own TLS stack | `spiffe` with `x509-verify` |
+| Test your service without a SPIRE agent | the [testing guide](docs/testing-without-spire.md) |
 | Obtain SVIDs on behalf of other workloads (a proxy or node agent) | `spire-api` |
 
 ## Example
@@ -89,6 +90,8 @@ example in the audience check of JWT-SVID fetches.
   what they return, and how to bound startup.
 - [Observability](docs/observability.md): what to log, count and alert on in production.
 - [Integration recipes](docs/spiffe-rustls-integrations.md) for tokio-rustls, axum, hyper, reqwest and tonic.
+- [Testing without SPIRE](docs/testing-without-spire.md): how to test authorization, JWT-SVID
+  validation, mTLS and rotation with `cargo test` alone.
 - [Security model](docs/security-model.md): what the crates check and what they leave to you.
 - Migration guides: [`spiffe` 0.20 and `spire-api` 0.12](docs/migration-spiffe-0.20.md),
   [`spiffe-rustls` 0.12 and `spiffe-rustls-tokio` 0.8](docs/migration-spiffe-rustls-0.12.md).

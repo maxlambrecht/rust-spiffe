@@ -128,6 +128,8 @@ let auth = authorizer::from_fn(|peer| {
 
 The reason appears in errors and logs, so it must not contain secrets. `PeerContext::new`
 builds a context for testing an authorizer.
+[Testing without SPIRE](../docs/testing-without-spire.md) shows such a test, and one of whole
+mTLS handshakes.
 
 ## Trust-domain policy
 

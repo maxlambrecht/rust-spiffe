@@ -14,6 +14,7 @@ client recipes are the body of an async function that returns
 The axum and tonic recipes come from the example programs in
 [`spiffe-rustls-grpc-examples`](../spiffe-rustls-grpc-examples), which is not published.
 CI builds those programs and every recipe on this page with the dependencies shown here.
+To test your integration without an agent, see [Testing without SPIRE](testing-without-spire.md).
 
 ## What every integration needs
 
