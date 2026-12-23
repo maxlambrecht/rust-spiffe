@@ -1,6 +1,6 @@
 [package]
 name = "spiffe-rustls"
-version = "0.12.0"
+version = "0.12.1"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -25,7 +25,8 @@ enum_no_repr_variant_discriminant_changed = "allow"
 workspace = true
 
 [dependencies]
-spiffe = { version = "0.20", path = "../spiffe", features = ["x509-source"] }
+# 0.20.1: `TerminalSourcePolicy::RetainFinal` needs a source that publishes nothing after it closes.
+spiffe = { version = "0.20.1", path = "../spiffe", features = ["x509-source"] }
 rustls = { version = "0.23.29", default-features = false, features = ["std"] }
 # Verifies client chains against the anchors valid at the handshake time, which
 # rustls's client verifier cannot do without being rebuilt. rustls already
@@ -47,7 +48,7 @@ tracing = { version = "0.1", optional = true }
 # Covers applications that enable rustls's TLS 1.2 support.
 rustls = { version = "0.23.29", default-features = false, features = ["tls12"] }
 # `x509-verify`: parity tests between `verify_chain` and the verifiers.
-spiffe = { version = "0.20", path = "../spiffe", features = ["jwt-source", "x509-verify"] }
+spiffe = { version = "0.20.1", path = "../spiffe", features = ["jwt-source", "x509-verify"] }
 # These serve a local Workload API in the tests.
 tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
 tonic-prost = "0.14"

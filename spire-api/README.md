@@ -6,7 +6,7 @@
 
 Client for the SPIRE agent's Delegated Identity API.
 
-Upgrading from 0.11? See [`spire-api` 0.12](../docs/migration-spiffe-0.20.md#7-spire-api-012)
+Upgrading from 0.11? See [`spire-api` 0.12](https://github.com/maxlambrecht/rust-spiffe/blob/spire-api-0.12.1/docs/migration-spiffe-0.20.md#7-spire-api-012)
 in the `spiffe` migration guide.
 
 The [Delegated Identity API](https://spiffe.io/docs/latest/deploying/spire_agent/#delegated-identity-api)
@@ -141,7 +141,7 @@ transport on purpose, build a `tonic::transport::Channel` and pass it to
 `spire-api` follows SemVer as Cargo applies it, so `0.12.x` releases are compatible. A
 compatible release can start to reject input only to fix a vulnerability or because the SPIFFE
 specifications forbid that input. The MSRV is Rust 1.88. The
-[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
+[stability and versioning policy](https://github.com/maxlambrecht/rust-spiffe/blob/spire-api-0.12.1/STABILITY.md) has the release schedule and the rules for
 deprecations and the generated `pb` modules.
 
 ## License

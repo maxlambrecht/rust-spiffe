@@ -6,7 +6,7 @@
 
 [SPIFFE](https://spiffe.io)-based mutual TLS integration for rustls.
 
-Upgrading from 0.11? See the [0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md).
+Upgrading from 0.11? See the [0.12 migration guide](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/migration-spiffe-rustls-0.12.md).
 
 The crate builds `rustls::ClientConfig` and `rustls::ServerConfig` values from a
 [`spiffe::X509Source`](https://crates.io/crates/spiffe). A configuration presents the
@@ -18,7 +18,7 @@ rotation needs no restart.
 It does no I/O and has no HTTP or gRPC layer: the configurations work with any stack on
 rustls 0.23. [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio) adds an
 acceptor and connector that return the peer's SPIFFE ID, and the
-[integration recipes](../docs/spiffe-rustls-integrations.md) cover tokio-rustls, axum, hyper,
+[integration recipes](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/spiffe-rustls-integrations.md) cover tokio-rustls, axum, hyper,
 reqwest and tonic.
 
 ## Installation
@@ -63,7 +63,7 @@ let client_config = mtls_client(source.clone(), authorizer::exact(["spiffe://exa
 
 Pass the configurations to `tokio_rustls::TlsAcceptor` and `TlsConnector`, to
 `spiffe-rustls-tokio`, or to your HTTP or gRPC stack. The
-[integration recipes](../docs/spiffe-rustls-integrations.md) have servers with a connection
+[integration recipes](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/spiffe-rustls-integrations.md) have servers with a connection
 limit and timeouts, which the configurations don't set.
 
 Clones of a source share one background task. Keep one clone and call
@@ -124,7 +124,7 @@ let auth = authorizer::from_fn(|peer| {
 
 The reason appears in errors and logs, so it must not contain secrets. `PeerContext::new`
 builds a context for testing an authorizer.
-[Testing without SPIRE](../docs/testing-without-spire.md) shows such a test, and one of whole
+[Testing without SPIRE](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/testing-without-spire.md) shows such a test, and one of whole
 mTLS handshakes.
 
 ## Trust-domain policy
@@ -308,7 +308,7 @@ a process default is installed. Check with `cargo tree -e features -i rustls`. I
 `ring` and `aws_lc_rs`, install one at startup:
 
 ```rust
-rustls::crypto::ring::default_provider()
+rustls::crypto::aws_lc_rs::default_provider()
     .install_default()
     .expect("no process-default crypto provider is installed yet");
 ```
@@ -319,7 +319,7 @@ rustls::crypto::ring::default_provider()
 `tracing` emit diagnostics about the material, and enable the same feature of `spiffe`; a rejected
 peer is not logged, because the handshake error carries the reason. The
 [crate documentation](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/#feature-flags) describes
-each feature, and [Observability](../docs/observability.md) what is logged.
+each feature, and [Observability](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/observability.md) what is logged.
 
 ## Examples
 
@@ -345,7 +345,7 @@ cargo run -p spiffe-rustls-grpc-examples --bin grpc_client_mtls
 ```
 
 `tonic-rustls` 0.3 always enables rustls's `ring` backend. The
-[recipe](../docs/spiffe-rustls-integrations.md#with-tonic-rustls) has the dependencies that
+[recipe](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/spiffe-rustls-integrations.md#with-tonic-rustls) has the dependencies that
 build only that backend, and the limits of its server.
 
 ## Security
@@ -357,15 +357,15 @@ build only that backend, and the limits of its server.
   bundle for. The authorizer is the only check on which workloads are accepted.
 - Not checked: revocation, DNS or IP names.
 
-[Security model](../docs/security-model.md#tls-peer-verification-and-authorization) has the
-full rules. Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).
+[Security model](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/docs/security-model.md#tls-peer-verification-and-authorization) has the
+full rules. Report vulnerabilities as described in [SECURITY.md](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/SECURITY.md).
 
 ## Stability
 
 `spiffe-rustls` follows SemVer as Cargo applies it, so `0.12.x` releases are compatible. A
 compatible release can start to reject input only to fix a vulnerability or because the SPIFFE
 specifications forbid that input. The MSRV is Rust 1.88. The
-[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
+[stability and versioning policy](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.1/STABILITY.md) has the release schedule and the rules for
 deprecations.
 
 ## License

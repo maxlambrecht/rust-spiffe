@@ -1,10 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [0.12.1] - 2026-12-23
 
 ### Documentation
 
 - Correct the [quick start](README.md#quick-start) and the other examples, which could wait forever for the agent: each call now has a timeout, because `DelegatedIdentityClient` has none of its own.
+- Correct the documentation of `DelegatedIdentityError::Transport`: it also reports failed calls and streams, not only a failed connection.
 
 ## [0.12.0] - 2026-12-22
 

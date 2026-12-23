@@ -97,9 +97,7 @@ CONTEXT = {
         "args": SOURCE,
         "deps": 'rustls = "0.23"',
     },
-    ("spiffe-rustls/README.md", "Crypto provider"): {
-        "deps": 'rustls = { version = "0.23", features = ["ring"] }'
-    },
+    ("spiffe-rustls/README.md", "Crypto provider"): {"deps": 'rustls = "0.23"'},
     ("spire-api/README.md", "Streaming updates"): {
         "after": "Quick start",
         "prose": ["futures-util"],
