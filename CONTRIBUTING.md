@@ -91,30 +91,23 @@ because it:
   directory
 - leaves two SPIRE servers and two agents running
 
-`--yes` accepts this. Without it, the script changes nothing and exits. The scripts
-need `curl`, `pkill` and `killall`.
+`--yes` accepts this. Without it, the script changes nothing and exits. The script
+needs `curl`, `tar`, `sha256sum` and `pkill`.
 
 From the repository root, run the script and the tests as the same user, because the
 registration entries match its user ID:
 
 ```bash
-.github/workflows/scripts/run-spire.sh --yes
-
-export SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock
-export SPIFFE_ENDPOINT_SOCKET_FEDERATED=unix:/tmp/spire-agent-federated/public/api.sock
-export SPIRE_ADMIN_ENDPOINT_SOCKET=unix:/tmp/spire-agent/admin/api.sock
-
-make integration-tests
+.github/workflows/scripts/run-spire.sh --yes &&
+  SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock \
+  SPIFFE_ENDPOINT_SOCKET_FEDERATED=unix:/tmp/spire-agent-federated/public/api.sock \
+  SPIRE_ADMIN_ENDPOINT_SOCKET=unix:/tmp/spire-agent/admin/api.sock \
+  make integration-tests
 ```
 
-To clean up on the same machine, kill every `spire-server` and `spire-agent` process,
-again not only the script's own, then delete the files left behind:
-
-```bash
-.github/workflows/scripts/cleanup-spire.sh --yes &&
-  rm -rf spire-1.16.0 /tmp/spire-server /tmp/spire-server-federated \
-    /tmp/spire-agent /tmp/spire-agent-federated
-```
+SPIRE keeps running, so to run the tests again, repeat the command without its first
+line. Running the script again kills the earlier SPIRE and deletes its `/tmp` folders
+first. When you're done, discard the virtual machine or container.
 
 The tests check exact trust domains, SPIFFE IDs, hints and SVID counts, so a SPIRE you
 already run works only if it's configured as the script does it.
