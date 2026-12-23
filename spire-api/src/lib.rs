@@ -76,7 +76,7 @@
 /// and identity metadata remain visible. Public fields and protobuf serialization
 /// still contain the full credentials; formatting those fields directly is not redacted.
 ///
-/// [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/spire-api-0.12.0/STABILITY.md#beyond-cargos-semver-rules
+/// [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/spire-api-0.12.1/STABILITY.md#beyond-cargos-semver-rules
 //
 // Don't edit the included files. Regenerate them with `cargo run -p xtask -- gen spire-api`.
 // The generated code doesn't meet the lints below.

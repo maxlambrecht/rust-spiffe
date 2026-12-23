@@ -58,7 +58,7 @@ default is installed, because rustls can't choose a provider. Install one at sta
 before building any rustls configuration:
 
 ```rust
-rustls::crypto::ring::default_provider()
+rustls::crypto::aws_lc_rs::default_provider()
     .install_default()
     .expect("no process-default crypto provider is installed yet");
 ```
@@ -226,8 +226,8 @@ let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 
 `RetainFinal` keeps only the final permitted material, and only while its SVID is
 valid. It doesn't restore withdrawn, pending, expired or unconvertible material. Use it with
-`spiffe` 0.20.1 or later: with 0.20.0, new handshakes can fail with `Error::PendingRevision`
-if the source closes during a rotation.
+`spiffe` 0.20.1 or later, which `spiffe-rustls` 0.12.1 requires: with 0.20.0, new handshakes can
+fail with `Error::PendingRevision` if the source closes during a rotation.
 
 `TerminalSourcePolicy` is `#[non_exhaustive]`: add a wildcard arm to a `match` on it.
 

@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "spiffe"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "arc-swap",
  "base64ct",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "spiffe-rustls"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "oid-registry",
  "rustls",
@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "spiffe-rustls-tokio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "rustls",
  "spiffe",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "spire-api"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "futures",
  "prost",

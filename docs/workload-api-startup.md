@@ -1,6 +1,6 @@
 # Workload API startup
 
-> This page describes the `main` branch. For a released version, open it at that release's [tag](https://github.com/maxlambrecht/rust-spiffe/tags), for example `spiffe-0.20.0`.
+> This page describes the `main` branch. For a released version, open it at that release's [tag](https://github.com/maxlambrecht/rust-spiffe/tags), for example `spiffe-0.20.1`.
 
 `X509SourceBuilder::build()` and `JwtSourceBuilder::build()` wait for accepted
 initial material before publishing a source or spawning its supervisor. The

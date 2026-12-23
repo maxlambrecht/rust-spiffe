@@ -109,10 +109,10 @@
 //!
 //! [SPIFFE Workload API]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md
 //! [SPIFFE Broker API]: https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Broker_API.md
-//! [Experimental]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/STABILITY.md#experimental-features
+//! [Experimental]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/STABILITY.md#experimental-features
 //! [`spiffe-rustls`]: https://docs.rs/spiffe-rustls
-//! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/workload-api-startup.md
-//! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.0/docs/observability.md
+//! [Workload API startup]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/workload-api-startup.md
+//! [Observability]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/observability.md
 #![cfg_attr(not(feature = "x509"), doc = crate::doc_links::docs_rs_link!("`X509Svid`", "struct.X509Svid.html"))]
 #![cfg_attr(not(feature = "x509"), doc = crate::doc_links::docs_rs_link!("`X509Bundle`", "struct.X509Bundle.html"))]
 #![cfg_attr(not(feature = "jwt"), doc = crate::doc_links::docs_rs_link!("`JwtSvid`", "struct.JwtSvid.html"))]

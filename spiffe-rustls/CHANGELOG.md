@@ -1,17 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [0.12.1] - 2026-12-23
 
 ### Fixed
 
 - Fix a deadlock when waking a task that waits on `TlsStatus::changed()` drops the last owner of the TLS configuration. The thread publishing the new TLS material (a runtime worker, or a thread doing a handshake) hung, and the runtime's shutdown could hang too. Dropping that last owner from the `Drop` of a signing key loaded by a custom crypto provider had the same effect.
-- With `spiffe` 0.20.1 or later, `TerminalSourcePolicy::RetainFinal` no longer fails new handshakes with `Error::PendingRevision` when the source closes during a rotation: the source's final revision can't change after the TLS material watcher stops. See the [`spiffe` changelog](../spiffe/CHANGELOG.md).
+- `TerminalSourcePolicy::RetainFinal` no longer fails new handshakes with `Error::PendingRevision` when the source closes during a rotation. The fix is in `spiffe` 0.20.1, which this release requires: a source no longer publishes an update after it closes. See the [`spiffe` changelog](../spiffe/CHANGELOG.md).
 
 ### Documentation
 
 - Document that `TlsStatus` holds a handle to the `X509Source` it was built from, so dropping the configuration and every other source handle doesn't stop the source while a status is kept. Drop the status along with the configuration, for example when a reload replaces it.
 - Correct the API documentation examples, the [integration recipes](../docs/spiffe-rustls-integrations.md) and the example programs, which could wait forever: startup and requests now have timeouts. So do TLS handshakes, except on the `tonic-rustls` server, which has an idle timeout.
 - Add [connection limits and idle timeouts](../docs/spiffe-rustls-integrations.md#server-limits) to the server recipes and example programs, which now also keep accepting after an accept error. One client could exhaust a server copied from an earlier version.
+- Correct the documentation of `TerminalSourcePolicy::RetainFinal`: if the Tokio runtime that built the configuration shuts down while the source keeps running, the source's next revision ends the retention, even before the SVID expires.
+- For builds with both crypto backends, the [README](README.md#crypto-provider) and the [migration guide](../docs/migration-spiffe-rustls-0.12.md#1-dependencies-and-the-crypto-provider) now install the aws-lc-rs provider as the process default, because rustls 0.23.48 deprecates `ring::default_provider()`.
 
 ## [0.12.0] - 2026-12-22
 

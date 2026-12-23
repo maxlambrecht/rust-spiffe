@@ -1,6 +1,6 @@
 # Observability
 
-> This page describes the `main` branch. For a released version, open it at that release's [tag](https://github.com/maxlambrecht/rust-spiffe/tags), for example `spiffe-0.20.0`.
+> This page describes the `main` branch. For a released version, open it at that release's [tag](https://github.com/maxlambrecht/rust-spiffe/tags), for example `spiffe-0.20.1`.
 
 What the crates report about their SPIFFE material, and what to log, count and alert on in
 a service that uses them. It covers `X509Source` and `JwtSource` from `spiffe`, and the

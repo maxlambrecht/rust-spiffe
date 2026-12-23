@@ -6,7 +6,7 @@
 
 Core [SPIFFE](https://spiffe.io) identity types, Workload API sources, and experimental Broker API bindings.
 
-Upgrading from 0.19? See the [0.20 migration guide](../docs/migration-spiffe-0.20.md).
+Upgrading from 0.19? See the [0.20 migration guide](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/migration-spiffe-0.20.md).
 
 The crate fetches a workload's X.509-SVIDs, JWT-SVIDs and trust bundles from a SPIFFE
 [Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md) endpoint,
@@ -146,7 +146,7 @@ has the full rules. The other ways to handle a token are:
 | Function | Who checks the signature | Feature |
 | --- | --- | --- |
 | `WorkloadApiClient::validate_jwt_token` | The agent. The client checks the audience, the validity times and the subject | `workload-api-jwt` |
-| `JwtSvid::parse_and_validate_with_verifier` | Your own `JwtSignatureVerifier`. [Experimental](../STABILITY.md#experimental-features) | `jwt-verify` |
+| `JwtSvid::parse_and_validate_with_verifier` | Your own `JwtSignatureVerifier`. [Experimental](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/STABILITY.md#experimental-features) | `jwt-verify` |
 | `JwtSvid::parse_insecure` | Nobody: it only parses | `jwt` |
 
 The [`svid::jwt` documentation](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#verification-modes)
@@ -223,7 +223,7 @@ for example while the agent is unreachable or the workload isn't registered yet,
 limit unless you set `initial_sync_timeout`. On timeout, `InitialSyncTimeout` carries the last
 failure. A missing or invalid `SPIFFE_ENDPOINT_SOCKET`, and an agent that answers
 `INVALID_ARGUMENT` or `UNIMPLEMENTED`, fail at once. See
-[Workload API startup](../docs/workload-api-startup.md), which also covers Kubernetes.
+[Workload API startup](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/workload-api-startup.md), which also covers Kubernetes.
 
 After startup, failures don't end the source. What it holds changes as follows:
 
@@ -239,14 +239,14 @@ The documentation of
 [`X509Source`](https://docs.rs/spiffe/latest/spiffe/struct.X509Source.html#updates-rejections-and-withdrawal)
 and [`JwtSource`](https://docs.rs/spiffe/latest/spiffe/struct.JwtSource.html#updates-rejections-and-withdrawal)
 has the details, including what each empty value drops. `source.is_healthy()` says whether the
-source currently has usable material, and [Observability](../docs/observability.md) says what to
+source currently has usable material, and [Observability](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/observability.md) says what to
 log, count and alert on.
 
 `shutdown()` waits for the background task to finish. If that takes longer than the builder's
 `shutdown_timeout` (30 seconds by default), it requests an abort and returns `ShutdownTimeout`
 once the task has finished. Connections and credentials you already hold are not affected.
 
-[Testing without SPIRE](../docs/testing-without-spire.md) shows how to test your code without an
+[Testing without SPIRE](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/testing-without-spire.md) shows how to test your code without an
 agent.
 
 ## Troubleshooting
@@ -275,14 +275,14 @@ Write endpoints as `unix:/tmp/spire-agent/public/api.sock` or `tcp://127.0.0.1:8
 [`Endpoint::parse`](https://docs.rs/spiffe/latest/spiffe/transport/endpoint/enum.Endpoint.html#method.parse)
 has the full syntax. Prefer a Unix socket: TCP has no TLS, so use it only where the network
 authenticates the workload to the endpoint and no one else can observe the traffic
-([security model](../docs/security-model.md#assumptions-and-non-goals)).
+([security model](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/security-model.md#assumptions-and-non-goals)).
 
 ## Feature flags
 
 No feature is on by default. [Installation](#installation) shows the usual choices, and the
 [crate documentation](https://docs.rs/spiffe/latest/spiffe/#feature-flags) lists every feature.
 `broker-api`, `broker-api-server` and `jwt-verify` are
-[experimental](../STABILITY.md#experimental-features).
+[experimental](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/STABILITY.md#experimental-features).
 
 Enable only one `jwt-verify-*` backend. When at least one is enabled, `parse_and_validate` returns
 [`JwtSvidError::AmbiguousCryptoProvider`](https://docs.rs/spiffe/latest/spiffe/enum.JwtSvidError.html#variant.AmbiguousCryptoProvider)
@@ -300,15 +300,15 @@ choice to the application.
 - `Display` and `Debug` of errors, and log lines, leave out status messages sent by the agent.
   `Debug` for SVIDs shows the length of private keys and tokens, not their content.
 
-[Security model](../docs/security-model.md) describes what the crate checks. Report
-vulnerabilities as described in [SECURITY.md](../SECURITY.md).
+[Security model](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/docs/security-model.md) describes what the crate checks. Report
+vulnerabilities as described in [SECURITY.md](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/SECURITY.md).
 
 ## Stability
 
 `spiffe` follows SemVer as Cargo applies it, so `0.20.x` releases are compatible. A compatible
 release can start to reject input only to fix a vulnerability or because the SPIFFE
 specifications forbid that input. The MSRV is Rust 1.88. The
-[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
+[stability and versioning policy](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-0.20.1/STABILITY.md) has the release schedule and the rules for
 deprecations and experimental features.
 
 ## License

@@ -1,20 +1,25 @@
 # Changelog
 
-## [Unreleased]
+## [0.20.1] - 2026-12-23
 
 ### Fixed
 
-- `X509Source` and `JwtSource` no longer publish an update after they report that they are closed. When a source closed while it was applying an update, for example during a slow SVID picker, `changed()` could return `Closed` and later a new sequence number, and `state()` could still change. An update not yet published at the closure, a withdrawal included, is now discarded and not counted by `MetricsRecorder::record_update`. `changed()` still returns the last update published before the closure once, if that handle hasn't already seen it, then always `Closed`.
-- `JwtSource::shutdown()` and `shutdown_with_timeout()` drop the source's cached JWT-SVID client, so its connection to the Workload API closes while other handles to the source are still alive; a fetch in progress keeps its client until it returns. Before, the connection stayed open until the last handle dropped, and a fetch that was creating a client when shutdown started cached it afterwards; that fetch now returns `JwtSourceError::Closed`. With a custom `client_factory`, the source only drops its references to the clients it got, and keeps the factory, and anything it captures, until the last handle drops.
+- `X509Source` and `JwtSource` no longer publish an update after they report that they are closed. Before, an update that the source was still applying when it closed, for example during a slow SVID picker, could change `state()` afterwards, and `changed()` could return its sequence number after having returned `Closed`. Such an update, a withdrawal included, is now discarded and not counted by `MetricsRecorder::record_update`. `changed()` still returns the last update published before the closure once, if that handle hasn't already seen it, then always `Closed`.
+- `JwtSource::shutdown()` and `shutdown_with_timeout()` now drop the client that JWT-SVID fetches use, which closes its connection to the agent. Before, the connection stayed open until the last handle to the source dropped. A fetch in progress keeps its client until it returns; one that is still creating a client returns `JwtSourceError::Closed`. With a custom `client_factory`, the source only drops its references to the clients it got, and keeps the factory until the last handle drops.
 
 ### Security
 
-- Hardening: `WorkloadApiClient::validate_jwt_token` rejects a token over the parser's encoded [size limits](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#input-size-limits) (176,130 bytes for the whole token) before calling the Workload API. Before, the token was sent to the agent and always rejected afterwards, so no accepted token is affected. The call now fails with `WorkloadApiError::JwtSvid`, holding `JwtSvidError::InvalidJwtFormat`, or `InvalidBase64` for an oversized header or claims segment; before, it could also fail with the agent's rejection or a transport error.
+- Hardening: `WorkloadApiClient::validate_jwt_token` rejects a token over the parser's encoded [size limits](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#input-size-limits) (176,130 bytes for the whole token) without sending it to the agent. Before, it was sent and always rejected afterwards, so no accepted token is affected. The call now fails with `WorkloadApiError::JwtSvid`, holding `JwtSvidError::InvalidJwtFormat`, or `InvalidBase64` for an oversized header or claims segment; before, it could also fail with the agent's rejection or a transport error.
 
 ### Documentation
 
-- Correct the [JWT-SVID validation example](README.md#validate-a-token-you-receive): it needs a `jwt-verify-*` backend besides `jwt-source`, and now also authorizes the caller's SPIFFE ID.
+- Correct the [JWT-SVID validation example](README.md#validate-a-token-you-receive): it needs a `jwt-verify-*` backend besides `jwt-source`, and now also authorizes the caller's SPIFFE ID. The earlier example accepted a valid token from any workload.
 - Correct the [`JwtSource` quick start](README.md#jwt-svids) and the examples of `X509Source`, `JwtSource` and `WorkloadApiClient`, which could wait forever for the agent: startup and requests now have timeouts. `new()`, `WorkloadApiClient` and the fetch methods have none of their own.
+- Correct the `JwtSource` documentation: it keeps JWT bundles current, but requests a JWT-SVID from the agent on every fetch.
+- Correct the errors of the `X509Source` and `JwtSource` getters that return a `Result`, such as `svid()` and `bundle_set()`: they fail with `Withdrawn` while the agent denies the workload that material, not only once the source is closed. For `JwtSource`, that covers the bundles, not JWT-SVID fetches.
+- Correct the `JwtSvid::parse_and_validate` documentation: it uses an installed `jsonwebtoken` process default before the backend its feature compiled in.
+- Correct the [`JwtSignatureVerifier`](https://docs.rs/spiffe/latest/spiffe/svid/jwt/trait.JwtSignatureVerifier.html) example, which implied that OpenSSL's EVP verifies the raw `R || S` signature it receives. EVP expects ECDSA signatures in DER, so a verifier built on it must convert them first.
+- The [0.20 migration guide](../docs/migration-spiffe-0.20.md#what-most-applications-change) now starts with a summary of the edits and behavior changes that affect most applications.
 - Add a [guide to testing without SPIRE](../docs/testing-without-spire.md): authorization rules, JWT-SVID validation, mTLS connections, and rotation and withdrawal.
 
 ## [0.20.0] - 2026-12-22
