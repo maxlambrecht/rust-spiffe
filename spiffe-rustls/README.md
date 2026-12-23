@@ -19,8 +19,7 @@ It does no I/O and has no HTTP or gRPC layer: the configurations work with any s
 rustls 0.23. [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio) adds an
 acceptor and connector that return the peer's SPIFFE ID, and the
 [integration recipes](../docs/spiffe-rustls-integrations.md) cover tokio-rustls, axum, hyper,
-reqwest and tonic. It does not check certificate revocation, and it does not match DNS names (see
-[Server names](#server-names)).
+reqwest and tonic.
 
 ## Installation
 
@@ -45,8 +44,7 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client, mtls_server, TrustDomainPolicy};
 use std::time::Duration;
 
-// `X509Source::new()` waits for the agent with no timeout, as go-spiffe does.
-// This fails after 30 seconds instead.
+// Bound startup if the Workload API is unavailable.
 let source = X509Source::builder()
     .initial_sync_timeout(Duration::from_secs(30))
     .build()
@@ -74,8 +72,8 @@ Clones of a source share one background task. Keep one clone and call
 
 ## Authorization
 
-The authorizer is a required argument of `mtls_client`, `mtls_server` and `tls_client`. It
-runs after the peer's chain has been verified, and a rejection fails the handshake.
+`mtls_client`, `mtls_server` and `tls_client` require an authorizer. It runs after the peer's
+chain has been verified, and a rejection fails the handshake.
 
 ```rust
 use spiffe::SpiffeId;
@@ -101,11 +99,9 @@ let auth = |peer: &SpiffeId| {
 ```
 
 A rule that checks only the path accepts matching IDs from every trust domain the
-[trust-domain policy](#trust-domain-policy) allows. Under the default policy that includes
-trust domains federated later, so check the trust domain too, as above, or narrow the policy.
-
-`authorizer::any()` accepts every authenticated SPIFFE ID from every trust domain the
-[trust-domain policy](#trust-domain-policy) allows. Use it only when that is what you mean.
+[trust-domain policy](#trust-domain-policy) allows, so check the trust domain too, as above, or
+narrow the policy. `authorizer::any()` accepts every authenticated SPIFFE ID from those trust
+domains. Use it only when that is what you mean.
 
 For a rejection reason of your own, or to see the leaf certificate and whether the peer is the
 client or the server, use `authorizer::from_fn` or implement `Authorizer`:
@@ -145,8 +141,8 @@ accepted at all, before the authorizer runs.
 | `TrustDomainPolicy::only(trust_domain)` | One named trust domain |
 | `TrustDomainPolicy::allow_list([...])?` | The listed trust domains |
 
-Without federation, set `own_trust_domain()`. With the default, a new federation relationship
-configured in SPIRE widens what `authorizer::any()` and path-only closures accept.
+Without federation, set `own_trust_domain()`. With the default, a trust domain federated later in
+SPIRE widens what `authorizer::any()` and path-only closures accept.
 
 ## Server names
 
@@ -175,21 +171,18 @@ bundles together, and the builder fails without one.
 
 ## Rotation and shutdown
 
-Each callback a handshake makes, to the certificate resolver or to the verifier (certificate
-and signature checks), acquires material from the current source revision on its own. Once the
-source publishes a change, such as a rotated SVID or a removed bundle, an acquisition that
-starts afterwards never uses the older material. A revision published during a handshake can
-apply to its later callbacks and not to the earlier ones.
+Once the source publishes a change, such as a rotated SVID or a removed bundle, new handshakes
+never use the older material. If the source withdraws its material, or the crate can't convert
+a new revision, new handshakes fail until a valid update arrives. While the agent is
+unreachable, the configurations keep using the last accepted material.
+
 Open connections are not re-verified or closed. Session resumption is disabled, because
 rustls does not call the verifier on a resumed handshake.
 
-While the agent is unreachable the configurations keep using the last accepted material. If
-the source withdraws its material, or the crate cannot convert a new revision, new handshakes
-fail until a valid update arrives.
-
 After `source.shutdown()`, or if the source's task ends, new handshakes fail. That is the
-default, `TerminalSourcePolicy::FailClosed`. `RetainFinal` keeps serving the last converted
-material until its SVID expires:
+default, `TerminalSourcePolicy::FailClosed`. With `RetainFinal` they keep using the last
+converted material until its SVID expires, without further rotations, bundle removals or
+withdrawals:
 
 ```rust
 use spiffe_rustls::{authorizer, mtls_client, TerminalSourcePolicy};
@@ -204,35 +197,26 @@ let snapshot = status.current();
 println!("available: {}, error: {:?}", snapshot.is_available(), snapshot.error());
 ```
 
-A handshake that fails for one of these reasons reports a generic rustls error, so use
-`build_with_status()` to see the cause. `status.current()` converts a new source revision
-first, as a handshake would; the `Debug` output of `TlsStatus` does not.
+The error of a handshake that fails for one of these reasons doesn't always name the cause;
+`build_with_status()` gives it. The status holds a handle to the `X509Source`, so
+dropping everything else doesn't stop the source. Drop the status together with its
+configuration, for example when a reload replaces them.
 
-The status holds a handle to the `X509Source`. While you keep it, for example for a health
-check, dropping the configuration and your other source handles doesn't stop the source;
-`source.shutdown()` still does. When a reload replaces the configuration, replace its status
-too.
-
-A material watcher, spawned on the Tokio runtime that is current when `build()` is called,
-converts each new source revision ahead of time. It only pre-warms: a handshake that finds a
-revision the watcher hasn't converted yet converts it itself, so handshakes don't wait for
-the watcher, and a configuration built on a runtime that is entered but never driven still
-follows rotations. The `X509Source` needs a driven runtime of its own to receive them. The
-build-time runtime must outlive the configuration: if it shuts down, the watcher stops and
+The Tokio runtime that is current at `build()` must outlive the configuration. If it shuts down,
 refresh ends, as if the source had closed.
-[`TlsStatus`](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/struct.TlsStatus.html) and
+
+[`TlsStatus`](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/struct.TlsStatus.html),
 [`TerminalSourcePolicy`](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.TerminalSourcePolicy.html)
-document the states.
+and [`build()`](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/struct.ClientConfigBuilder.html#method.build)
+have the details.
 
 ## Handshake errors
 
-The verifiers report a failure to rustls as a `rustls::Error`. A failure of the SPIFFE
-checks, or of this side, carries a `spiffe_rustls::Error` payload; a path validation failure
-does not. The
+The verifiers report a failure as a `rustls::Error`. When the SPIFFE checks or this side's
+material caused it, it carries a `spiffe_rustls::Error`; a path validation failure does not. The
 [`Error` docs](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/enum.Error.html#handshake-errors)
-map each cause to its `rustls::Error` and TLS alert, and show how to read why a peer was
-rejected. The mapping of failures that carry a `spiffe_rustls::Error` is stable; path
-validation failures follow `rustls` and `rustls-webpki`.
+map each cause to its `rustls::Error` and TLS alert, say which mappings are stable, and show how
+to read why a peer was rejected.
 
 ## Builder options
 
@@ -287,11 +271,12 @@ let mut config = rustls::ClientConfig::builder_with_provider(provider)
 disable_client_resumption(&mut config);
 ```
 
-Two things are required of such a configuration. Pass it through `disable_client_resumption`
-or `disable_server_resumption` after any other change to its session settings: rustls does not
-call the verifier on a resumed handshake, so a peer that keeps reconnecting would never be
-verified again. And give the verifiers and resolvers the same crypto provider as the
-configuration.
+Such a configuration must:
+
+- go through `disable_client_resumption` or `disable_server_resumption`, after any other change
+  to its session settings. Otherwise, rustls skips peer verification on resumed handshakes, and
+  a peer that keeps resuming isn't verified again;
+- use the same crypto provider as its verifiers and resolvers.
 
 To add a check of your own, such as a revocation list, wrap the verifier; the
 [`SpiffeServerCertVerifier` documentation](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/struct.SpiffeServerCertVerifier.html)
@@ -302,16 +287,8 @@ a connection that a `spiffe-rustls` verifier accepted. Outside rustls, use
 
 ## Crypto provider
 
-Each configuration uses one rustls `CryptoProvider` for the TLS session, for verifying peer
-certificates and for loading the SVID's private key. `build()` takes the first of:
-
-1. the provider passed to `crypto_provider(...)` on the builder;
-2. the process default, `rustls::crypto::CryptoProvider::get_default()`;
-3. the provider of the one enabled backend feature, `aws-lc-rs` or `ring`.
-
-With neither feature and no provider, `build()` returns `Error::NoCryptoProvider`. With both
-features and no provider, it returns `Error::AmbiguousCryptoProvider`. `spiffe-rustls` never
-installs a process default.
+A configuration uses the provider you pass to `crypto_provider(...)`, else the process default,
+else the provider of the enabled backend feature:
 
 | To use | Depend on `spiffe-rustls` with |
 | --- | --- |
@@ -320,11 +297,15 @@ installs a process default.
 | aws-lc-rs in FIPS mode | the defaults, and rustls's `fips` feature in your application |
 | Another provider | `default-features = false`, and pass it to `crypto_provider(...)` or install it as the process default |
 
-Step 3 looks only at `spiffe-rustls`'s own features. If another dependency enables a second
-backend on `rustls` itself (tonic's `tls-ring` does, and so does `tonic-rustls`), rustls's own
-`ClientConfig::builder()` panics in your application, whatever `spiffe-rustls` does. Check
-with `cargo tree -e features -i rustls`. If it lists both `ring` and `aws_lc_rs`, install a
-process default at startup:
+With both backend features enabled you have to choose, with `crypto_provider(...)` or a process
+default; otherwise `build()` returns `Error::AmbiguousCryptoProvider`. The
+[crate documentation](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/#crypto-provider) has the
+full rules, and what a library built on `spiffe-rustls` should do.
+
+If another dependency enables a second backend on `rustls` itself (tonic's `tls-ring` does, and
+so does `tonic-rustls`), rustls's own `ClientConfig::builder()` panics in your application unless
+a process default is installed. Check with `cargo tree -e features -i rustls`. If it lists both
+`ring` and `aws_lc_rs`, install one at startup:
 
 ```rust
 rustls::crypto::ring::default_provider()
@@ -332,27 +313,13 @@ rustls::crypto::ring::default_provider()
     .expect("no process-default crypto provider is installed yet");
 ```
 
-A library built on `spiffe-rustls` should depend on it with `default-features = false` and
-leave the backend to the application, as rustls asks of libraries.
-
 ## Feature flags
 
-| Feature | Default | Enables |
-| --- | --- | --- |
-| `aws-lc-rs` | yes | The aws-lc-rs provider as the fallback in step 3 of [Crypto provider](#crypto-provider) |
-| `ring` | no | The ring provider as the fallback |
-| `logging` | no | Diagnostics through [`log`](https://crates.io/crates/log), and `spiffe`'s `logging` feature |
-| `tracing` | no | Diagnostics through [`tracing`](https://crates.io/crates/tracing), and `spiffe`'s `tracing` feature. With both, events go through `tracing` only |
-
-The features are additive. The diagnostics report problems with the material: a source
-revision that could not be converted and a policy that excludes every bundle at `error`, a
-bundle with no usable authority at `warn`. A rejected peer is not logged; the handshake error
-carries the reason.
-
-Cargo unifies features per crate across the whole build. If another dependency enables
-`spiffe`'s `tracing` feature while you enable `logging` here, `spiffe` reports through
-`tracing` and this crate through `log`. [Observability](../docs/observability.md) says how to
-see both.
+`aws-lc-rs` (default) and `ring` select the [crypto provider](#crypto-provider). `logging` and
+`tracing` emit diagnostics about the material, and enable the same feature of `spiffe`; a rejected
+peer is not logged, because the handshake error carries the reason. The
+[crate documentation](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/#feature-flags) describes
+each feature, and [Observability](../docs/observability.md) what is logged.
 
 ## Examples
 
@@ -383,27 +350,23 @@ build only that backend, and the limits of its server.
 
 ## Security
 
-- Authentication: the peer's leaf must be a valid X.509-SVID leaf (exactly one URI SAN holding
-  a SPIFFE ID, `cA=false`), and its chain must validate, with `rustls-webpki`, to an authority
-  in the bundle of its trust domain. A bundle authority anchors a path only while it is
-  within its validity period and is a CA that may sign certificates, and only for as many
-  intermediates as its `pathLenConstraint` allows.
+- Authentication: the peer's leaf must be a valid X.509-SVID leaf, and its chain must validate to
+  an authority in the bundle of its trust domain. Bundles come only from the source; system roots
+  are never used.
 - Authorization: the default trust-domain policy accepts every trust domain the source has a
   bundle for. The authorizer is the only check on which workloads are accepted.
-- Bundles come only from the source. System roots are never used.
 - Not checked: revocation, DNS or IP names.
 
 [Security model](../docs/security-model.md#tls-peer-verification-and-authorization) has the
-full list. Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).
+full rules. Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).
 
 ## Stability
 
-`spiffe-rustls` follows SemVer as Cargo applies it: `0.12.x` releases are compatible,
-and breaking changes come in a new `0.y.0` on a published schedule, at most one every
-six months. A compatible release can make previously accepted input fail only to fix a
-vulnerability or to reject input the SPIFFE specifications forbid, and the CHANGELOG
-says what. Deprecated items stay for at least six months. The MSRV is Rust 1.88. See the
-[stability and versioning policy](../STABILITY.md).
+`spiffe-rustls` follows SemVer as Cargo applies it, so `0.12.x` releases are compatible. A
+compatible release can start to reject input only to fix a vulnerability or because the SPIFFE
+specifications forbid that input. The MSRV is Rust 1.88. The
+[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
+deprecations.
 
 ## License
 

@@ -147,10 +147,11 @@ anchor is outside the protection this library can provide.
   Equality with expiration rejects; equality with activation accepts, as defined
   by [RFC 7519 sections 4.1.4–4.1.5](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.4).
   `exp` is required, in integer seconds. A present `nbf` must be an exact
-  `NumericDate`, or the token is rejected; the `spiffe` README lists the accepted
-  forms. A pre-epoch or out-of-range verification clock fails closed. The
-  signature check is the only step delegated to a backend (the verifier of the
-  resolved `jsonwebtoken` crypto provider on the built-in path, which must report
+  `NumericDate`, or the token is rejected; the documentation of
+  `JwtSvid::parse_and_validate_with_verifier` lists the accepted forms. A
+  pre-epoch or out-of-range verification clock fails closed. The signature check
+  is the only step delegated to a backend (the verifier of the resolved
+  `jsonwebtoken` crypto provider on the built-in path, which must report
   the token's algorithm, or a caller-supplied `JwtSignatureVerifier`);
   it verifies the signature and nothing else, so every claim decision stays in
   this crate and there is only one clock.

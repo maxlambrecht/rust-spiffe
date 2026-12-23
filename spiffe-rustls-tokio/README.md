@@ -17,7 +17,7 @@ a handler can use it without parsing certificates.
 
 The crate does not verify or authorize peers. That is the job of the rustls configuration,
 which you build with [`spiffe-rustls`](https://crates.io/crates/spiffe-rustls). If you only
-need the configurations, for example for axum, hyper or tonic, you don't need this crate; see
+need the configurations, for example for reqwest or `tonic-rustls`, you don't need this crate; see
 the [integration recipes](../docs/spiffe-rustls-integrations.md).
 
 ## Installation
@@ -58,8 +58,7 @@ const MAX_CONNECTIONS: usize = 1000;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-// `X509Source::new()` waits for the agent with no timeout, as go-spiffe does.
-// This fails after 30 seconds instead.
+// Bound startup if the Workload API is unavailable.
 let source = X509Source::builder()
     .initial_sync_timeout(Duration::from_secs(30))
     .build()
@@ -177,12 +176,11 @@ cargo run -p spiffe-rustls-tokio --example mtls_tcp_client
 
 ## Stability
 
-`spiffe-rustls-tokio` follows SemVer as Cargo applies it: `0.8.x` releases are
-compatible, and breaking changes come in a new `0.y.0` on a published schedule, at most
-one every six months. A compatible release can make previously accepted input fail only
-to fix a vulnerability or to reject input the SPIFFE specifications forbid, and the
-CHANGELOG says what. Deprecated items stay for at least six months. The MSRV is Rust
-1.88. See the [stability and versioning policy](../STABILITY.md).
+`spiffe-rustls-tokio` follows SemVer as Cargo applies it, so `0.8.x` releases are compatible. A
+compatible release can start to reject input only to fix a vulnerability or because the SPIFFE
+specifications forbid that input. The MSRV is Rust 1.88. The
+[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
+deprecations.
 
 ## License
 

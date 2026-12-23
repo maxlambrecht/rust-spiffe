@@ -2,11 +2,16 @@
 //!
 //! [`TlsAcceptor`] and [`TlsConnector`] wrap the ones in `tokio-rustls`. After the handshake
 //! they return the TLS stream together with a [`PeerIdentity`], the SPIFFE ID read from the
-//! peer's certificate. The crate does not verify or authorize peers: the rustls
-//! configuration, built with [`spiffe-rustls`](https://docs.rs/spiffe-rustls), does that. It
-//! has no features and emits no logs.
+//! peer's certificate.
 //!
-//! ## Example
+//! The crate does not verify or authorize peers: the rustls configuration does. Build it with
+//! [`spiffe-rustls`](https://docs.rs/spiffe-rustls). [`TlsAcceptor`] and [`TlsConnector`]
+//! accept any rustls configuration, and [`PeerIdentity`] only reports the URI SAN of the
+//! certificate that the configured verifier let through.
+//!
+//! The crate has no features and emits no logs.
+//!
+//! # Example
 //!
 //! ```no_run
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,8 +21,7 @@
 //! use std::sync::Arc;
 //! use std::time::Duration;
 //!
-//! // `X509Source::new()` waits for the agent with no timeout. This fails after 30
-//! // seconds instead.
+//! // Bound startup if the Workload API is unavailable.
 //! let source = X509Source::builder()
 //!     .initial_sync_timeout(Duration::from_secs(30))
 //!     .build()
@@ -33,10 +37,6 @@
 //! # Ok(())
 //! # }
 //! ```
-//!
-//! Build the configurations with `spiffe-rustls`. [`TlsAcceptor`] and [`TlsConnector`]
-//! accept any rustls configuration, and [`PeerIdentity`] only reports the URI SAN of the
-//! certificate that the configured verifier let through.
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]

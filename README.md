@@ -51,8 +51,7 @@ use spiffe::X509Source;
 use spiffe_rustls::{authorizer, mtls_client};
 use std::time::Duration;
 
-// Reads SPIFFE_ENDPOINT_SOCKET and waits for the agent to deliver an SVID.
-// Without a timeout, `build()` waits as long as it takes.
+// Reads SPIFFE_ENDPOINT_SOCKET. Bound startup if the Workload API is unavailable.
 let source = X509Source::builder()
     .initial_sync_timeout(Duration::from_secs(30))
     .build()
@@ -70,22 +69,17 @@ The [`spiffe-rustls` README](spiffe-rustls/README.md) has the server side and th
 - rustls 0.23.29 or later, Tokio 1. The Workload API client uses tonic 0.14.
 - Any agent that implements the SPIFFE Workload API. Integration tests run against SPIRE 1.16
   on Linux. Workload API endpoints are Unix domain sockets or TCP; Windows named pipes are
-  not supported. Prefer Unix sockets: TCP has no TLS, so keys and tokens travel in cleartext.
-  Use it only where the network authenticates the workload to the endpoint and no one else can
-  observe the traffic, such as loopback in a network namespace no other workload shares
+  not supported. Prefer Unix sockets: TCP has no TLS, so use it only where the network
+  authenticates the workload to the endpoint and no one else can observe the traffic
   ([security model](docs/security-model.md#assumptions-and-non-goals)).
 - The library code contains no `unsafe`.
 
-The API follows [go-spiffe](https://github.com/spiffe/go-spiffe) where Rust allows:
-`X509Source` and `JwtSource` correspond to `workloadapi.X509Source` and `JWTSource`,
-`spiffe-rustls` to `spiffetls/tlsconfig`, and `svid::x509::verify_chain` to
-`x509svid.ParseAndVerify`. The documentation of an item says where it differs on purpose, for
-example in the audience check of JWT-SVID fetches.
+If you know [go-spiffe](https://github.com/spiffe/go-spiffe): `X509Source` and `JwtSource`
+correspond to `workloadapi.X509Source` and `JWTSource`, `spiffe-rustls` to
+`spiffetls/tlsconfig`, and `svid::x509::verify_chain` to `x509svid.ParseAndVerify`.
 
 ## Documentation
 
-- API reference: [spiffe](https://docs.rs/spiffe), [spiffe-rustls](https://docs.rs/spiffe-rustls),
-  [spiffe-rustls-tokio](https://docs.rs/spiffe-rustls-tokio), [spire-api](https://docs.rs/spire-api).
 - [Workload API startup](docs/workload-api-startup.md): what `X509Source` and `JwtSource` retry,
   what they return, and how to bound startup.
 - [Observability](docs/observability.md): what to log, count and alert on in production.
@@ -103,13 +97,10 @@ The crates have not had an independent security audit. Report vulnerabilities as
 
 ## Stability and versioning
 
-The four crates follow SemVer as Cargo applies it. Compatible releases carry fixes and
-new features. A compatible release can make previously accepted input fail only to fix a
-vulnerability or to reject input the SPIFFE specifications forbid, and the CHANGELOG
-says what. Breaking changes come in scheduled releases, at most one every six months,
-announced at least six weeks ahead in a pinned `breaking-release` issue. Deprecated
-items stay for at least six months. The MSRV is Rust 1.88. [STABILITY.md](STABILITY.md)
-has the details, including the two exceptions to the schedule.
+The four crates follow SemVer as Cargo applies it. A compatible release can start to reject
+input only to fix a vulnerability or because the SPIFFE specifications forbid that input. The
+MSRV is Rust 1.88. [STABILITY.md](STABILITY.md) has the release schedule and the rules for
+deprecations and experimental features.
 
 ## Contributing
 
