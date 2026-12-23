@@ -12,9 +12,8 @@ client recipes are the body of an async function that returns
 `Result<(), Box<dyn std::error::Error>>`.
 
 The axum and tonic recipes come from the example programs in
-[`spiffe-rustls-grpc-examples`](../spiffe-rustls-grpc-examples), which CI builds and which
-is not published. The tokio-rustls and reqwest recipes were built with `tokio-rustls`
-0.26.6 and reqwest 0.13.5, and CI doesn't build them.
+[`spiffe-rustls-grpc-examples`](../spiffe-rustls-grpc-examples), which is not published.
+CI builds those programs and every recipe on this page with the dependencies shown here.
 
 ## What every integration needs
 

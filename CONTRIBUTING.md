@@ -12,8 +12,10 @@ This project values clear APIs, disciplined changes, and a low-noise contributio
 
 - Rust 1.88 or later (see `rust-version` in `Cargo.toml` and the [MSRV policy](STABILITY.md#minimum-supported-rust-version))
 - `make` (for running the test suite)
-- `protoc` (to build `spiffe-rustls-grpc-examples`, which `make lint`, `make examples`
-  and `make all` include)
+- `protoc` (to build the gRPC examples, which `make lint`, `make examples`,
+  `make doc-examples` and `make all` include)
+- Python 3.8 or later (for `make doc-links`, `make doc-examples`, `make ci` and
+  `make fuzz`)
 - A C compiler (to build `aws-lc-rs`) and Perl (to build the OpenSSL that `spiffe`'s
   tests use)
 - Linux x86_64, for the [integration tests](#integration-tests) only
@@ -112,6 +114,25 @@ first. When you're done, discard the virtual machine or container.
 The tests check exact trust domains, SPIFFE IDs, hints and SVID counts, so a SPIRE you
 already run works only if it's configured as the script does it.
 
+### Documentation Examples
+
+`make doc-examples` compiles the Rust blocks of the READMEs and of the guides in `docs/`
+as shown, with `cargo check`, outside the workspace and with the dependencies of the TOML
+block above them. It doesn't run them, and leaves out the migration guides.
+
+- A new block needs no registration. If it uses something that its text gives, such as a
+  `source` or a value from an earlier block, add that to `CONTEXT` in
+  `doc-checks/examples.py`, not to the document.
+- `doc-checks/Cargo.lock` fixes the versions, so another crate's release doesn't change
+  the result. `make doc-examples-lock` updates it to the workspace's versions, and to the
+  newest of the crates that only the documents use, such as `reqwest`. Run it when
+  `make doc-examples` asks for it.
+- `make doc-examples-published` builds the blocks against crates.io instead, after a
+  release. A block that needs an unreleased version has to say so in a comment with the
+  word "unreleased", in the block or in its TOML block, and is skipped there.
+
+`make doc-links` checks that relative links and anchors in the Markdown files resolve.
+
 ### Fuzz Testing
 
 Fuzz targets live in two `cargo-fuzz` crates that are not published:
@@ -171,7 +192,8 @@ increase the duration.
 1. **Fork and branch**: Create a feature branch from `main`
 2. **Make changes**: Follow code style guidelines
 3. **Test**: Ensure all tests pass (`make all`, or `make ci` for the CI checks). For
-   documentation changes, run `make doc-check` and `make doc-test`
+   documentation changes, run `make doc-check`, `make doc-test`, `make doc-links` and
+   `make doc-examples`
 4. **Document**: Update README/docs if needed. Add an entry to the crate's
    `CHANGELOG.md` if its users can observe the change after upgrading
 5. **Submit**: Open a PR and fill in the
@@ -241,7 +263,10 @@ Pull requests are checked using automated CI, including:
 * Formatting and linting, including `xtask`, the gRPC examples and the fuzz
   targets (`make lint`, `make fuzz-check`)
 * Warning-free rustdoc for the published crates (`make doc-check`)
-* Unit and integration tests, and building the examples (`make examples`)
+* Links, and the examples in the READMEs and guides (`make doc-links`,
+  `make doc-examples`)
+* Unit and integration tests, and building the examples (`make examples`). The
+  integration job also runs a TCP and a gRPC example pair against SPIRE
 * MSRV checks (`make msrv`)
 * Loom protocol models (`make loom` on Rust 1.88)
 * Dependency vulnerability scanning (`cargo-audit`)
@@ -250,7 +275,8 @@ Pull requests are checked using automated CI, including:
 `make ci` runs these checks locally, with the full feature matrix where CI uses
 reduced test lanes. It leaves out `make loom`, `make fuzz-check` and
 `make examples`, which CI runs on their own: `loom` and `examples` in their own
-jobs, and `fuzz-check` in the lint job. `make ci` also needs the
+jobs, and `fuzz-check` in the lint job. It doesn't run the example pairs either.
+`make ci` also needs the
 [integration test setup](#integration-tests), the Rust 1.88 toolchain, `cargo-audit`
 and `cargo-deny`.
 

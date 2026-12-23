@@ -51,7 +51,7 @@ NO_FEATURES_LANE := @none
   help clean \
   fmt fmt-check lock-check \
   lint build test check all \
-  doc-test doc-check \
+  doc-test doc-check doc-links doc-examples doc-examples-published doc-examples-lock \
   ci \
   integration-tests \
   coverage \
@@ -79,6 +79,10 @@ help:
 	@echo "Docs / examples:"
 	@echo "  make doc-test       Run doctests explicitly"
 	@echo "  make doc-check      Build published-crate docs with warnings denied"
+	@echo "  make doc-links      Check relative links and anchors in Markdown files"
+	@echo "  make doc-examples   Build the Rust blocks of the READMEs and guides"
+	@echo "  make doc-examples-published  The same, against crates.io (after a release)"
+	@echo "  make doc-examples-lock       Update the versions doc-examples uses"
 	@echo "  make examples       Build examples (and run the gRPC example test)"
 	@echo ""
 	@echo "CI targets:"
@@ -394,10 +398,24 @@ doc-check:
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --no-deps
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_TOKIO_MANIFEST) --no-deps
 
+# The Rust blocks of the READMEs and guides, built as shown with the dependencies
+# shown next to them. See doc-checks/examples.py.
+doc-examples:
+	CARGO="$(CARGO)" python3 doc-checks/examples.py
+
+doc-examples-published:
+	CARGO="$(CARGO)" python3 doc-checks/examples.py --published
+
+doc-examples-lock:
+	CARGO="$(CARGO)" python3 doc-checks/examples.py --lock
+
+doc-links:
+	python3 doc-checks/links.py
+
 # -----------------------------------------------------------------------------
 # Local validation targets
 # -----------------------------------------------------------------------------
-ci: fmt-check lint doc-check secret-inventory codegen-check spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
+ci: fmt-check lint doc-check doc-links doc-examples secret-inventory codegen-check spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
 
 # -----------------------------------------------------------------------------
 # Per-crate targets (full lane sweeps)
