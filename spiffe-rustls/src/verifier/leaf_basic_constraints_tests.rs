@@ -79,8 +79,8 @@ fn presented_key(chain: Vec<CertificateDer<'static>>) -> Arc<rustls::sign::Certi
     let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         include_bytes!("../../tests/fixtures/issuer_key_usage/leaf.pkcs8").as_slice(),
     ));
-    // Loading the matching fixture key directly allows malformed BC to reach the
-    // peer verifier; CertifiedKey::from_der may reject it locally via webpki.
+    // Not `CertifiedKey::from_der`, which may reject a malformed BasicConstraints before
+    // the peer's verifier sees it.
     Arc::new(rustls::sign::CertifiedKey::new(
         chain,
         crypto.key_provider.load_private_key(der).unwrap(),
@@ -119,7 +119,6 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
             ),
             (fixture!("leaf-wrong-domain"), Some(Rejection::Domain)),
             (fixture!("leaf-unauthorized"), Some(Rejection::Unauthorized)),
-            // Positive authentication still works after the negative controls.
             (fixture!("leaf-basic-constraints"), None),
         ] {
             let peer = vec![leaf, fixture!("issuer-good")];
@@ -130,7 +129,6 @@ fn handshake_matrix(version: &'static rustls::SupportedProtocolVersion) {
             };
             let trusted = material(&[fixture!("root")], "example.org");
             let calls = Arc::new(AtomicUsize::new(0));
-            // Count only the verifier under test, independently of the other peer.
             let other_calls = Arc::new(AtomicUsize::new(0));
             let server_verifier = Arc::new(SpiffeServerCertVerifier::for_test(
                 Arc::clone(&trusted),

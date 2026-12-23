@@ -244,7 +244,7 @@ fn self_issued_chain() -> Vec<Named> {
 }
 
 /// Bundles that differ in which authorities may anchor a path. Every `root-*`
-/// variant has the subject and key of `root`.
+/// variant here has the subject of `root` and, except for `root-rekeyed`, its key.
 fn anchor_sets() -> Vec<Vec<Named>> {
     let mut sets: Vec<Vec<Named>> = [
         named!("root-expired"),

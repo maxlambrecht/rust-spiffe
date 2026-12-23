@@ -254,7 +254,7 @@ The TLS material watcher runs on the Tokio runtime that is current when `build()
 called. It only converts new source revisions ahead of time, and handshakes convert a
 revision it hasn't reached yet, so a runtime that is entered but never driven is
 enough to build on. If that runtime shuts down first, the watcher stops. Under the
-default `FailClosed`, new handshakes then fail with a generic rustls error;
+default `FailClosed`, new handshakes then fail, and the error may not name the cause;
 `build_with_status()` and `TlsStatus::current().error()` give the reason. Under
 `RetainFinal`, they keep using the last converted material while the source still
 permits it and its SVID is valid. Under either policy, a source revision the watcher
@@ -426,6 +426,11 @@ An SVID with an empty certificate or key drops that identity's SVID instead. Whe
 the SVID a configuration presents, and the source has no picker that selects another one,
 `TlsStatus` becomes unavailable and new handshakes fail, as when the selected SVID
 expires, until a valid complete response restores it.
+
+If the response doesn't show which trust domain or identity an empty value belongs to, the
+source can drop every held bundle or SVID. The
+[`X509Source` documentation](https://docs.rs/spiffe/latest/spiffe/struct.X509Source.html#updates-rejections-and-withdrawal)
+has the rules.
 
 ## 8. Configurations you build yourself
 

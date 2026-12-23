@@ -1,13 +1,10 @@
 //! Peer certificate chain verification against an explicit set of trust anchors.
 //!
-//! rustls verifies a chain only through calls that take a `RootCertStore`,
-//! whose anchors carry no path length, and that accept no check of the path
-//! they build. A client chain is verified only through a `WebPkiClientVerifier`,
-//! which rustls cannot build without anchors. This helper makes the
-//! `rustls-webpki` call those rustls functions make, for either role, against
-//! any anchor set, including an empty one, checks every path webpki builds
-//! against the anchor's path length and the intermediate `KeyUsage` rule, and
-//! maps the error the way rustls does.
+//! rustls's own chain verification takes a `RootCertStore`, whose anchors carry no path
+//! length, accepts no check of the path it builds, and for a client needs at least one
+//! anchor. This module makes the same `rustls-webpki` call for either role, against any
+//! anchor set, including an empty one. It also checks every path against the anchor's path
+//! length and the intermediate `KeyUsage` rule, and maps the error the way rustls does.
 
 use super::issuer_allows_certificate_signing;
 use crate::material::Anchors;
@@ -15,12 +12,10 @@ use rustls::pki_types::{CertificateDer, SignatureVerificationAlgorithm, UnixTime
 use rustls::{CertificateError, ExtendedKeyPurpose, OtherError};
 use std::sync::Arc;
 
-/// Verifies a peer certificate chain to `anchors` for `usage`, as
-/// `rustls::client::verify_server_cert_signed_by_trust_anchor` (server
-/// authentication) and `rustls::server::WebPkiClientVerifier::verify_client_cert`
-/// (client authentication) do without revocation checking. In addition, a path
-/// may not have more intermediates than its anchor's `pathLenConstraint`, and
-/// may not use an intermediate that fails the `KeyUsage` rule.
+/// Verifies a peer certificate chain to `anchors` for `usage`, as rustls does without
+/// revocation checking. In addition, a path may not have more intermediates than its
+/// anchor's `pathLenConstraint`, and may not use an intermediate that fails the `KeyUsage`
+/// rule.
 ///
 /// webpki calls the path check for each path it builds and goes on searching
 /// when it fails, so a path through another anchor or intermediate may still

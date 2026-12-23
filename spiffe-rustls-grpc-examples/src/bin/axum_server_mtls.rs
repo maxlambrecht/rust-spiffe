@@ -37,8 +37,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Has to be shorter than `IDLE_TIMEOUT`, to keep healthy idle clients connected.
 const HTTP2_PING_INTERVAL: Duration = Duration::from_secs(20);
 
-/// Runs after the `spiffe-rustls` verifier has authenticated and authorized
-/// the client.
 async fn hello(Extension(peer): Extension<PeerIdentity>) -> Result<String, StatusCode> {
     // The verifier requires a SPIFFE ID, so this only fails closed if the
     // server is misconfigured, for example without client authentication.
@@ -55,8 +53,7 @@ async fn hello(Extension(peer): Extension<PeerIdentity>) -> Result<String, Statu
 )]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
-    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    // Uses SPIFFE_ENDPOINT_SOCKET. Bound startup if the Workload API is unavailable.
     let source = X509Source::builder()
         .initial_sync_timeout(Duration::from_secs(30))
         .build()
@@ -65,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Accepts every client in the trust domain `example.org`.
     let server_cfg = mtls_server(source.clone(), authorizer::trust_domains(["example.org"])?)
         .trust_domain_policy(TrustDomainPolicy::own_trust_domain())
-        // Offer both HTTP versions; hyper serves whichever the client picks.
+        // The server picks the first of these that the client offers; hyper serves either.
         .alpn_protocols(["h2", "http/1.1"])
         .build()?;
     let acceptor = TlsAcceptor::new(Arc::new(server_cfg));
@@ -136,8 +133,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }));
     }
 
-    // Waits up to the builder's shutdown_timeout (30 s by default), then requests
-    // an abort and keeps waiting for the background task to finish.
+    // Graceful for up to 30 seconds by default (`shutdown_timeout`), then aborts the
+    // source's task and waits for it to end.
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }

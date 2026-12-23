@@ -7,61 +7,30 @@ use rustls::ClientConfig;
 use spiffe::X509Source;
 use std::sync::Arc;
 
-/// Function type for customizing a `ClientConfig`.
+/// Changes the finished `ClientConfig`.
 type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send + Sync>;
 
-/// Builds a [`rustls::ClientConfig`] backed by a live SPIFFE `X509Source`.
+/// Builds a [`rustls::ClientConfig`] from an [`X509Source`].
 ///
-/// The resulting client configuration:
+/// Create it with [`crate::mtls_client`] or [`crate::tls_client`]. The configuration:
 ///
-/// * presents the current SPIFFE X.509 SVID as the client certificate in mTLS mode
-/// * validates the server certificate chain against trust bundles from the Workload API
-/// * authorizes the server by SPIFFE ID (URI SAN)
+/// * presents the workload's X.509-SVID as the client certificate, in mTLS mode;
+/// * verifies the server's chain against the bundle of the trust domain in its SPIFFE ID, if
+///   the [`TrustDomainPolicy`] allows that trust domain;
+/// * then runs the [`Authorizer`]. A rejection fails the handshake.
 ///
-/// The builder retains an `Arc<X509Source>`. When the underlying SVID or trust
-/// bundle is rotated by the SPIRE agent, **new TLS handshakes automatically use
-/// the updated material**.
-///
-/// ## Revocation
-///
-/// Peer verification does not enforce Workload API CRLs or stapled OCSP.
-/// Operators are responsible for revocation policy beyond trust-bundle changes
-/// and certificate expiry.
-///
-/// ## Trust Domain Selection
-///
-/// The builder uses the bundle set from `X509Source`, which may contain bundles
-/// for multiple trust domains (when SPIFFE federation is configured). The verifier
-/// automatically selects the correct bundle based on the peer's SPIFFE ID—no
-/// manual configuration is required. You can optionally restrict which trust
-/// domains are accepted using [`Self::trust_domain_policy`].
-///
-/// The default policy is [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
-/// trust domain present in the source bundle set. For non-federated deployments,
-/// prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
-/// workload's own trust domain. [`TrustDomainPolicy::only`] pins a named one.
-///
-/// ## Authorization
-///
-/// Server authorization is performed by invoking the provided [`Authorizer`] with
-/// a [`crate::PeerContext`] holding the server's SPIFFE ID (from the certificate's
-/// URI SAN), and its leaf certificate. The authorizer runs after that leaf has been
-/// validated against the bundle of the peer's trust domain. A rejection fails the handshake
-/// with [`crate::Error::UnauthorizedSpiffeId`], which carries the reason.
-///
-/// The authorizer is required and has no default. [`crate::authorizer::any`]
-/// accepts any authenticated SPIFFE ID from any trust domain accepted by the
-/// configured trust-domain policy; pass it only when that is intended.
+/// New handshakes use the source's current SVID and bundles, so rotation needs no new
+/// configuration. The configuration holds a handle to the source, so dropping yours doesn't
+/// stop it; [`X509Source::shutdown`] does. Certificate revocation isn't checked; see
+/// [`SpiffeServerCertVerifier`](crate::SpiffeServerCertVerifier#revocation).
 ///
 /// <div class="warning">
 ///
-/// **Security:** authentication validates the server certificate against the
-/// trust bundle for the peer's SPIFFE ID trust domain. With
-/// [`crate::authorizer::any`] and the default [`TrustDomainPolicy::any_in_bundle_set`],
-/// any server whose certificate validates is allowed. Production deployments
-/// should normally pass a specific [`Authorizer`] and an appropriate
-/// [`TrustDomainPolicy`] (via [`Self::trust_domain_policy`]);
-/// [`TrustDomainPolicy::own_trust_domain`] is suitable when federation is not required.
+/// With [`crate::authorizer::any`] and the default [`TrustDomainPolicy::any_in_bundle_set`],
+/// every server whose certificate verifies is accepted, from any trust domain in the source.
+/// In production, pass a specific [`Authorizer`] and narrow the policy with
+/// [`Self::trust_domain_policy`]; without federation, use
+/// [`TrustDomainPolicy::own_trust_domain`].
 ///
 /// </div>
 ///
@@ -71,7 +40,6 @@ type ClientConfigCustomizer = Box<dyn FnOnce(&mut ClientConfig) + Send + Sync>;
 /// use spiffe_rustls::{authorizer, mtls_client, TrustDomainPolicy};
 ///
 /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
-/// // Pass string literals directly - exact() and trust_domains() will convert them
 /// let allowed_server_ids = [
 ///     "spiffe://example.org/myservice",
 ///     "spiffe://example.org/myservice2",
@@ -110,20 +78,10 @@ impl std::fmt::Debug for ClientConfigBuilder {
 }
 
 impl ClientConfigBuilder {
-    /// Creates a new mTLS builder from an `X509Source` and an authorizer.
+    /// Creates an mTLS builder. Equivalent to [`crate::mtls_client`].
     ///
-    /// The authorizer decides which server SPIFFE IDs are accepted. It is
-    /// required; pass [`crate::authorizer::any`] to accept any authenticated
-    /// SPIFFE ID on purpose.
-    ///
-    /// Defaults:
-    /// - Trust domain policy: [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
-    ///   trust domain present in the source bundle set
-    /// - ALPN protocols: empty (no ALPN)
-    ///
-    /// Production deployments should normally set an appropriate trust domain
-    /// policy via [`Self::trust_domain_policy`]; [`TrustDomainPolicy::own_trust_domain`]
-    /// is suitable when federation is not required.
+    /// `authorizer` decides which server SPIFFE IDs are accepted. Pass
+    /// [`crate::authorizer::any`] only to accept any authenticated SPIFFE ID on purpose.
     ///
     /// # Examples
     ///
@@ -131,7 +89,7 @@ impl ClientConfigBuilder {
     /// use spiffe_rustls::{authorizer, ClientConfigBuilder};
     ///
     /// # async fn example(source: spiffe::X509Source) -> Result<(), Box<dyn std::error::Error>> {
-    /// // Pass string literals directly
+    /// // An exact SPIFFE ID
     /// let config = ClientConfigBuilder::new(
     ///     source.clone(),
     ///     authorizer::exact(["spiffe://example.org/service"])?,
@@ -172,12 +130,11 @@ impl ClientConfigBuilder {
         }
     }
 
-    /// Sets the trust domain policy.
+    /// Sets which trust domains' bundles verify the server.
     ///
-    /// Defaults to [`TrustDomainPolicy::any_in_bundle_set`], which accepts any trust
-    /// domain present in the source bundle set. For non-federated deployments,
-    /// prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
-    /// workload's own trust domain. [`TrustDomainPolicy::only`] pins a named one.
+    /// Defaults to [`TrustDomainPolicy::any_in_bundle_set`], which accepts every trust
+    /// domain the source has a bundle for. Without federation, use
+    /// [`TrustDomainPolicy::own_trust_domain`].
     #[must_use]
     pub fn trust_domain_policy(mut self, policy: TrustDomainPolicy) -> Self {
         self.trust_domain_policy = policy;
@@ -186,15 +143,10 @@ impl ClientConfigBuilder {
 
     /// Sets the rustls crypto provider for this configuration.
     ///
-    /// The provider is used for the TLS configuration, for verifying the peer's
-    /// certificate chain and handshake signatures, and for loading every SVID
-    /// private key, including rotated ones. Without this setting, `build()` uses
-    /// the process default ([`rustls::crypto::CryptoProvider::get_default`]), then
-    /// the provider of the single enabled `ring` or `aws-lc-rs` feature, used for this
-    /// configuration only. `spiffe-rustls` never installs a process default.
-    ///
-    /// Use this to choose a provider per configuration, for example a FIPS
-    /// provider, with default features disabled.
+    /// It is used for the TLS configuration, for verifying the peer's certificate chain and
+    /// handshake signatures, and for loading every SVID private key, including rotated ones.
+    /// Without this setting, `build()` chooses one as described in
+    /// [Crypto provider](crate#crypto-provider).
     ///
     /// # Examples
     ///
@@ -217,13 +169,9 @@ impl ClientConfigBuilder {
         self
     }
 
-    /// Sets the ALPN (Application-Layer Protocol Negotiation) protocols.
+    /// Sets the ALPN protocols to offer, most preferred first. The default is none.
     ///
-    /// The protocols are advertised during the TLS handshake. Common values:
-    /// - `b"h2"` for HTTP/2 (required for gRPC)
-    /// - `b"http/1.1"` for HTTP/1.1
-    ///
-    /// Protocols should be specified in order of preference (most preferred first).
+    /// Use `b"h2"` for HTTP/2, which gRPC requires, and `b"http/1.1"` for HTTP/1.1.
     ///
     /// # Examples
     ///
@@ -260,11 +208,9 @@ impl ClientConfigBuilder {
 
     /// Deprecated. Change the `ClientConfig` that [`Self::build`] returns instead.
     ///
-    /// Runs `customizer` last, on the finished configuration, after every builder
-    /// setting (including ALPN and disabled session resumption) has been applied.
-    /// Replacing the verifier or resolver, or turning resumption back on, removes
-    /// SPIFFE authentication guarantees; build your own `rustls` configuration for
-    /// that instead.
+    /// Runs `customizer` last, on the finished configuration. Replacing the verifier or the
+    /// resolver, or turning resumption back on, removes SPIFFE authentication guarantees;
+    /// build your own `rustls` configuration for that instead.
     ///
     /// ```no_run
     /// use spiffe_rustls::{authorizer, mtls_client};
@@ -290,86 +236,69 @@ impl ClientConfigBuilder {
         self
     }
 
-    /// Builds the `rustls::ClientConfig`.
+    /// Builds the [`rustls::ClientConfig`].
     ///
-    /// The returned configuration:
-    ///
-    /// * presents the current SPIFFE X.509 SVID as the client certificate in mTLS mode
-    /// * validates the server certificate chain against trust bundles from the Workload API
-    /// * authorizes the server by SPIFFE ID (URI SAN)
-    ///
-    /// The configuration is backed by a live [`X509Source`]. When the underlying
-    /// SVID or trust bundle is rotated by the SPIRE agent, **new TLS handshakes
-    /// automatically use the updated material**.
-    ///
-    /// TLS session resumption is **disabled by default**. rustls does not
-    /// re-invoke the server certificate verifier on a resumed handshake, so
-    /// with resumption the client would keep accepting a server past its
-    /// (deliberately short) SVID expiry and past any bundle or authorizer
-    /// change (e.g. defederation, a tightened allow list) for as long as it
-    /// keeps resuming. The session does not age out: a server issues new TLS
-    /// 1.3 tickets, and new TLS 1.2 tickets if it has a ticketer, on every
-    /// resumed handshake, so a client that reconnects before its latest ticket
-    /// expires never verifies the server again.
-    /// SPIRE's own TLS server endpoint disables session tickets for the same
-    /// reason. Setting `resumption` on the returned configuration re-enables
-    /// resumption and accepts that exposure.
+    /// Session resumption is disabled, because rustls doesn't call the server certificate
+    /// verifier on a resumed handshake. Setting `resumption` on the returned configuration
+    /// turns it back on and accepts the exposure that
+    /// [`disable_server_resumption`](crate::disable_server_resumption#why-disable-it)
+    /// describes.
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    ///
-    /// * no crypto provider is available ([`crate::Error::NoCryptoProvider`], or
-    ///   [`crate::Error::AmbiguousCryptoProvider`] with both backend features enabled), or
-    ///   rustls rejects the chosen one ([`crate::Error::CryptoProvider`]); see
-    ///   [`Self::crypto_provider`]
-    /// * no current X.509 SVID is available from the `X509Source`, also for a
-    ///   one-way [`crate::tls_client`], which presents none
-    /// * building the underlying Rustls certificate verifier fails
+    /// * [`Error::NoCryptoProvider`], [`Error::AmbiguousCryptoProvider`] or
+    ///   [`Error::CryptoProvider`] if there is no usable crypto provider; see
+    ///   [`Self::crypto_provider`].
+    /// * [`Error::NoTokioRuntime`] outside a Tokio runtime.
+    /// * [`Error::SourceClosed`] or [`Error::Source`] if the source is closed or has no current
+    ///   X.509-SVID. [`crate::tls_client`] needs one too, although it presents none.
+    /// * [`Error::CertifiedKey`] or [`Error::NoUsableRootStores`] if the SVID or the bundles
+    ///   can't be converted to TLS material.
     ///
     /// # Runtime
     ///
-    /// The TLS material watcher runs on the Tokio runtime that is current when
-    /// `build` is called. It only converts new source revisions ahead of time: a
-    /// handshake that finds a revision the watcher hasn't converted yet converts it
-    /// itself. Handshakes therefore don't wait for the watcher to be scheduled, and a
-    /// config built under a runtime that is entered but never driven still follows
-    /// rotations. The `X509Source` needs a driven runtime of its own to receive them.
+    /// A material watcher converts new source revisions to TLS material ahead of time, on the
+    /// Tokio runtime that is current when `build` is called. That runtime must outlive the
+    /// configuration, but it doesn't have to be driven: a handshake that finds a revision the
+    /// watcher hasn't converted yet converts it itself. The `X509Source` does need a driven
+    /// runtime to receive updates.
     ///
-    /// The build-time runtime must outlive the config. If it shuts down, the watcher
-    /// stops, which ends refresh: under the default
-    /// [`crate::TerminalSourcePolicy::FailClosed`], new handshakes fail. The handshake
-    /// reports a generic rustls error, not the cause: use `build_with_status` and read
-    /// `TlsStatus::current().error()`, which reports [`crate::Error::SourceClosed`], or
-    /// [`crate::Error::PendingRevision`] once the source publishes another revision.
-    /// [`crate::TerminalSourcePolicy::RetainFinal`] does not replace the watcher: it
-    /// keeps the last converted revision only until the source publishes another
-    /// revision or the SVID expires; after that, new handshakes fail and do not
-    /// recover.
+    /// If the build-time runtime shuts down, the watcher stops and refresh ends:
+    ///
+    /// * Under the default [`FailClosed`](crate::TerminalSourcePolicy::FailClosed), new
+    ///   handshakes fail.
+    /// * Under [`RetainFinal`](crate::TerminalSourcePolicy::RetainFinal), the last converted
+    ///   revision stays in use only until the source publishes another revision or the SVID
+    ///   expires. After that, new handshakes fail and don't recover.
+    ///
+    /// The handshake error may omit the cause. To inspect it, build with
+    /// [`Self::build_with_status`] and use `current().error()` of the
+    /// [`TlsStatus`](crate::TlsStatus) it returns.
     pub fn build(self) -> Result<ClientConfig> {
         self.build_with_status().map(|(config, _)| config)
     }
 
-    /// Sets behavior after terminal source/watcher closure.
+    /// Sets what new handshakes do once the source has closed or the material watcher has
+    /// stopped.
     ///
-    /// Defaults to [`crate::TerminalSourcePolicy::FailClosed`]: after the source is
-    /// shut down or fails permanently, new handshakes fail. Pass
-    /// [`crate::TerminalSourcePolicy::RetainFinal`] to keep using the final material.
-    /// Neither policy permits withdrawal, failed conversion, or superseded trust.
+    /// Defaults to [`FailClosed`](crate::TerminalSourcePolicy::FailClosed): they fail. For what
+    /// [`RetainFinal`](crate::TerminalSourcePolicy::RetainFinal) keeps in use, and until when,
+    /// see [`TerminalSourcePolicy`](crate::TerminalSourcePolicy).
     #[must_use]
     pub const fn terminal_source_policy(mut self, policy: crate::TerminalSourcePolicy) -> Self {
         self.terminal_source_policy = policy;
         self
     }
 
-    /// Builds a configuration and a material and refresh status subscription.
+    /// Builds the configuration and a [`TlsStatus`](crate::TlsStatus), which reports whether
+    /// TLS material is available, why not, and whether refresh continues.
     ///
-    /// The status holds a handle to the source: while it is alive, dropping the
-    /// configuration and every other source handle doesn't stop the source. See
-    /// [`TlsStatus`](crate::TlsStatus#lifetime).
+    /// The status holds a handle to the source, so drop it together with the configuration;
+    /// see [its lifetime](crate::TlsStatus#lifetime).
     ///
     /// # Errors
-    /// Returns the same initialization errors as [`Self::build`].
+    ///
+    /// Returns the same errors as [`Self::build`].
     pub fn build_with_status(self) -> Result<(ClientConfig, crate::TlsStatus)> {
         let (crypto, watcher) = crate::cert_verifier::watch_source(
             self.source,
@@ -401,13 +330,10 @@ impl ClientConfigBuilder {
 
         cfg.alpn_protocols = self.alpn_protocols;
 
-        // Disable session resumption by default: rustls does not re-run the
-        // server cert verifier on a resumed handshake, so a resumed session
-        // would silently bypass SVID expiry and bundle/authorizer changes.
-        // See the `build` doc for rationale and how to opt back in.
+        // rustls doesn't call the verifier on a resumed handshake; see `build`.
         crate::disable_client_resumption(&mut cfg);
 
-        // Apply customizer last
+        // Last, so it sees the finished configuration.
         if let Some(customizer) = self.config_customizer {
             customizer(&mut cfg);
         }
@@ -428,12 +354,11 @@ pub(crate) mod resolve_client {
     /// [`crate::client_cert_resolver`] to install it in a [`rustls::ClientConfig`]
     /// you build yourself.
     ///
-    /// Each handshake gets the SVID of the source's current revision, so rotation
-    /// needs no reconfiguration. While no usable material is available (a withdrawn
-    /// or unconvertible SVID, a revision published after the material watcher
-    /// stopped, or a closed source under [`crate::TerminalSourcePolicy::FailClosed`]),
-    /// it presents no certificate, and a server that requires client authentication
-    /// rejects the handshake.
+    /// Each handshake gets the SVID of the source's current revision. While no usable
+    /// material is available (a withdrawn or unconvertible SVID, a revision published after
+    /// the material watcher stopped, or a closed source under
+    /// [`crate::TerminalSourcePolicy::FailClosed`]), it presents no certificate, and a server
+    /// that requires client authentication rejects the handshake.
     ///
     /// Clones share their source material.
     #[derive(Clone)]

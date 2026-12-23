@@ -1,12 +1,4 @@
 //! Disabling TLS session resumption on rustls configurations.
-//!
-//! rustls does not call the certificate verifier on a resumed handshake. A resumed
-//! session would therefore outlive the peer's SVID and skip bundle, policy and
-//! authorizer changes made since the session was established, for as long as the
-//! peer keeps resuming. Every resumed TLS 1.3 handshake issues new tickets, a TLS 1.2
-//! server with a ticketer issues a new ticket on each resumption, and TLS 1.2
-//! sessions in rustls's default `ServerSessionMemoryCache` have no lifetime, so a
-//! peer that reconnects before its latest ticket expires is never verified again.
 
 use rustls::server::{NoServerSessionStorage, ProducesTickets};
 use rustls::{ClientConfig, ServerConfig};
@@ -14,11 +6,13 @@ use std::sync::Arc;
 
 /// Disables TLS session resumption on a client configuration.
 ///
-/// The client neither stores sessions nor offers them, so every handshake is a
-/// full handshake that runs the server certificate verifier. [`crate::mtls_client`]
-/// and [`crate::tls_client`] apply this to the configurations they build. Apply it
-/// to a configuration you build with [`crate::server_cert_verifier`]; call it after
-/// any other change to `config.resumption`.
+/// The client neither stores sessions nor offers them, so every handshake is a full one that
+/// runs the server certificate verifier. For what resumption would skip, see
+/// [`disable_server_resumption`](disable_server_resumption#why-disable-it).
+///
+/// [`crate::mtls_client`] and [`crate::tls_client`] do this for you. Call it on a
+/// configuration you build with [`crate::server_cert_verifier`], after any other change to
+/// `config.resumption`.
 ///
 /// # Examples
 ///
@@ -42,12 +36,27 @@ pub fn disable_client_resumption(config: &mut ClientConfig) {
 
 /// Disables TLS session resumption on a server configuration.
 ///
-/// The server keeps no session cache, issues no TLS 1.3 tickets, and has no
-/// ticketer for TLS 1.2 tickets, so every handshake is a full handshake that runs
-/// the client certificate verifier. [`crate::mtls_server`] and [`crate::tls_server`]
-/// apply this to the configurations they build. Apply it to a configuration you
-/// build with [`crate::client_cert_verifier`]; call it after any other change to
+/// The server keeps no session cache, issues no TLS 1.3 tickets, and has no ticketer for
+/// TLS 1.2 tickets, so every handshake is a full one that runs the client certificate
+/// verifier, if there is one.
+///
+/// [`crate::mtls_server`] and [`crate::tls_server`] do this for you. Call it on a
+/// configuration you build with [`crate::client_cert_verifier`], after any other change to
 /// `session_storage`, `send_tls13_tickets` or `ticketer`.
+///
+/// # Why disable it
+///
+/// rustls doesn't call the certificate verifier on a resumed handshake, and the connection
+/// keeps the peer certificate of the original one. This holds on both sides: the server doesn't
+/// verify the client again, and the client doesn't verify the server again. The peer stays
+/// accepted past its SVID's expiry and past any bundle, policy or authorizer change, such as an
+/// ended federation, as long as each resumption happens before the latest ticket or session
+/// expires. With rustls 0.23, that can go on indefinitely:
+///
+/// * a server issues new TLS 1.3 tickets on every resumed handshake;
+/// * a TLS 1.2 server with a ticketer issues a new ticket on each resumption, and the tickets
+///   of `Ticketer::new()` last 12 hours;
+/// * TLS 1.2 sessions in the default `ServerSessionMemoryCache` have no lifetime.
 ///
 /// # Examples
 ///

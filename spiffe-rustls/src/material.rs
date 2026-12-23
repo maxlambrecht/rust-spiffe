@@ -8,20 +8,14 @@ use spiffe::TrustDomain;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Snapshot of rustls material with federation support.
-///
-/// Contains the current SVID and a map of trust domain -> root cert store
-/// for federation-aware verification.
+/// The TLS material converted from one source revision.
 #[derive(Clone, Debug)]
 pub(crate) struct MaterialSnapshot {
     pub generation: u64,
     pub certified_key: Arc<rustls::sign::CertifiedKey>,
     /// Trust domain of the SVID in `certified_key`.
     pub local_trust_domain: TrustDomain,
-    /// Map of trust domain to the trust anchors of its bundle.
-    ///
-    /// This enables federation: we can verify certificates from any
-    /// trust domain for which we have a bundle.
+    /// The trust anchors of each trust domain's bundle.
     pub roots_by_td: BTreeMap<TrustDomain, Arc<TrustAnchors>>,
 }
 
@@ -217,12 +211,11 @@ pub(crate) fn roots_from_certs(
     })
 }
 
-/// Build a rustls `CertifiedKey` from a cert chain and a PKCS#8 private key.
+/// Builds a rustls `CertifiedKey` from a cert chain and a PKCS#8 private key.
 ///
-/// The key is loaded with `provider`. This verifies that the private key matches
-/// the leaf certificate's SPKI (via `CertifiedKey::from_der`'s `keys_match`
-/// check), so mismatched material fails here at build time instead of later,
-/// opaquely, at handshake/signing time.
+/// This also checks that the key matches the leaf certificate, if the provider exposes the
+/// key's public part, so mismatched material fails when it is built, not when a handshake
+/// signs with it.
 ///
 /// ## Errors
 ///
@@ -241,9 +234,7 @@ pub(crate) fn certified_key_from_chain_and_key(
     Ok(Arc::new(certified_key))
 }
 
-/// Helper: build owned DER certificates from an iterator of DER bytes.
-///
-/// This prevents higher layers from passing around `Vec<Vec<u8>>`.
+/// Copies DER certificates into owned ones.
 fn owned_certs_from_der_bytes<'a, I>(ders: I) -> Vec<CertificateDer<'static>>
 where
     I: IntoIterator<Item = &'a [u8]>,
@@ -253,10 +244,7 @@ where
         .collect()
 }
 
-/// Helper: build an owned cert chain from an iterator of DER bytes.
-///
-/// Alias of [`certs_from_der_bytes`] kept for readability at call sites
-/// that build a leaf-to-root chain rather than a root store.
+/// [`certs_from_der_bytes`] for a certificate chain, leaf first.
 pub(crate) fn cert_chain_from_der_bytes<'a, I>(ders: I) -> Vec<CertificateDer<'static>>
 where
     I: IntoIterator<Item = &'a [u8]>,
@@ -264,7 +252,7 @@ where
     owned_certs_from_der_bytes(ders)
 }
 
-/// Helper: build owned root certs from an iterator of DER bytes.
+/// Copies the DER certificates of a bundle into owned ones.
 pub(crate) fn certs_from_der_bytes<'a, I>(ders: I) -> Vec<CertificateDer<'static>>
 where
     I: IntoIterator<Item = &'a [u8]>,

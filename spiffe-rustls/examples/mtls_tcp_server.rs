@@ -22,35 +22,24 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
-    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    // Uses SPIFFE_ENDPOINT_SOCKET. Bound startup if the Workload API is unavailable.
     let source = X509Source::builder()
         .initial_sync_timeout(Duration::from_secs(30))
         .build()
         .await?;
 
-    // Example 1: Authorization by trust domain
-    // Accept clients from any SPIFFE ID in the specified trust domains.
-    // This is more flexible than exact SPIFFE ID matching and works well
-    // when you trust an entire trust domain.
-    // Pass string literals directly - trust_domains() will convert them.
+    // Accept every client in these trust domains.
     let allowed_trust_domains = [
         "example.org",
-        // In a federation scenario, you might also allow:
-        // "broker.example",
+        // With federation, add others here, and replace the policy below with
+        // `TrustDomainPolicy::allow_list`, which takes several.
     ];
 
-    // Example 2: Trust Domain Policy - only (pin a named trust domain)
-    // Only trust certificates from a single trust domain, even if the Workload API
-    // provides bundles for multiple trust domains (federation scenario).
-    // Use `TrustDomainPolicy::own_trust_domain()` instead to follow the
-    // workload's own SVID without naming the trust domain.
+    // Verify clients only against this trust domain's bundle, even if the source has
+    // others. `TrustDomainPolicy::own_trust_domain()` follows the workload's own SVID
+    // instead of a fixed name.
     let local_trust_domain: TrustDomain = "example.org".try_into()?;
 
-    // Build rustls server config with:
-    // - Authorization: accept clients from the specified trust domains
-    // - Trust Domain Policy: only trust certificates from our local trust domain
-    //   (defense-in-depth: even if federation provides other bundles, we ignore them)
     let server_cfg = mtls_server(
         source.clone(),
         authorizer::trust_domains(allowed_trust_domains)?,
@@ -112,8 +101,8 @@ async fn main() -> anyhow::Result<()> {
     }
     println!("shutdown requested");
 
-    // Waits up to the builder's shutdown_timeout (30 s by default), then requests
-    // an abort and keeps waiting for the background task to finish.
+    // Graceful for up to 30 seconds by default (`shutdown_timeout`), then aborts the
+    // source's task and waits for it to end.
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }

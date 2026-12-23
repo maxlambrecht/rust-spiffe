@@ -1,13 +1,4 @@
 //! rustls verifiers that authenticate with SPIFFE trust bundles and authorize by SPIFFE ID.
-//!
-//! For outbound TLS (client), the server certificate verifier validates the certificate chain
-//! against the SPIFFE trust bundle and authorizes the peer by SPIFFE ID. It does **not** require
-//! the TLS `server_name` to match DNS or IP subjectAltNames; peer identity comes from the SPIFFE ID
-//! (URI SAN).
-//!
-//! The verifier types are public so callers can install them in their own rustls
-//! configurations; see [`crate::server_cert_verifier`] and
-//! [`crate::client_cert_verifier`]. Their fields and constructors stay internal.
 
 use crate::authorizer::{Authorizer, PeerContext, PeerRole};
 use crate::error::{
@@ -32,7 +23,7 @@ mod chain;
 
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-// Lock and wait, mapping a poisoned lock to Err(()).
+// `lock_mutex` and `condvar_wait` map a poisoned lock to Err(()).
 fn lock_mutex<T>(m: &Mutex<T>) -> std::result::Result<MutexGuard<'_, T>, ()> {
     m.lock().map_err(|std::sync::PoisonError { .. }| ())
 }
@@ -44,25 +35,17 @@ fn condvar_wait<'a, T>(
     cv.wait(guard).map_err(|std::sync::PoisonError { .. }| ())
 }
 
-/// Cached result of parsing a peer certificate.
-///
-/// Both fields are pure functions of the certificate bytes, so cache hits avoid
-/// re-parsing during the TLS handshake.
-///
-/// `leaf_check` is `Err(reason)` when the certificate does not satisfy the
-/// peer X509-SVID leaf requirements enforced by this crate.
+/// Cached result of parsing a peer certificate. Both fields depend only on the certificate
+/// bytes.
 #[derive(Clone, Debug)]
 struct CachedLeaf {
     spiffe_id: SpiffeId,
     leaf_check: std::result::Result<(), InvalidLeafError>,
 }
 
-/// Bounded certificate parse cache with simple LRU eviction.
+/// Bounded LRU cache of parsed certificates, keyed by the full DER so that a hit is exact.
 ///
-/// The cache is keyed by full certificate DER so cache matches are exact. Capacity
-/// is small (64), so storing the DER is bounded and keeps the implementation simple.
-///
-/// Touch operations are O(capacity) which is acceptable at this size.
+/// Touching an entry is O(capacity), which is acceptable at this size.
 struct CertParseCache {
     entries: HashMap<Box<[u8]>, CachedLeaf>,
     order: VecDeque<Box<[u8]>>,
@@ -83,7 +66,6 @@ impl CertParseCache {
     fn get(&mut self, key: &[u8]) -> Option<CachedLeaf> {
         let value = self.entries.get(key).cloned()?;
 
-        // (O(n) remove; acceptable for small capacity)
         if let Some(pos) = self.order.iter().position(|k| k.as_ref() == key) {
             if let Some(k) = self.order.remove(pos) {
                 self.order.push_back(k);
@@ -124,20 +106,7 @@ impl CertParseCache {
     }
 }
 
-/// Extract the SPIFFE ID from the leaf certificate.
-///
-/// Does not use caching. For high-throughput scenarios, use the verifier's internal caching mechanism.
-///
-/// # Errors
-///
-/// Returns an error if:
-/// - No SPIFFE ID is present (`Error::MissingSpiffeId`)
-/// - The leaf has more than one URI SAN entry, of any scheme (`Error::CertParse`)
-/// - A URI SAN entry is longer than 2048 bytes (`Error::CertParse`)
-/// - The certificate cannot be parsed (`Error::CertParse`)
-/// - The SPIFFE ID string is invalid (`Error::CertParse`)
-///
-/// This is a convenience wrapper around `extract_spiffe_id_with_cache` for use in tests.
+/// [`extract_spiffe_id_with_cache`] without a cache.
 #[cfg(test)]
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 pub(crate) fn extract_spiffe_id(leaf: &CertificateDer<'_>) -> Result<SpiffeId> {
@@ -146,15 +115,13 @@ pub(crate) fn extract_spiffe_id(leaf: &CertificateDer<'_>) -> Result<SpiffeId> {
 
 /// Returns the SPIFFE ID of the leaf (first) certificate in a peer chain.
 ///
-/// Intended for code that already holds the peer certificates of an established
-/// connection, such as `rustls::CommonState::peer_certificates` or a gRPC
-/// request's connection info.
+/// Use it on the peer certificates of an established connection, such as
+/// `rustls::CommonState::peer_certificates` or a gRPC request's connection info.
 ///
 /// This function verifies nothing: it does not check the certificate chain,
 /// signatures, validity period, trust domain, leaf constraints or authorization.
-/// Use it only on a connection that a `spiffe-rustls` verifier accepted. A chain
-/// taken from any other source, or from a connection configured without such a
-/// verifier, yields an unauthenticated identity.
+/// Use it only on a connection that a `spiffe-rustls` verifier accepted. From any other
+/// chain, the identity it returns is unauthenticated.
 ///
 /// # Errors
 ///
@@ -187,9 +154,6 @@ fn spiffe_id_from_leaf(leaf: &CertificateDer<'_>) -> Result<SpiffeId> {
 }
 
 /// Looks up, or parses and caches, the SPIFFE ID and leaf check for a certificate.
-///
-/// The cached result is keyed by full DER. On a cache hit, neither SPIFFE ID
-/// extraction nor the leaf check re-parses the certificate.
 fn lookup_or_parse_leaf(
     leaf: &CertificateDer<'_>,
     cache: Option<&Mutex<CertParseCache>>,
@@ -223,8 +187,8 @@ fn lookup_or_parse_leaf(
 
 /// Extracts the SPIFFE ID from the leaf certificate, using the parse cache when provided.
 ///
-/// This helper is for TLS signature-verification callbacks, which only need the
-/// trust domain and run after `verify_*_cert` has enforced the leaf check.
+/// It ignores the leaf check. The TLS signature callbacks use it, which only need the
+/// trust domain and run after `verify_*_cert` has enforced the check.
 fn extract_spiffe_id_with_cache(
     leaf: &CertificateDer<'_>,
     cache: Option<&Mutex<CertParseCache>>,
@@ -232,26 +196,14 @@ fn extract_spiffe_id_with_cache(
     Ok(lookup_or_parse_leaf(leaf, cache)?.spiffe_id)
 }
 
-/// Rejects certificates that must not be used as X509-SVID leaf identities.
+/// Rejects certificates that must not be used as X509-SVID leaf identities. A parse
+/// failure is a rejection.
 ///
-/// **Specification:** X509-SVID section 3.1 requires leaf SPIFFE IDs to have a
-/// non-root path component. Section 5.2 requires leaf validation to ensure
-/// a basic constraints extension with `cA=false`, and reject signing-capable
-/// certificates (`cA=true`, `keyCertSign`, or `cRLSign`). Section
-/// 4.3 requires leaf SVIDs to carry a key usage extension with `digitalSignature`
-/// set (and marked critical at issuance); section 5.2 does not restate that
-/// requirement as a validation MUST.
-///
-/// **Enforced here:** leaf SPIFFE IDs must have a non-root path component, and
-/// basic constraints must be present and signing-capable certificates are
-/// rejected. The key usage extension must be present and must set
-/// `digitalSignature`; this aligns peer acceptance with
-/// section 4.3 certificate constraints even though section 5.2 does not explicitly
-/// require checking them at validation time. The critical bit on the extension is
-/// not checked here.
-///
-/// Returns `Ok(())` for a valid leaf, or an error describing the violation
-/// (or a parse failure, which fails closed).
+/// X509-SVID section 3.1 requires a leaf SPIFFE ID with a non-root path. Section 5.2
+/// requires validation to check for basic constraints with `cA=false`, and to reject
+/// `keyCertSign` and `cRLSign`. Section 4.3 requires a critical key usage extension with
+/// `digitalSignature`, which section 5.2 doesn't repeat as a validation requirement. It is
+/// checked here anyway, except for the critical bit.
 fn leaf_constraint_check(
     leaf: &CertificateDer<'_>,
     spiffe_id: &SpiffeId,
@@ -310,8 +262,9 @@ fn leaf_constraint_check(
 }
 
 /// Whether an issuer candidate's `KeyUsage` permits certificate signing.
-/// Missing KU remains eligible under RFC 5280 section 6.1.4(n). Parsing failures
-/// and duplicate extensions must never be interpreted as missing KU.
+///
+/// Missing `KeyUsage` remains eligible under RFC 5280 section 6.1.4(n). Parsing failures
+/// and duplicate extensions are never read as missing.
 ///
 /// Keep the functions from here to `key_usage_allows_certificate_signing` in
 /// sync with their counterparts in `spiffe/src/svid/x509/verify.rs`
@@ -329,9 +282,8 @@ fn issuer_allows_certificate_signing(issuer: &CertificateDer<'_>) -> bool {
 /// extensions; a `KeyUsage` must permit certificate signing, by the strict
 /// intermediate rule; the validity period must cover the handshake time; and a
 /// path may have no more intermediates than its `pathLenConstraint`. An
-/// authority that fails to parse may not anchor a path. This is how Go's
-/// `crypto/x509` (used by go-spiffe) checks a root, except that Go treats a
-/// `KeyUsage` with no bits as absent and accepts a non-minimal encoding.
+/// authority that fails to parse may not anchor a path. go-spiffe also accepts
+/// an authority whose `KeyUsage` has no bits set or a non-minimal encoding.
 pub(crate) fn trust_anchor_constraints(
     authority: &CertificateDer<'_>,
 ) -> std::result::Result<AnchorConstraints, IneligibleAuthority> {
@@ -391,8 +343,7 @@ impl AnchorConstraints {
 
     /// Whether a path with `count` intermediates below the authority satisfies
     /// its `pathLenConstraint`. Every intermediate counts, self-issued ones
-    /// included, as in Go's `crypto/x509` and in webpki's check of
-    /// intermediates.
+    /// included, as in webpki's check of intermediates.
     pub(crate) fn allows_intermediates(self, count: usize) -> bool {
         self.max_intermediates
             .is_none_or(|max| u64::try_from(count).is_ok_and(|count| count <= u64::from(max)))
@@ -459,13 +410,13 @@ fn key_usage_permits_signing(cert: &x509_parser::certificate::X509Certificate<'_
 /// absent from a version 1 certificate, which has no path length. Malformed or
 /// duplicate extensions do not ([`IneligibleAuthority::NotCa`]). A `cA=true`
 /// whose `pathLenConstraint` x509-parser cannot read, such as one over
-/// `u32::MAX`, which Go reads, is [`IneligibleAuthority::UnreadablePathLength`].
+/// `u32::MAX`, is [`IneligibleAuthority::UnreadablePathLength`].
 fn ca_path_length(
     cert: &x509_parser::certificate::X509Certificate<'_>,
 ) -> std::result::Result<Option<u32>, IneligibleAuthority> {
     match cert.get_extension_unique(&oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS) {
-        // Version 1 cannot carry extensions, and Go accepts such a root. Go
-        // also accepts version 2, but webpki and rustls cannot use it as an anchor.
+        // Version 1 cannot carry extensions. Version 2 can't either, but webpki and
+        // rustls cannot use such a certificate as an anchor.
         Ok(None) if cert.version() == x509_parser::x509::X509Version::V1 => Ok(None),
         Ok(Some(extension)) => {
             // cA must be the DER BOOLEAN TRUE (0xff), the first element of a
@@ -516,10 +467,7 @@ fn key_usage_allows_certificate_signing(value: &[u8]) -> bool {
     flags & 0x04 != 0 // keyCertSign is bit 5, counted from the high bit.
 }
 
-/// Runs the authorizer on a peer whose certificate has been validated.
-///
-/// Callers invoke this only after chain validation and leaf checks succeed.
-/// The context borrows the validated leaf and allocates nothing.
+/// Runs the authorizer. Call it only after chain validation and the leaf check succeed.
 fn authorize_peer(
     authorizer: &dyn Authorizer,
     spiffe_id: SpiffeId,
@@ -531,15 +479,11 @@ fn authorize_peer(
     decision.map_err(|error| rustls_error(Error::UnauthorizedSpiffeId { spiffe_id, error }))
 }
 
-/// Converts a verifier failure into the `rustls::Error` returned to rustls.
+/// Converts a verifier failure into the `rustls::Error` returned to rustls, which decides
+/// the alert.
 ///
-/// This mapping is part of the public contract. A defective peer certificate or
-/// an unacceptable peer identity becomes `InvalidCertificate(CertificateError::Other(..))`,
-/// so rustls sends the peer a `certificate_unknown` alert; that is the only
-/// certificate error that can carry the crate [`Error`]. Failures on this side,
-/// such as unavailable TLS material, become `rustls::Error::Other(..)`, so rustls
-/// sends `handshake_failure`. Both wrap the crate [`Error`] in a `rustls::OtherError`
-/// for callers to downcast.
+/// This mapping is part of the public contract: it is the stable part of the table in the
+/// [`Error`] docs.
 fn rustls_error(error: Error) -> rustls::Error {
     // Exhaustive on purpose: a new variant must choose a side.
     let peer_caused = match &error {
@@ -572,11 +516,7 @@ fn rustls_error(error: Error) -> rustls::Error {
     }
 }
 
-/// Provides access to the current material snapshot.
-///
-/// This is crate-private so we can:
-/// - keep verifiers testable without spawning a watcher/task
-/// - decouple verifiers from a specific watcher implementation
+/// Provides access to the current material snapshot, so tests need no watcher.
 pub(crate) trait MaterialProvider: Send + Sync {
     fn current_material(&self) -> Result<Arc<MaterialSnapshot>>;
 }
@@ -589,11 +529,9 @@ impl MaterialProvider for MaterialWatcher {
 
 // ---- cache helpers ----
 
-/// Maximum number of entries in the verifier cache.
+/// Maximum number of entries in the verifier cache. The oldest is evicted when it is full.
 ///
-/// Federated environments typically involve 2-5 trust domains. A capacity of 8
-/// accommodates common deployments while bounding memory usage. When the cache
-/// is full, the oldest entry (FIFO) is evicted.
+/// Federated environments typically involve 2-5 trust domains.
 const VERIFIER_CACHE_CAPACITY: usize = 8;
 
 /// Cache key for verifiers: (generation, `trust_domain`)
@@ -627,15 +565,11 @@ impl ServerBuildCell {
     }
 }
 
-/// RAII guard held by the single builder for a [`ServerBuildCell`] while it
-/// runs the (lock-free) build.
+/// Held by the single builder for a [`ServerBuildCell`] while it builds without the lock.
 ///
-/// Unless [`disarm`](Self::disarm) is called after publishing `Ready`,
-/// dropping this guard reverts the cell to `Empty` and wakes any waiters.
-/// This covers both an early `Err` return *and* a panic unwinding out of the
-/// build call, so a single failed or panicking build can never leave the
-/// cell wedged in `Building` with other threads blocked on the condvar
-/// forever.
+/// Dropping it reverts the cell to `Empty` and wakes the waiters, unless
+/// [`disarm`](Self::disarm) was called after publishing `Ready`. A build that fails or
+/// panics can therefore never leave other threads blocked on the condvar.
 struct ServerBuildGuard<'a> {
     cell: &'a ServerBuildCell,
     armed: bool,
@@ -646,7 +580,7 @@ impl<'a> ServerBuildGuard<'a> {
         Self { cell, armed: true }
     }
 
-    /// Call after successfully publishing `Ready`, so drop does not revert it.
+    /// Call after publishing `Ready`.
     const fn disarm(&mut self) {
         self.armed = false;
     }
@@ -657,9 +591,8 @@ impl Drop for ServerBuildGuard<'_> {
         if !self.armed {
             return;
         }
-        // Best-effort: if the state mutex is poisoned we can't safely reset
-        // it, but still notify so waiters re-check and observe the poison
-        // (fail fast) instead of blocking on the condvar forever.
+        // A poisoned state mutex can't be reset. Notify anyway, so that waiters observe
+        // the poison and fail instead of blocking forever.
         if let Ok(mut g) = lock_mutex(&self.cell.state) {
             *g = ServerBuildState::Empty;
         }
@@ -700,8 +633,7 @@ impl ClientBuildCell {
     }
 }
 
-/// RAII guard held by the single builder for a [`ClientBuildCell`]; see
-/// [`ServerBuildGuard`] for the rationale (panic/early-return safety).
+/// The [`ServerBuildGuard`] of a [`ClientBuildCell`].
 struct ClientBuildGuard<'a> {
     cell: &'a ClientBuildCell,
     armed: bool,
@@ -712,7 +644,7 @@ impl<'a> ClientBuildGuard<'a> {
         Self { cell, armed: true }
     }
 
-    /// Call after successfully publishing `Ready`, so drop does not revert it.
+    /// Call after publishing `Ready`.
     const fn disarm(&mut self) {
         self.armed = false;
     }
@@ -784,12 +716,8 @@ fn build_client_verifier(
     Ok(v)
 }
 
-/// Returns `true` if `err` is a TLS server-name mismatch from the webpki name check.
-///
-/// Kept for regression tests around the old fail-open risk: SPIFFE server verification must not
-/// decide whether chain validation succeeded by classifying the error from a combined
-/// chain-and-name verifier. SPIFFE peer authentication uses the configured trust bundle and the
-/// SPIFFE ID (URI SAN), not DNS/IP SAN matching to the dial target.
+/// Whether `err` is a TLS server-name mismatch from the webpki name check, which these
+/// verifiers must neither report nor use to decide whether the chain validated.
 #[cfg(test)]
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
@@ -831,6 +759,12 @@ const fn webpki_tls_hostname_mismatch(err: &rustls::Error) -> bool {
 /// [`Error`] documentation.
 ///
 /// Clones share their caches and their source material.
+///
+/// # Revocation
+///
+/// The verifier enforces neither the CRLs that the Workload API delivers nor stapled OCSP
+/// responses. Beyond certificate expiry and trust-bundle changes, revocation is up to you,
+/// for example with the check below.
 ///
 /// # Adding a check
 ///
@@ -978,7 +912,6 @@ impl SpiffeServerCertVerifier {
         )
     }
 
-    /// Gets or builds a verifier for the given trust domain.
     fn get_or_build_inner(
         &self,
         trust_domain: &spiffe::TrustDomain,
@@ -999,7 +932,7 @@ impl SpiffeServerCertVerifier {
 
         let cache_key = (r#gen, td);
 
-        // Select (or create) the per-key single-flight cell under the outer cache mutex.
+        // One build cell per key, created under the cache lock.
         let cell: Arc<ServerBuildCell> = {
             let mut guard = lock_mutex(&self.cache).map_err(|()| {
                 Error::Internal(InternalError::lock_poisoned("server verifier cache"))
@@ -1029,19 +962,15 @@ impl SpiffeServerCertVerifier {
                 ServerBuildState::Ready(v) => return Ok(v.clone()),
 
                 ServerBuildState::Empty => {
-                    // Become the single builder (no race window).
                     *guard = ServerBuildState::Building;
                     drop(guard);
 
-                    // Reverts the cell to `Empty` and wakes waiters unless disarmed
-                    // below; covers both `?` below and an unexpected panic from the
-                    // (lock-free) build call.
+                    // Reverts the cell to `Empty` and wakes waiters unless disarmed below, on `?`
+                    // and on a panic in the build.
                     let mut build_guard = ServerBuildGuard::new(&cell);
 
-                    // Build without holding any locks.
                     let value = build_server_cache_value(Arc::clone(&roots), &self.crypto)?;
 
-                    // Publish success and wake waiters.
                     let mut g = lock_mutex(&cell.state).map_err(|()| {
                         Error::Internal(InternalError::lock_poisoned("server verifier cache"))
                     })?;
@@ -1054,7 +983,6 @@ impl SpiffeServerCertVerifier {
                 }
 
                 ServerBuildState::Building => {
-                    // Wait for builder to publish Ready or revert to Empty on failure.
                     let g = condvar_wait(&cell.cv, guard).map_err(|()| {
                         Error::Internal(InternalError::lock_poisoned("server verifier cache"))
                     })?;
@@ -1095,8 +1023,8 @@ impl SpiffeServerCertVerifier {
     }
 }
 
-/// Verifies a peer chain to the bundle authorities valid at `now`, applying the
-/// anchor constraints and the intermediate `KeyUsage` rule.
+/// Verifies a peer chain to the bundle authorities valid at `now`; see
+/// [`chain::verify_peer_cert_chain`].
 fn verify_peer_chain(
     anchors: &TrustAnchors,
     trust_domain: &spiffe::TrustDomain,
@@ -1106,7 +1034,6 @@ fn verify_peer_chain(
     now: UnixTime,
     usage: webpki::KeyUsage,
 ) -> std::result::Result<(), rustls::Error> {
-    // Only the bundle authorities valid at `now` anchor a path.
     let valid = anchors.valid_at(trust_domain, now);
     let anchors = valid
         .as_ref()
@@ -1129,35 +1056,25 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         _ocsp_response: &[u8],
         now: UnixTime,
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        // Step 1: Extract SPIFFE ID and leaf-constraint check from the certificate (using cache).
-        // Extraction is safe because the SPIFFE ID is only used to select the trust domain's root
-        // certificate bundle. Cryptographic verification (signature, chain, expiration) is still
-        // enforced by rustls-webpki using the selected roots. Policy can further restrict which trust
-        // domains are allowed.
+        // The ID is not authenticated yet: it only selects the bundle that the chain is
+        // verified against below.
         let CachedLeaf {
             spiffe_id,
             leaf_check,
         } = lookup_or_parse_leaf(end_entity, Some(&self.parse_cache)).map_err(rustls_error)?;
 
-        // Step 2: Derive trust domain from SPIFFE ID
         let trust_domain = spiffe_id.trust_domain();
 
-        // Step 3: Get or build verifier for this trust domain
         let verifier = self
             .get_or_build_inner(trust_domain)
             .map_err(rustls_error)?;
 
-        // Step 4: Enforce SPIFFE-specific peer leaf constraints.
         if let Err(reason) = leaf_check {
             return Err(rustls_error(Error::InvalidLeaf(reason)));
         }
 
-        // Step 5: Verify certificate chain.
-        //
-        // For SPIFFE server authentication, DNS/IP SAN matching is intentionally not part of the
-        // identity check. Verify the chain only, with the webpki call rustls's chain-only helper
-        // makes, so path validation is explicit and cannot be masked by any future change in
-        // rustls name-check error ordering.
+        // Verify only the chain. A verifier that also matched the DNS or IP SANs could report a
+        // name error that hides a chain failure.
         verify_peer_chain(
             &verifier.anchors,
             trust_domain,
@@ -1168,7 +1085,6 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
             webpki::KeyUsage::server_auth(),
         )?;
 
-        // Step 6: Apply authorization (only after cryptographic verification succeeds)
         authorize_peer(
             self.authorizer.as_ref(),
             spiffe_id,
@@ -1185,7 +1101,6 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        // Extract trust domain from cert for signature verification
         let spiffe_id =
             extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
@@ -1201,7 +1116,6 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        // Extract trust domain from cert for signature verification
         let spiffe_id =
             extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
@@ -1346,13 +1260,11 @@ impl SpiffeClientCertVerifier {
                 }
 
                 ClientBuildState::Empty => {
-                    // Become the single builder (no race window).
                     *guard = ClientBuildState::Building;
                     drop(guard);
 
-                    // Reverts the cell to `Empty` and wakes waiters unless disarmed
-                    // below; covers both `?` below and an unexpected panic from the
-                    // (lock-free) build call.
+                    // Reverts the cell to `Empty` and wakes waiters unless disarmed below, on `?`
+                    // and on a panic in the build.
                     let mut build_guard = ClientBuildGuard::new(&cell);
 
                     let verifier = build_client_verifier(Arc::clone(roots.all()), &self.crypto)?;
@@ -1427,9 +1339,8 @@ impl Debug for SpiffeClientCertVerifier {
 
 impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
     fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-        // Returning an empty hint list is correct (it does not weaken verification);
-        // it only affects what the peer *might* send. Keeping this simple avoids
-        // lifetime/locking complexity.
+        // The hints only affect which certificate a client might choose, so an empty list
+        // doesn't weaken verification.
         &[]
     }
 
@@ -1439,32 +1350,23 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> std::result::Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
-        // Step 1: Extract SPIFFE ID and leaf-constraint check from the certificate (using cache).
-        // Extraction is safe because the SPIFFE ID is only used to select the trust domain's root
-        // certificate bundle. Cryptographic verification (signature, chain, expiration) is still
-        // enforced by rustls-webpki using the selected roots. Policy can further restrict which trust
-        // domains are allowed.
+        // The ID is not authenticated yet: it only selects the bundle that the chain is
+        // verified against below.
         let CachedLeaf {
             spiffe_id,
             leaf_check,
         } = lookup_or_parse_leaf(end_entity, Some(&self.parse_cache)).map_err(rustls_error)?;
 
-        // Step 2: Derive trust domain from SPIFFE ID
         let trust_domain = spiffe_id.trust_domain();
 
-        // Step 3: Get or build verifier for this trust domain
         let inner = self
             .get_or_build_inner(trust_domain)
             .map_err(rustls_error)?;
 
-        // Step 4: Enforce SPIFFE-specific peer leaf constraints.
         if let Err(reason) = leaf_check {
             return Err(rustls_error(Error::InvalidLeaf(reason)));
         }
 
-        // Step 5: Verify certificate chain cryptographically, with the webpki
-        // call rustls's client verifier makes and the anchor constraints, which
-        // rustls cannot apply.
         verify_peer_chain(
             &inner.anchors,
             trust_domain,
@@ -1475,7 +1377,6 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
             webpki::KeyUsage::client_auth(),
         )?;
 
-        // Step 6: Apply authorization (only after cryptographic verification succeeds)
         authorize_peer(
             self.authorizer.as_ref(),
             spiffe_id,
@@ -1492,7 +1393,6 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        // Extract trust domain from cert for signature verification
         let spiffe_id =
             extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
@@ -1508,7 +1408,6 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        // Extract trust domain from cert for signature verification
         let spiffe_id =
             extract_spiffe_id_with_cache(cert, Some(&self.parse_cache)).map_err(rustls_error)?;
         let trust_domain = spiffe_id.trust_domain();
@@ -1547,18 +1446,13 @@ fn schemes_without_roots(crypto: &CryptoProvider) -> Vec<SignatureScheme> {
     crypto.signature_verification_algorithms.supported_schemes()
 }
 
-/// Computes the signature schemes to advertise during TLS handshake.
+/// Computes the signature schemes to advertise during the TLS handshake: those that every
+/// trust domain the policy allows supports, leaving out trust domains whose verifier can't be
+/// built.
 ///
-/// # Normal case
-/// Returns the intersection of schemes across all trust domains allowed by policy.
-/// This ensures compatibility: only schemes supported by all allowed trust domains
-/// are advertised, reducing the risk of handshake failures.
-///
-/// # Empty-policy case
-/// If policy excludes every trust domain in the snapshot, this returns an empty
-/// scheme list instead of advertising schemes from disallowed trust domains. This
-/// preserves fail-closed semantics, but it also means the TLS layer may fail
-/// before certificate verification can report `TrustDomainNotAllowed`.
+/// If the policy excludes every trust domain in the snapshot, the list is empty. That fails
+/// closed, but the handshake may fail before certificate verification can report
+/// `TrustDomainNotAllowed`.
 fn advertised_verify_schemes(
     label: &str,
     r#gen: u64,
@@ -1567,7 +1461,6 @@ fn advertised_verify_schemes(
     policy: &TrustDomainPolicy,
     mut per_td_schemes: impl FnMut(&spiffe::TrustDomain) -> Vec<SignatureScheme>,
 ) -> Vec<SignatureScheme> {
-    // Collect schemes for trust domains allowed by policy.
     let mut scheme_sets: Vec<Vec<SignatureScheme>> = Vec::new();
     let mut allowed_count = 0usize;
 
@@ -1583,7 +1476,6 @@ fn advertised_verify_schemes(
         }
     }
 
-    // Normal case: intersection across allowed trust domains.
     if let Some(first) = scheme_sets.first() {
         return first
             .iter()
@@ -1596,8 +1488,7 @@ fn advertised_verify_schemes(
         return Vec::new();
     }
 
-    // Policy excluded all trust domains: return empty schemes rather than exposing
-    // schemes from disallowed trust domains.
+    // The policy excluded every trust domain.
     let should_log = match lock_mutex(last_logged_gen) {
         Ok(mut guard) => {
             if guard.as_ref() == Some(&r#gen) {
@@ -1657,7 +1548,7 @@ mod tests {
         ))
     }
 
-    /// Leaf certificate with only a SPIFFE URI in SAN (typical SPIRE default; no DNS SAN).
+    /// Leaf with only a SPIFFE URI in its SAN, as SPIRE issues by default.
     fn fixture_spiffe_leaf_uri_only_der() -> &'static [u8] {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1672,9 +1563,8 @@ mod tests {
         ))
     }
 
-    /// Self-signed signing (CA) certificate that carries a SPIFFE URI SAN
-    /// (`cA=true`, `keyCertSign`/`cRLSign` set). Such a certificate must never be
-    /// accepted as a peer leaf identity, per X509-SVID spec section 5.2.
+    /// Self-signed CA certificate with a SPIFFE URI SAN. It must never be accepted as a peer
+    /// leaf identity (X509-SVID section 5.2).
     fn fixture_ca_with_spiffe_signing_der() -> &'static [u8] {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2117,7 +2007,6 @@ mod tests {
 
     #[test]
     fn leaf_constraint_check_rejects_ca_certificate() {
-        // ca.der has CA:TRUE and keyCertSign/cRLSign set.
         leaf_constraint_check(
             &CertificateDer::from(fixture_ca_der().to_vec()),
             &SpiffeId::new("spiffe://example.org/service").unwrap(),
@@ -2134,8 +2023,6 @@ mod tests {
 
     #[test]
     fn leaf_constraint_check_rejects_leaf_without_key_usage() {
-        // A leaf SVID must carry a key usage extension with digitalSignature set;
-        // a leaf with no key usage extension must be rejected.
         let cert = cert_with_spiffe_no_key_usage();
         let id = extract_spiffe_id(&cert).unwrap();
         leaf_constraint_check(&cert, &id).unwrap_err();
@@ -2143,7 +2030,6 @@ mod tests {
 
     #[test]
     fn leaf_constraint_check_rejects_leaf_without_digital_signature() {
-        // A leaf with key usage present but digitalSignature unset must be rejected.
         let cert = cert_with_spiffe_no_digital_signature();
         let id = extract_spiffe_id(&cert).unwrap();
         leaf_constraint_check(&cert, &id).unwrap_err();
@@ -2207,8 +2093,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
-    /// A signing-capable certificate that carries a SPIFFE ID must be rejected
-    /// before chain validation or authorization can accept it as a peer identity.
     #[test]
     fn server_verifier_rejects_signing_cert_presented_as_leaf() {
         ensure_provider();
@@ -2314,8 +2198,7 @@ mod tests {
             .unwrap();
     }
 
-    /// URI-only SVID (no DNS SAN) with `server_name` `localhost`, as when dialing a SPIRE workload
-    /// on loopback. Chain validation must succeed; TLS hostname checks must not apply.
+    /// As when dialing a workload on loopback: no server name check may apply.
     #[test]
     fn server_verifier_accepts_uri_only_svid_when_server_name_is_localhost() {
         ensure_provider();
@@ -2362,8 +2245,7 @@ mod tests {
         );
     }
 
-    /// Wrong trust anchor: chain validation fails inside rustls before hostname checks. We must not
-    /// treat that as a hostname-only case or accept the certificate.
+    /// The chain failure must be fatal, and not taken for a server name mismatch.
     #[test]
     fn server_verifier_rejects_mismatched_trust_anchor_with_uri_only_leaf_and_localhost() {
         ensure_provider();
@@ -2398,21 +2280,16 @@ mod tests {
         );
     }
 
-    /// Trust-domain confusion: a peer leaf whose SPIFFE ID claims trust domain A
-    /// must be verified against trust domain A's roots, not against any root that
-    /// happens to be present in the bundle set.
+    /// Trust-domain confusion: a leaf that claims a trust domain must be verified against that
+    /// trust domain's roots, not against any root in the bundle set.
     ///
-    /// Here `cert_with_spiffe` claims `spiffe://example.org/service` and is signed
-    /// by `ca.der`. The bundle set maps `example.org` to an unrelated CA
-    /// (`ca_uri_only.der`) and maps a second trust domain (`other.org`) to the real
-    /// signer (`ca.der`). If the verifier selected roots by trust domain, chain
-    /// validation must fail with `UnknownIssuer`; if it instead tried every trusted
-    /// root, it would wrongly succeed.
+    /// The leaf claims `example.org` and is signed by `ca.der`. The bundle set maps
+    /// `example.org` to an unrelated CA and `other.org` to `ca.der`. Trying every root would
+    /// wrongly succeed.
     #[test]
     fn server_verifier_rejects_trust_domain_confusion_across_bundle_set() {
         ensure_provider();
 
-        // example.org -> wrong CA (did not sign the leaf); other.org -> real signer.
         let mut roots_by_td = BTreeMap::new();
         roots_by_td.insert(
             TrustDomain::new("example.org").unwrap(),
@@ -2428,8 +2305,7 @@ mod tests {
                 roots_by_td,
             })));
 
-        // Authorizer accepts the claimed ID so the only possible rejection comes
-        // from trust-domain-scoped root selection / chain validation.
+        // Accepts the claimed ID, so only the choice of roots can reject.
         let verifier = SpiffeServerCertVerifier::for_test(
             provider,
             |_peer: &SpiffeId| true,
@@ -2460,9 +2336,8 @@ mod tests {
     fn server_verifier_does_not_authorize_when_chain_invalid_even_if_name_mismatch() {
         ensure_provider();
 
-        // `cert_with_spiffe_uri_only` has no DNS/IP SAN for localhost and chains to
-        // `ca_uri_only.der`; provider supplies `ca.der` only. Even if a combined verifier ever
-        // reported the name mismatch first, SPIFFE authorization must not run for this chain.
+        // `cert_with_spiffe_uri_only` has no DNS or IP SAN for localhost, and `ca.der` didn't
+        // issue it. Whichever failure comes first, authorization must not run for this chain.
         let authorize_calls = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&authorize_calls);
         let verifier = SpiffeServerCertVerifier::for_test(
@@ -2498,8 +2373,8 @@ mod tests {
         );
     }
 
-    /// Same scenario as `server_verifier_rejects_mismatched_trust_anchor_with_uri_only_leaf_and_localhost`,
-    /// but with a leaf that includes a DNS SAN: chain failure must still be fatal.
+    /// As `server_verifier_rejects_mismatched_trust_anchor_with_uri_only_leaf_and_localhost`,
+    /// with a DNS SAN in the leaf.
     #[test]
     fn server_verifier_rejects_mismatched_trust_anchor_with_dns_san_leaf() {
         ensure_provider();
@@ -2563,7 +2438,6 @@ mod tests {
     fn own_trust_domain_policy_follows_the_snapshot_svid_domain() {
         ensure_provider();
 
-        // Peer is in example.org; the bundle set also holds example.org.
         let accepting = static_provider_with_svid_domain("example.org");
         let rejecting = static_provider_with_svid_domain("other.org");
 
@@ -2663,7 +2537,6 @@ mod tests {
     fn server_verifier_rejects_missing_bundle() {
         ensure_provider();
 
-        // Provider contains roots for "other.org" only, but cert is for example.org
         let provider = static_provider_single_td(1, "other.org");
 
         let verifier = SpiffeServerCertVerifier::for_test(
@@ -2710,7 +2583,6 @@ mod tests {
     fn supported_verify_schemes_intersection_is_subset_of_each_td() {
         ensure_provider();
 
-        // Provider with multiple trust domains
         let mut roots_by_td = BTreeMap::new();
         let td1 = TrustDomain::new("example.org").expect("valid trust domain");
         let td2 = TrustDomain::new("other.org").expect("valid trust domain");
@@ -2856,15 +2728,13 @@ mod tests {
 
     #[test]
     fn cert_parse_cache_lru_eviction_sanity() {
-        // This test exercises CertParseCache deterministically without depending on real cert parsing.
-        // Keys are distinct byte strings standing in for full DER encodings.
+        // Distinct byte strings stand in for certificates.
         fn key(i: u8) -> Vec<u8> {
             vec![i; 40]
         }
 
         let mut cache = CertParseCache::new();
 
-        // Fill to capacity.
         for i in 0..CertParseCache::CAPACITY {
             cache.insert(
                 &key(i),
@@ -2875,11 +2745,10 @@ mod tests {
             );
         }
 
-        // Touch a middle key so it should not be evicted next.
         let touched = key(10);
         assert!(cache.get(&touched).is_some());
 
-        // Insert one more -> evict LRU (which should be key(0), not key(10)).
+        // Evicts the least recently used: key(0), not key(10).
         cache.insert(
             &key(u8::MAX),
             CachedLeaf {
@@ -2944,13 +2813,10 @@ mod tests {
 
     #[test]
     fn extract_spiffe_id_with_cache_hits_best_effort() {
-        // This test validates the cache wiring (hit path) without requiring timing/alloc assertions.
         let cache: Mutex<CertParseCache> = Mutex::new(CertParseCache::new());
         let cert = cert_with_spiffe();
 
-        // First call populates (best effort).
         let id1 = extract_spiffe_id_with_cache(&cert, Some(&cache)).unwrap();
-        // Second call should hit and return the same result.
         let id2 = extract_spiffe_id_with_cache(&cert, Some(&cache)).unwrap();
 
         assert_eq!(id1, id2);
@@ -2958,8 +2824,7 @@ mod tests {
 
     #[test]
     fn verifier_cache_does_not_panic_across_generations() {
-        // This is a pragmatic regression test: the cache key includes generation; ensure
-        // supported_verify_schemes() remains stable when material generation changes.
+        // The cache key includes the generation.
 
         #[derive(Clone)]
         struct MutableMaterial(Arc<Mutex<Arc<MaterialSnapshot>>>);
@@ -3005,16 +2870,13 @@ mod tests {
         let s1 = verifier.supported_verify_schemes();
         assert_ne!(s1, []);
 
-        // Swap snapshot generation.
         *lock_mutex(&provider.0).unwrap() = snap2;
 
         let s2 = verifier.supported_verify_schemes();
         assert_ne!(s2, []);
     }
 
-    /// [`MaterialProvider`] whose snapshot can be swapped after construction,
-    /// used to simulate a build failure (empty root store) followed by a
-    /// recovery (valid root store) for the *same* cache key.
+    /// [`MaterialProvider`] whose snapshot can be swapped after construction.
     #[derive(Clone)]
     struct MutableMaterial(Arc<Mutex<Arc<MaterialSnapshot>>>);
 
@@ -3043,10 +2905,8 @@ mod tests {
 
     #[test]
     fn server_build_cell_recovers_after_build_failure() {
-        // Regression test for the single-flight build cell: a failed build
-        // (here, an empty root store rejected by rustls at `build()` time)
-        // must leave the cell able to build again for the same cache key
-        // (same generation + trust domain), not wedged in `Building`.
+        // A failed build (rustls rejects an empty root store) must leave the cell able to
+        // build again for the same key, not wedged in `Building`.
         ensure_provider();
 
         let td = TrustDomain::new("example.org").unwrap();
@@ -3068,9 +2928,7 @@ mod tests {
             Err(other) => panic!("expected Error::VerifierBuilder, got {other:?}"),
         }
 
-        // Same generation and trust domain (same cache key), but now with a
-        // usable root store: the cell must have reverted to `Empty` and allow
-        // a fresh build attempt to succeed.
+        // Same cache key, now with a usable root store.
         *lock_mutex(&provider.0).unwrap() = snapshot_with_roots(1, &td, roots_with_ca());
 
         let value = verifier
@@ -3168,11 +3026,9 @@ mod tests {
 
     #[test]
     fn server_build_cell_concurrent_waiters_recover_after_build_failure() {
-        // Several threads race to build for the same key while the build
-        // fails; all must observe the failure (none may hang on the condvar),
-        // and a subsequent build with valid roots must still succeed. Bounded
-        // by `thread::Builder` join with no external timeout: if the fix
-        // regresses, this test hangs rather than silently passing.
+        // Threads race to build for one key while the build fails: all must observe the
+        // failure, and a later build with valid roots must succeed. The joins have no
+        // timeout, so a regression hangs this test.
         ensure_provider();
 
         let td = TrustDomain::new("example.org").unwrap();

@@ -264,14 +264,11 @@ pub use verifier::{peer_spiffe_id, SpiffeClientCertVerifier, SpiffeServerCertVer
 /// Starts a TLS client configuration that authorizes the server and presents no
 /// certificate.
 ///
-/// Uses the same server verification, authorization, and source policies as
-/// [`mtls_client`], without presenting a client certificate. The `authorizer`
-/// decides which server SPIFFE IDs are accepted and is required.
+/// It verifies and authorizes the server as [`mtls_client`] does.
 ///
-/// The source must still have a usable X.509-SVID, although none is presented:
-/// TLS material is built from the source's SVID and bundles together. Without
-/// one, [`ClientConfigBuilder::build`] fails and, after the source loses it,
-/// new handshakes fail.
+/// The source still needs a usable X.509-SVID, although none is presented: TLS material is
+/// built from the SVID and the bundles together. Without one,
+/// [`ClientConfigBuilder::build`] fails, and new handshakes fail once the source loses it.
 ///
 /// ```no_run
 /// use spiffe::X509Source;
@@ -306,9 +303,7 @@ pub fn tls_client<A: Authorizer>(source: spiffe::X509Source, authorizer: A) -> C
 /// Starts a TLS server configuration that presents the workload's X.509-SVID and
 /// requests no client certificate.
 ///
-/// The server presents its current X.509 SVID. It does not request a client
-/// certificate. Use [`mtls_server`] to authenticate clients by SPIFFE ID.
-/// Equivalent to [`TlsServerConfigBuilder::new`].
+/// Use [`mtls_server`] to authenticate clients by SPIFFE ID.
 pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
     TlsServerConfigBuilder::new(source)
 }
@@ -316,12 +311,12 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// Starts an mTLS client configuration that presents the workload's X.509-SVID and
 /// authorizes the server.
 ///
-/// The `authorizer` decides which server SPIFFE IDs are accepted and is required.
-/// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
+/// `authorizer` decides which server SPIFFE IDs are accepted. Pass [`authorizer::any`] only to
+/// accept any authenticated SPIFFE ID on purpose.
 ///
-/// The trust-domain policy defaults to [`TrustDomainPolicy::any_in_bundle_set`], which
-/// accepts any trust domain present in the source bundle set. Non-federated
-/// deployments should usually configure [`TrustDomainPolicy::own_trust_domain`].
+/// By default, every trust domain the source has a bundle for is accepted
+/// ([`TrustDomainPolicy::any_in_bundle_set`]). Without federation, set
+/// [`TrustDomainPolicy::own_trust_domain`].
 ///
 /// # Examples
 ///
@@ -350,12 +345,10 @@ pub fn tls_server(source: spiffe::X509Source) -> TlsServerConfigBuilder {
 /// # }
 /// ```
 ///
-/// The builder takes ownership of an [`spiffe::X509Source`] handle. Clones share one
-/// supervisor, so a retained clone is the handle for stopping background updates with
-/// [`spiffe::X509Source::shutdown`]. Established TLS sessions are not
-/// affected. New handshakes then fail under the default
-/// [`TerminalSourcePolicy::FailClosed`]; configure
-/// [`TerminalSourcePolicy::RetainFinal`] to keep using the final material.
+/// The configuration keeps the handle you pass, so dropping your clones doesn't stop the
+/// source. Keep one to stop updates with [`spiffe::X509Source::shutdown`]. That doesn't affect
+/// open connections. New handshakes then fail, unless [`TerminalSourcePolicy::RetainFinal`]
+/// keeps the final material in use.
 ///
 /// Omitting the authorizer does not compile:
 ///
@@ -374,12 +367,12 @@ pub fn mtls_client<A: Authorizer>(
 /// Starts an mTLS server configuration that presents the workload's X.509-SVID and
 /// requires and authorizes a client certificate.
 ///
-/// The `authorizer` decides which client SPIFFE IDs are accepted and is required.
-/// Pass [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
+/// `authorizer` decides which client SPIFFE IDs are accepted. Pass [`authorizer::any`] only to
+/// accept any authenticated SPIFFE ID on purpose.
 ///
-/// The trust-domain policy defaults to [`TrustDomainPolicy::any_in_bundle_set`], which
-/// accepts any trust domain present in the source bundle set. Non-federated
-/// deployments should usually configure [`TrustDomainPolicy::own_trust_domain`].
+/// By default, every trust domain the source has a bundle for is accepted
+/// ([`TrustDomainPolicy::any_in_bundle_set`]). Without federation, set
+/// [`TrustDomainPolicy::own_trust_domain`].
 ///
 /// # Examples
 ///
@@ -409,12 +402,10 @@ pub fn mtls_client<A: Authorizer>(
 /// # }
 /// ```
 ///
-/// The builder takes ownership of an [`spiffe::X509Source`] handle. Clones share one
-/// supervisor, so a retained clone is the handle for stopping background updates with
-/// [`spiffe::X509Source::shutdown`]. Established TLS sessions are not
-/// affected. New handshakes then fail under the default
-/// [`TerminalSourcePolicy::FailClosed`]; configure
-/// [`TerminalSourcePolicy::RetainFinal`] to keep using the final material.
+/// The configuration keeps the handle you pass, so dropping your clones doesn't stop the
+/// source. Keep one to stop updates with [`spiffe::X509Source::shutdown`]. That doesn't affect
+/// open connections. New handshakes then fail, unless [`TerminalSourcePolicy::RetainFinal`]
+/// keeps the final material in use.
 ///
 /// Omitting the authorizer does not compile:
 ///
@@ -432,11 +423,9 @@ pub fn mtls_server<A: Authorizer>(
 
 /// Builds a server certificate verifier to install in your own [`rustls::ClientConfig`].
 ///
-/// The verifier is the one [`mtls_client`] and [`tls_client`] install: it
-/// authenticates the server's X509-SVID against the bundle of its trust domain
-/// from the live source, then runs `authorizer`. Use it when your application
-/// owns the rest of the TLS configuration, for example its cipher suites,
-/// client certificate resolver or crypto provider.
+/// It is the one [`mtls_client`] and [`tls_client`] install. Use it when your application
+/// owns the rest of the TLS configuration, for example its cipher suites, client certificate
+/// resolver or crypto provider.
 ///
 /// Pass that configuration through [`disable_client_resumption`]; see
 /// [`ServerCertVerifierBuilder`] for this and the other requirements.
@@ -468,9 +457,7 @@ pub fn server_cert_verifier<A: Authorizer>(
 
 /// Builds a client certificate verifier to install in your own [`rustls::ServerConfig`].
 ///
-/// The verifier is the one [`mtls_server`] installs: it requires a client
-/// certificate, authenticates the client's X509-SVID against the bundle of its
-/// trust domain from the live source, then runs `authorizer`.
+/// It is the one [`mtls_server`] installs, and it requires a client certificate.
 ///
 /// Pass that configuration through [`disable_server_resumption`]; see
 /// [`ClientCertVerifierBuilder`] for this and the other requirements.
@@ -502,11 +489,9 @@ pub fn client_cert_verifier<A: Authorizer>(
 
 /// Builds a server certificate resolver to install in your own [`rustls::ServerConfig`].
 ///
-/// The resolver is the one [`mtls_server`] and [`tls_server`] install: it presents
-/// the server's current X.509-SVID from the live source and follows rotation. Pair
-/// it with [`client_cert_verifier`] in the same configuration to authenticate
-/// clients. See [`ServerCertResolverBuilder`] for the requirements on your
-/// configuration.
+/// It is the one [`mtls_server`] and [`tls_server`] install: it presents the source's
+/// current X.509-SVID. To authenticate clients, pair it with [`client_cert_verifier`]. See
+/// [`ServerCertResolverBuilder`] for the requirements on your configuration.
 ///
 /// ```no_run
 /// use spiffe_rustls::server_cert_resolver;
@@ -523,10 +508,9 @@ pub fn server_cert_resolver(source: spiffe::X509Source) -> ServerCertResolverBui
 
 /// Builds a client certificate resolver to install in your own [`rustls::ClientConfig`].
 ///
-/// The resolver is the one [`mtls_client`] installs: it presents the client's
-/// current X.509-SVID from the live source and follows rotation. Pair it with
-/// [`server_cert_verifier`] in the same configuration to authenticate the server.
-/// See [`ClientCertResolverBuilder`] for the requirements on your configuration.
+/// It is the one [`mtls_client`] installs: it presents the source's current X.509-SVID. To
+/// authenticate the server, pair it with [`server_cert_verifier`]. See
+/// [`ClientCertResolverBuilder`] for the requirements on your configuration.
 ///
 /// ```no_run
 /// use spiffe_rustls::client_cert_resolver;

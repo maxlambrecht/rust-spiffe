@@ -3,8 +3,8 @@
 This crate contains **tonic (gRPC)** and **axum (HTTPS)** examples for
 [`spiffe-rustls`](../spiffe-rustls).
 
-It is **not published** and exists only as a reference and testing aid.
-The core library intentionally avoids gRPC, HTTP and protobuf build dependencies.
+It is **not published**. It keeps axum, `tonic-rustls` and the `protoc` build step out of
+the library crates.
 
 | Binary | What it shows |
 | --- | --- |

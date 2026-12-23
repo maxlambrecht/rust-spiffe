@@ -14,30 +14,22 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A rustls error occurred.
+    /// The TLS handshake failed with a rustls error.
     ///
-    /// This typically occurs during the TLS handshake, but can also occur
-    /// during connection operations. When a `spiffe-rustls` verifier rejects
-    /// the peer's certificate as an X.509-SVID or rejects its SPIFFE ID, the
-    /// error is `rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_))`
-    /// wrapping a `spiffe_rustls::Error`. When the certificate path does not
-    /// validate, it is the variant rustls gives that failure, for example
-    /// `InvalidCertificate(CertificateError::UnknownIssuer)`, with no
-    /// `spiffe_rustls::Error`. When the verifier cannot verify on this side,
-    /// for example because its source is closed, the error is
-    /// `rustls::Error::Other(_)` wrapping a `spiffe_rustls::Error`. The peer
-    /// gets `rustls::Error::AlertReceived(_)` when it reads the resulting alert.
-    /// The [`spiffe_rustls::Error` docs] map each cause to its error and alert.
+    /// When a `spiffe-rustls` verifier rejects the peer's X.509-SVID or SPIFFE ID, or can't
+    /// verify it because of a failure on this side, the `rustls::Error` wraps a
+    /// `spiffe_rustls::Error`. When the certificate path does not validate, it doesn't. The
+    /// [`spiffe_rustls::Error` docs] map each cause to its error and alert. The peer gets
+    /// `rustls::Error::AlertReceived(_)` when it reads that alert.
     ///
     /// [`spiffe_rustls::Error` docs]: https://docs.rs/spiffe-rustls/0.12/spiffe_rustls/enum.Error.html#handshake-errors
     #[error("rustls error: {0}")]
     Rustls(#[from] rustls::Error),
 
-    /// Peer certificate or SPIFFE identity parsing failed after the handshake.
+    /// The SPIFFE ID of the peer certificate could not be read after the handshake.
     ///
-    /// This includes multiple URI SAN entries and certificates that cannot be parsed.
-    /// A leaf without a SAN extension yields no identity instead of this error.
-    /// See [`crate::PeerIdentity`] for the extraction outcomes.
+    /// This includes several URI SAN entries and certificates that cannot be parsed, but not a
+    /// leaf without a SPIFFE ID; see [`crate::PeerIdentity`].
     ///
     /// The `Display` text includes the payload and its cause. The payload is not
     /// chained as `source()`, which would print it twice; call `source()` on the
@@ -45,14 +37,11 @@ pub enum Error {
     #[error("failed parsing peer certificate: {0}: {cause}", cause = .0.source)]
     CertParse(CertParseError),
 
-    /// No SPIFFE ID was extracted.
-    ///
-    /// Returned by [`crate::PeerIdentity::require_spiffe_id`] when the extracted
-    /// identity is absent.
+    /// The peer has no SPIFFE ID, from [`crate::PeerIdentity::require_spiffe_id`].
     #[error("peer certificate missing SPIFFE ID in URI SAN")]
     MissingSpiffeId,
 
-    /// An I/O error occurred.
+    /// An I/O error occurred while connecting or during the handshake.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

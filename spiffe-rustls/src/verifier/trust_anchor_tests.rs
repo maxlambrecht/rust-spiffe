@@ -1,8 +1,9 @@
 //! Bundle authorities as trust anchors: validity, `BasicConstraints` and `KeyUsage`.
 //!
-//! Every `root-*` variant has the subject and key of `root`, so the issuer
-//! fixtures and `leaf-direct` chain to any of them. Only `root-missing-ku` may
-//! anchor a path.
+//! Except for `root-b` and `root-rekeyed`, every `root-*` variant has the
+//! subject and key of `root`, so the issuer fixtures and `leaf-direct` chain to
+//! any of them. Those in `ineligible_anchors` anchor no path at the default
+//! verification time.
 
 use super::*;
 
@@ -109,7 +110,7 @@ fn assert_path_too_long(result: &std::result::Result<(), rustls::Error>, context
 #[test]
 fn applies_the_path_length_constraint_of_an_anchor() {
     // An anchor with pathLenConstraint n anchors paths with at most n
-    // intermediates, as in Go's crypto/x509. rustls anchors carry no path length.
+    // intermediates. rustls anchors carry no path length.
     let direct = vec![fixture!("leaf-direct")];
     let one = vec![fixture!("leaf"), fixture!("issuer-good")];
     let two = vec![
@@ -148,8 +149,8 @@ fn applies_the_path_length_constraint_of_an_anchor() {
 
 #[test]
 fn counts_a_self_issued_intermediate_against_the_path_length() {
-    // As in Go's crypto/x509, and unlike RFC 5280, a self-issued intermediate
-    // counts: this path has two intermediates below the anchor.
+    // Unlike in RFC 5280, a self-issued intermediate counts: this path has two
+    // intermediates below the anchor.
     let chain = [
         fixture!("leaf-below-self-issued"),
         fixture!("issuer-self-issued"),
@@ -256,8 +257,7 @@ fn tls_handshakes_apply_the_path_length_constraint_of_an_anchor() {
 
 #[test]
 fn trusts_a_version_1_anchor_without_basic_constraints() {
-    // A version 1 certificate cannot carry extensions. Go's crypto/x509 also
-    // accepts one as a root.
+    // A version 1 certificate cannot carry extensions.
     let anchors = [fixture!("root-v1")];
     assert_path_to(
         &fixture!("leaf"),
@@ -301,8 +301,7 @@ fn reports_why_an_authority_cannot_anchor_a_path() {
             fixture!("issuer-duplicate"),
             IneligibleAuthority::NoKeyCertSign,
         ),
-        // Stricter than Go's crypto/x509, which treats an empty KeyUsage as
-        // absent and accepts a non-minimal encoding.
+        // Stricter than go-spiffe, which accepts both.
         (
             fixture!("root-empty-ku"),
             IneligibleAuthority::NoKeyCertSign,
@@ -315,7 +314,7 @@ fn reports_why_an_authority_cannot_anchor_a_path() {
             fixture!("issuer-nonminimal-oid"),
             IneligibleAuthority::Unparsable,
         ),
-        // Go reads a pathLenConstraint of 2^32; x509-parser does not.
+        // x509-parser cannot read a pathLenConstraint of 2^32.
         (
             fixture!("root-pathlen-unreadable"),
             IneligibleAuthority::UnreadablePathLength,

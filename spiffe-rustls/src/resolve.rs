@@ -14,25 +14,29 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// Policy for new TLS acquisitions after source closure or watcher termination.
-/// Authoritative withdrawal and pending/failed revisions always block under either policy.
+/// What new handshakes do once the source has closed or the material watcher has stopped.
 ///
-/// The default is [`Self::FailClosed`]: once the source is shut down or fails
-/// permanently, new handshakes fail. Established connections are not affected.
+/// Open connections are not affected. Neither policy lifts a withdrawal, or falls back to an
+/// older revision when the source's current one is pending or can't be converted.
 ///
 /// New policies may be added, so matches need a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TerminalSourcePolicy {
-    /// Opt-in: keep serving the final permitted, successfully converted source
-    /// revision after refresh ends, while that identity remains usable.
+    /// Opt-in: keep using the final revision, if it was permitted and converted, at most until
+    /// its SVID expires.
     ///
-    /// The retained SVID and bundles no longer receive rotations or bundle
-    /// removals, so new handshakes may use trust that the Workload API has since
-    /// changed, until the SVID expires. That includes a withdrawal: the source discards
-    /// one that arrives after it closed, like any other update.
+    /// After the source closes, the retained SVID and bundles no longer receive rotations or
+    /// bundle removals, so new handshakes may use trust that the Workload API has since
+    /// changed. That includes a withdrawal: the source discards one that arrives after it
+    /// closed, like any other update.
+    ///
+    /// If only the material watcher stopped, for example because its Tokio runtime shut down,
+    /// the source can still publish, and nothing converts what it publishes. Its next revision
+    /// ends the retention, even before the SVID expires: new handshakes fail and don't recover,
+    /// and the status reports [`Error::PendingRevision`] if that revision has material.
     RetainFinal,
-    /// Deny new acquisitions when refresh permanently ends. This is the default.
+    /// New handshakes fail. This is the default.
     #[default]
     FailClosed,
 }
@@ -215,30 +219,31 @@ impl Publisher {
     }
 }
 
-/// TLS material and refresh status. Clone to subscribe independently.
-/// Retains the source for revision checks, but does not keep the TLS watcher alive.
+/// Reports whether TLS material is available and still refreshed.
 ///
-/// [`Self::current`] converts a source revision the watcher hasn't converted yet, as
-/// a handshake would. `Debug` shows the last converted revision and the source's
-/// current one without converting.
+/// The builders' `build_with_status` return it. Clones subscribe independently.
+///
+/// `Debug` shows the last converted revision and the source's current one without
+/// converting; [`Self::current`] may convert.
 ///
 /// # Lifetime
 ///
-/// Each clone holds a handle to the `X509Source` it was built from, so dropping the
+/// Each clone holds a handle to the `X509Source`. While one is kept, dropping the
 /// configuration, verifier or resolver and every other source handle doesn't stop the
-/// source: it stays subscribed to the Workload API while a status is kept. The handle
-/// doesn't keep the source running otherwise: [`X509Source::shutdown`], the source's
-/// runtime stopping or an agent outage still end or interrupt its stream. Dropping the
-/// last handle, status clones included, requests the source to stop without waiting
+/// source, which stays subscribed to the Workload API. Drop the status together with what it
+/// was built with, for example when a reload replaces a configuration.
+///
+/// The handle doesn't keep the source running otherwise: [`X509Source::shutdown`], the
+/// source's runtime stopping or an agent outage still end or interrupt its stream. Dropping
+/// the last handle, status clones included, requests the source to stop without waiting
 /// for it.
 ///
-/// The material watcher stops when its last owner is dropped: the configuration,
-/// verifier or resolver, or a retained clone of one of them, such as a
-/// `ServerConfig::cert_resolver`. A status kept after that reports
+/// A status doesn't keep the material watcher alive. The watcher stops when its last owner
+/// is dropped: the configuration, verifier or resolver, or a retained clone of one of them,
+/// such as a `ServerConfig::cert_resolver`. A status kept after that reports
 /// [`TlsStatusSnapshot::is_refreshing`] as `false` and, under
 /// [`TerminalSourcePolicy::FailClosed`], unavailable, even while the source is still
-/// subscribed. Drop the status together with what it was built with, for example when
-/// a reload replaces a configuration.
+/// subscribed.
 #[derive(Clone)]
 pub struct TlsStatus {
     rx: watch::Receiver<Arc<MaterialState>>,
@@ -257,13 +262,11 @@ impl std::fmt::Debug for TlsStatus {
     }
 }
 
-/// One observation of current TLS availability and conversion progress.
+/// One observation of a [`TlsStatus`], from [`TlsStatus::current`].
 ///
-/// Obtain it from [`TlsStatus::current`]. All values come from one source
-/// observation, so they are consistent with each other. The exception is when a
-/// concurrent acquisition converted a newer revision than that observation: then
-/// [`Self::source_revision`] and [`Self::applied_revision`] report that newer
-/// revision, which the source has reached too.
+/// All values come from one source observation, so they are consistent with each other. The
+/// exception is a concurrent conversion of a newer revision: then [`Self::source_revision`]
+/// and [`Self::applied_revision`] report that one, which the source has reached too.
 #[derive(Clone, Debug)]
 pub struct TlsStatusSnapshot {
     source_revision: u64,
@@ -275,31 +278,31 @@ pub struct TlsStatusSnapshot {
 }
 
 impl TlsStatusSnapshot {
-    /// Revision acquired from the authoritative source.
+    /// The source's revision.
     pub const fn source_revision(&self) -> u64 {
         self.source_revision
     }
 
-    /// Latest source revision converted to TLS material, or found unconvertible, by
-    /// the material watcher or by an acquisition.
+    /// Latest source revision that the material watcher, a handshake or
+    /// [`TlsStatus::current`] converted to TLS material or found unconvertible.
     pub const fn applied_revision(&self) -> u64 {
         self.applied_revision
     }
 
     /// Whether the source and the material watcher can still refresh.
     ///
-    /// This does not claim transport connectivity or bounded response age.
+    /// `true` doesn't mean that the agent is reachable or that its last response is recent.
     pub const fn is_refreshing(&self) -> bool {
         self.refreshing
     }
 
-    /// Whether new material acquisition, and so a new handshake, is currently permitted.
+    /// Whether a new handshake can use the material now.
     pub const fn is_available(&self) -> bool {
         self.error.is_none()
     }
 
-    /// Why new material acquisition is blocked: withdrawal, a pending revision,
-    /// a conversion or expiry failure, or terminal closure. `None` when available.
+    /// Why the material is unavailable: withdrawal, a pending revision, a conversion or
+    /// expiry failure, or closure. `None` when it is available.
     pub fn error(&self) -> Option<&Error> {
         self.error.as_deref()
     }
@@ -308,33 +311,31 @@ impl TlsStatusSnapshot {
     /// accepted one, if any. Mirrors
     /// [`spiffe::x509_source::X509SourceState::last_rejection`].
     ///
-    /// Diagnostic only: a rejected response leaves the accepted revision in use, so
-    /// it does not change [`Self::is_available`]. The exception is an SVID with an
-    /// empty `bundle`: the source then drops the bundle of that SVID's trust domain and
-    /// publishes a new revision (see [`spiffe::x509_source::X509UpdateRejection`]).
-    /// That material stays available, also without federated bundles: verifiers reject
-    /// each peer of that trust domain with [`Error::NoBundle`], and the SVID is
-    /// still presented. An SVID with an empty certificate or key drops that SVID
-    /// instead; if it was the presented one, the material is unavailable until a valid
-    /// response, as when it expires.
+    /// Diagnostic only: a rejected response leaves the accepted revision in use, except that an
+    /// empty SVID bundle, certificate or key also removes held material, up to every held bundle
+    /// or SVID. [`X509Source`](spiffe::X509Source#empty-values) says which. For TLS:
+    ///
+    /// * If bundles were removed, verifiers reject the peers of those trust domains with
+    ///   [`Error::NoBundle`]. That alone leaves the material available, and the SVID is still
+    ///   presented.
+    /// * If the presented SVID was removed, the material is unavailable until a valid complete
+    ///   response, unless the source has a picker and it selects another SVID.
     pub const fn last_rejection(&self) -> Option<X509UpdateRejection> {
         self.last_rejection
     }
 
-    /// Number of responses the source rejected since the last accepted one. Mirrors
-    /// [`spiffe::x509_source::X509SourceState::consecutive_rejections`]; an accepted
-    /// response resets it to zero. Diagnostic only, like [`Self::last_rejection`].
+    /// Number of responses the source rejected since the last accepted one, for diagnosis.
+    /// Mirrors [`spiffe::x509_source::X509SourceState::consecutive_rejections`].
     pub const fn consecutive_rejections(&self) -> u64 {
         self.consecutive_rejections
     }
 }
 
 impl TlsStatus {
-    /// Observes availability using the same revision gate as TLS callbacks.
+    /// Reports what a new handshake would get now.
     ///
-    /// Like a TLS callback, it converts a source revision that the watcher has not
-    /// converted yet, so the result is what a new handshake would get now. Such a
-    /// conversion is published, so it notifies [`Self::changed`].
+    /// Like a handshake, it converts a source revision that the watcher has not converted
+    /// yet, which notifies [`Self::changed`].
     ///
     /// A call made during a conversion on the same thread, for example from the
     /// crypto provider's key loading, doesn't convert: it reports the revision as
@@ -363,15 +364,16 @@ impl TlsStatus {
         }
     }
 
-    /// Waits for a conversion publication or watcher termination acknowledgment.
+    /// Waits until the watcher, or an acquisition such as a handshake, has tried to convert a
+    /// new revision, or the watcher stops.
     ///
-    /// Notifications coalesce; always inspect [`Self::current`] afterward.
-    /// Rejected source responses do not notify; read them with [`Self::current`].
+    /// Notifications coalesce, so read [`Self::current`] afterwards. A rejected source response
+    /// notifies only if it dropped held material.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::SourceClosed`] when the watcher task has ended and no
-    /// notification remains.
+    /// Returns [`Error::SourceClosed`] when the watcher has stopped and no notification
+    /// remains.
     pub async fn changed(&mut self) -> Result<()> {
         self.rx
             .changed()
@@ -640,8 +642,8 @@ fn build_material(
     }
     // An empty local bundle is what `X509Source` holds after a response whose SVID had an
     // empty bundle. It trusts no peer of that trust domain, which the verifiers report per
-    // peer as `NoBundle`, and the SVID can still be presented, as in go-spiffe. Without it,
-    // no roots means no bundle has an authority that can anchor a path.
+    // peer as `NoBundle`, and the SVID can still be presented. Without it, no roots means no
+    // bundle has an authority that can anchor a path.
     let local_bundle_dropped = bundle_set
         .get_ref(&local_trust_domain)
         .is_some_and(|bundle| bundle.authorities().is_empty());
