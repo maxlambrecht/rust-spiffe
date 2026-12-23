@@ -7,7 +7,7 @@
 Tokio TLS acceptor and connector that return the peer's SPIFFE ID.
 
 Upgrading from 0.7? See the
-[`spiffe-rustls` 0.12 migration guide](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-tokio-0.8.1/docs/migration-spiffe-rustls-0.12.md#9-spiffe-rustls-tokio-08),
+[`spiffe-rustls` 0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md#9-spiffe-rustls-tokio-08),
 which covers this crate.
 
 `TlsAcceptor` and `TlsConnector` wrap the ones in
@@ -18,7 +18,7 @@ a handler can use it without parsing certificates.
 The crate does not verify or authorize peers. That is the job of the rustls configuration,
 which you build with [`spiffe-rustls`](https://crates.io/crates/spiffe-rustls). If you only
 need the configurations, for example for reqwest or `tonic-rustls`, you don't need this crate; see
-the [integration recipes](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-tokio-0.8.1/docs/spiffe-rustls-integrations.md).
+the [integration recipes](../docs/spiffe-rustls-integrations.md).
 
 ## Installation
 
@@ -104,7 +104,7 @@ loop {
 ```
 
 What each limit covers, and HTTP and gRPC servers:
-[integration recipes](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-tokio-0.8.1/docs/spiffe-rustls-integrations.md#server-limits).
+[integration recipes](../docs/spiffe-rustls-integrations.md#server-limits).
 
 A client that accepts only the server `spiffe://example.org/api`:
 
@@ -153,7 +153,7 @@ the configured verifier let through. With another verifier, `require_spiffe_id()
 an ID that no trust bundle vouched for.
 
 `PeerIdentity::new` builds a value for tests. To test whole handshakes without an agent, see
-[Testing without SPIRE](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-tokio-0.8.1/docs/testing-without-spire.md).
+[Testing without SPIRE](../docs/testing-without-spire.md).
 
 ## Errors
 
@@ -179,7 +179,7 @@ cargo run -p spiffe-rustls-tokio --example mtls_tcp_client
 `spiffe-rustls-tokio` follows SemVer as Cargo applies it, so `0.8.x` releases are compatible. A
 compatible release can start to reject input only to fix a vulnerability or because the SPIFFE
 specifications forbid that input. The MSRV is Rust 1.88. The
-[stability and versioning policy](https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-tokio-0.8.1/STABILITY.md) has the release schedule and the rules for
+[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
 deprecations.
 
 ## License
