@@ -16,6 +16,47 @@ too.
 
 ---
 
+## What most applications change
+
+Edits, most of them for code that no longer compiles:
+
+| If your code | Change | Details |
+| --- | --- | --- |
+| calls `shutdown()` on a source | Handle the `Result`. A bare `source.shutdown().await;` compiles with a warning | [Shutdown](#shutdown-returns-a-result-and-honors-the-configured-timeout) |
+| parses a token with `token.parse::<JwtSvid>()` | `JwtSvid::parse_and_validate` for a token a peer sent you, with the `jwt-verify-rust-crypto` or `jwt-verify-aws-lc-rs` feature; `JwtSvid::parse_insecure` only for one from a trusted source | [`FromStr`](#fromstr-is-removed) |
+| fetches JWT-SVIDs with `WorkloadApiClient` | Drop a `None` argument, and use the `_for` methods instead of `Some(&id)` (`fetch_jwt_svid_by_hint` has none; see the details). Replace `fetch_jwt_token` with `fetch_jwt_svid` or `fetch_jwt_svid_for` | [Fetch API](#one-jwt-svid-fetch-api) |
+| reads `JwtSvid::expiry()` or `Claims::exp()` | Use `SystemTime` | [Times](#times-are-systemtime) |
+| matches `InitialSyncTimeout`, `InvalidAudience` or another error with fields | Name the fields and add `..` | [`InitialSyncTimeout`](#initialsynctimeout-carries-the-last-error), [section 4](#4-struct-error-variants-need-) |
+| uses a removed item, such as `bundle_for` on a bundle set, or serializes `Claims` | See the replacement | [Section 5](#5-removed-items) |
+| implements `BundleSource`, `SvidSource` or `SvidPicker` for a type and also for a reference or `Box` of it | Remove the second impl, or move it to a wrapper | [Other source changes](#other-source-changes) |
+| uses `spire-api` | It has breaking changes of its own | [Section 7](#7-spire-api-012) |
+
+Behavior that changes without a compile error:
+
+* **`shutdown()` has a grace period**, 30 seconds by default. When it expires, `shutdown()`
+  requests an abort of the source's task, waits for it to end and returns `ShutdownTimeout`.
+  [Details](#shutdown-returns-a-result-and-honors-the-configured-timeout).
+* **Startup fails earlier.** `build()` returns an error at once if `SPIFFE_ENDPOINT_SOCKET` is
+  [unset or invalid](#spiffe_endpoint_socket-is-read-once-at-build) and the builder sets no
+  endpoint or client factory, and panics on a runtime
+  [without a time driver](#build-needs-the-tokio-time-driver).
+* **JWT audiences are checked** in requests and responses, `validate_jwt_token` checks the
+  audience and times itself, and offline verification reports a wrong audience as
+  `InvalidAudience`. [Details](#audiences-are-checked).
+* **Errors and logs show a gRPC status by its code**, without the agent's message.
+  [Details](#3-errors-no-longer-echo-untrusted-text).
+* **Some metric kinds and log levels changed.** Check your alerts.
+  [Details](#other-source-changes).
+
+If Cargo reports a conflict, run `cargo update -p serde_json -p tokio-util`: `spiffe` now needs
+`serde_json` 1.0.118 or later for JWTs, and `tokio-util` 0.7.5 or later for the Workload API.
+
+The rest of the guide has the details, and changes that affect fewer applications. Two parts
+matter mostly if you don't use SPIRE: [empty values from the Workload
+API](#empty-values-from-the-workload-api) and [stricter certificates and
+parsing](#6-stricter-certificates-and-parsing). Section 6 also covers Unix socket paths that
+contain `%`, `TrustDomain::new` with a SPIFFE ID, and rustls verifiers you build yourself.
+
 ## 1. Sources
 
 ### `shutdown()` returns a `Result` and honors the configured timeout
@@ -100,10 +141,14 @@ runtime, and the source closed for good at its first reconnect.
 * `X509Source` publishes a new context, with a new revision, when the Workload API's
   default SVID changes, even if a custom SVID picker still selects the same credential.
   Code that waits for updates may see a revision whose selected SVID didn't change.
+* With a custom SVID picker, `X509Source` publishes what a response changed before it calls
+  the picker. Until the picker returns, `svid()` fails with `NoSuitableSvid` if the response
+  rotated or removed the selected SVID. In 0.19, the source kept using the old material for
+  that time.
 * New: `X509SourceState::last_rejection()` and `consecutive_rejections()`, and the same
   on `JwtSourceState`, report Workload API responses the source rejected. A rejection
-  keeps the current material, except an empty bundle, certificate or key value (see
-  below). Alert on them, or on
+  keeps the current material, except for an
+  [empty value](#empty-values-from-the-workload-api). Alert on them, or on
   the `update_rejected` metric, which now counts every rejected response, including one
   the client could not parse; `is_healthy()` doesn't look at them.
 * Metrics (`MetricsErrorKind`) record one kind per event, and some events moved to a
@@ -120,94 +165,74 @@ runtime, and the source closed for good at its first reconnect.
 
   Label metrics with `as_str()`. Discriminant values are not stable; 0.20.0 keeps every
   0.19 value and adds the new kinds after them.
-* Source logs (`logging` or `tracing`): a failure that repeats, during initial
-  synchronization or later, is logged at `warn` for the first three times in a row, then
-  at `debug`, with another `warn` every five minutes while it continues. A failure of a
-  different kind is logged at `warn` and restarts the three warnings. Each line carries
-  `consecutive_failures`, which counts failures of every kind since the last success,
-  and `outage_secs`. The end of the outage is logged at `info` with the count and
-  duration.
+* Source logs (`logging` or `tracing`) repeat less: a failure that repeats is logged at `warn`
+  for the first three times in a row, then at `debug`, with another `warn` every five minutes
+  while it continues. [What the sources log](observability.md#what-the-sources-log) has the
+  messages and fields.
+
+### Empty values from the Workload API
+
+After a response with an empty SVID bundle, certificate or key, or an empty JWT bundle map or
+value, the sources no longer keep the material that the value replaces, as the Workload API
+specification requires. SPIRE doesn't send these in normal operation, so this affects only
+non-conforming servers.
+
+The [security model](security-model.md#empty-required-values) says which SVIDs and bundles are
+dropped, also when the response doesn't show whose value is empty. In each case:
+
+* The response is still rejected, and `last_rejection()` reports `MissingRequiredField`. Nothing
+  else in it is applied: the other SVIDs and bundles keep their last accepted values until a
+  valid complete response arrives, and a withdrawal stays in place.
+* The rejection is recorded as `MetricsErrorKind::UpdateRejected` instead of `StreamError`, and
+  the stream stays open instead of reconnecting.
+* The revision advances with an update notification if this drops an SVID, an X.509 bundle with
+  authorities or a JWT bundle, and the source isn't withdrawn. A repeated empty value counts as
+  a rejection, but doesn't advance the revision again.
+
+Malformed and over-limit responses, and an empty `svids` list, still keep the last accepted
+material.
 
 ### An empty X.509 bundle drops that trust domain's bundle
 
-`X509Source` no longer keeps trusting a trust domain's previous bundle after an
-`X509SVIDResponse` in which an SVID of that trust domain has an empty `bundle`, as the
-Workload API specification requires. The response is still rejected (`last_rejection()`
-reports `MissingRequiredField` for `X509SVID.bundle`), but the source replaces with an
-empty one the held bundle of the trust domain of that SVID's leaf certificate and that
-of the trust domain its `spiffe_id` names, local or federated. If the leaf is not one
-X.509-SVID parsing accepts (the private key aside), every held SVID's trust domain is
-emptied too. Until a valid complete response arrives:
+After an `X509SVIDResponse` in which an SVID has an empty `bundle`, `X509Source` empties the held
+bundles that the value [may be for](#empty-values-from-the-workload-api), local or federated:
+normally the one of that SVID's trust domain.
+`last_rejection()` names `X509SVID.bundle`. Until a valid complete response arrives:
 
 * `bundle_for_trust_domain` returns a bundle with no authorities for that trust domain,
   and `svid::x509::verify_chain` fails for its peers with `X509SvidError::InvalidChain`;
 * `spiffe-rustls` configurations reject its peers with `NoBundle`, and keep presenting
   their SVID;
 * `is_healthy()` returns `false` if it is the selected SVID's trust domain: it now also
-  requires that trust domain to have a bundle with at least one authority;
-* the revision advances with an update notification if a held bundle with authorities
-  was emptied and the source isn't withdrawn. A repeated empty value still counts as a
-  rejection, but doesn't advance the revision again.
-
-The rest of the rejected response is not applied: the held SVIDs and every other bundle
-keep their last accepted values, and a withdrawal stays in place. The rejection is
-recorded as `MetricsErrorKind::UpdateRejected` instead of `StreamError`, and the stream
-stays open instead of reconnecting. SPIRE builds the field from the local bundle's
-authorities, which are not empty in normal operation, so this affects only
-non-conforming servers. Malformed and over-limit responses, and an empty `svids` list,
-still keep the last accepted material.
+  requires that trust domain to have a bundle with at least one authority.
 
 ### An empty X.509-SVID certificate or key drops that SVID
 
-For the same reason, `X509Source` no longer keeps an SVID after an `X509SVIDResponse` in
-which the SVID for that identity has an empty `x509_svid` (certificate chain) or
-`x509_svid_key`. The response is still rejected (`last_rejection()` reports
-`MissingRequiredField` for `X509SVID.x509_svid` or `X509SVID.x509_svid_key`, or for
-`X509SVID.bundle` if an SVID's bundle is empty too), but the source removes the held SVIDs
-with the SPIFFE ID of that SVID's leaf certificate, read as X.509-SVID parsing reads it,
-and with the one its `spiffe_id` names. If neither can be read, every held SVID is
-removed. Until a valid complete response arrives:
+After an `X509SVIDResponse` in which an SVID has an empty `x509_svid` (certificate chain) or
+`x509_svid_key`, `X509Source` removes the held SVIDs that the value
+[may be for](#empty-values-from-the-workload-api): normally those with that SVID's SPIFFE ID.
+`last_rejection()` names one empty field of the response, which may be another one; the
+[security model](security-model.md#empty-required-values) has the order. An SVID with both an
+empty bundle and an empty key loses both together. Until a valid complete response arrives:
 
 * a configured picker selects among the SVIDs left; without a picker, `svid()` returns
   `NoSuitableSvid` if the selected SVID was removed, instead of promoting another
   identity;
 * `spiffe-rustls` configurations whose SVID was removed stop presenting it, and new
   handshakes fail;
-* `is_healthy()` returns `false` if no SVID is selected;
-* the revision advances with an update notification if a held SVID was removed and the
-  source isn't withdrawn. A repeated empty value still counts as a rejection, but doesn't
-  advance the revision again.
-
-The bundles and the other SVIDs are kept, and a withdrawal stays in place. As for an empty
-bundle, the rejection is recorded as `UpdateRejected` and the stream stays open (before,
-it reconnected), and for an SVID with both an empty bundle and an empty key, the source
-drops both together. SPIRE always sends the certificate and key, so this affects only non-conforming
-servers.
+* `is_healthy()` returns `false` if no SVID is selected.
 
 ### An empty JWT bundle map or value drops those JWT bundles
 
-`JwtSource` no longer keeps trusting its previous JWT bundles after a
-`FetchJWTBundles` response with an empty `bundles` map, as the Workload API
-specification requires. The response is still rejected (`last_rejection()` reports
-`MissingRequiredField`), but the source then holds an empty bundle set until a valid
-complete response arrives: `bundle_for_trust_domain` returns `None`,
-`JwtSvid::parse_and_validate` fails, and `is_healthy()` returns `false`. If this drops
-held bundles and the source isn't withdrawn, the revision advances with an update
-notification; a repeated empty response doesn't advance it again.
+After a `FetchJWTBundles` response with an empty `bundles` map, `JwtSource` holds an empty bundle
+set until a valid complete response arrives: `bundle_for_trust_domain` returns `None`,
+`JwtSvid::parse_and_validate` fails, and `is_healthy()` returns `false`.
 
-A zero-length value in the map does the same for its trust domain only: the response is
-rejected with the same `MissingRequiredField`, that trust domain's bundle is removed, and
-the rest of the response is not applied, so every other trust domain keeps its last
-accepted bundle, and `is_healthy()` stays `true` while another trust domain still has
-JWT keys. If the value's key can't be read as a trust
-domain name or a SPIFFE ID without a path, every held JWT bundle is dropped, as for an
-empty map. The rejection is recorded as
-`MetricsErrorKind::UpdateRejected` instead of `StreamError`, and the stream stays open.
-
-SPIRE always sends the local trust domain's bundle, so this affects only non-conforming
-servers. Malformed and over-limit responses still keep the last accepted bundles.
-In 0.19, a zero-length value failed as a JWT bundle parse error and the source kept the
-old bundle; direct `WorkloadApiClient` bundle calls still report it that way.
+A zero-length value in the map does the same for its trust domain only, or for every trust
+domain if its key isn't a trust domain name or a SPIFFE ID without a path. `is_healthy()` stays
+`true` while another trust domain still has JWT keys. In 0.19, such a value failed as a JWT
+bundle parse error and the source kept the old bundle; direct `WorkloadApiClient` bundle calls
+still report it that way.
 
 ## 2. JWT-SVIDs
 
@@ -228,6 +253,9 @@ let svid = JwtSvid::parse_and_validate(&token, &bundles, &["my-audience"])?;
 ```
 
 Both take `&str`: borrow an owned `String`, where `parse()` borrowed it for you.
+`parse_and_validate` also needs a feature that `parse()` didn't: `jwt-verify-rust-crypto` or
+`jwt-verify-aws-lc-rs`. See
+[Choose a JWT verification backend](#choose-a-jwt-verification-backend-or-supply-a-verifier).
 
 ### Times are `SystemTime`
 
@@ -297,24 +325,14 @@ after `parse_and_validate`, `validate_jwt_token` or a fetch from the Workload AP
 The `jwt-verify` feature set is restructured around a new backend-free `jwt-verify`
 feature, and enabling both backends no longer fails to compile.
 
-* **Your own crypto implementation**: with `jwt-verify` alone, verify through the new
-  `JwtSvid::parse_and_validate_with_verifier(token, bundle_source, expected_audience, verifier)`,
-  which reads the clock itself. You
-  implement the `JwtSignatureVerifier` trait, which receives the algorithm, the trusted
-  authority key, and the two byte strings of the compact JWS, and answers whether the
-  signature verifies; everything else (header, claims, authority, audience and temporal
-  policy) stays enforced by `spiffe`. This is for embedders that route signatures
-  through their own module, such as the system OpenSSL in a FIPS deployment. The
-  trait's documentation states the contract, including the signature encodings
-  (raw `R || S` for ECDSA, not DER) and the requirement to fail closed on unsupported
-  algorithms.
 * **`jwt-verify-rust-crypto` and `jwt-verify-aws-lc-rs`** keep their meaning and now
   include `jwt-verify`. `parse_and_validate` works as before with exactly one of them
   enabled.
 * **Both backends enabled** no longer fails to compile: unless a `jsonwebtoken` process
   default is installed, `parse_and_validate` returns
-  `JwtSvidError::AmbiguousCryptoProvider` for every token, the same error it now returns when
-  another crate enables the second backend. Enable only one, or use
+  `JwtSvidError::AmbiguousCryptoProvider` for every token. Without a process default, it
+  returns the same error, instead of panicking, when another crate enables the second
+  backend. Enable only one, or use
   `parse_and_validate_with_verifier`. `cargo tree -e features -i jsonwebtoken` finds
   the crate that enabled the other one.
 * **No backend**: `parse_and_validate` returns the new `JwtSvidError::NoCryptoProvider`
@@ -322,6 +340,11 @@ feature, and enabling both backends no longer fails to compile.
   code path returned, is removed. With `jwt-verify`, match `NoCryptoProvider` where you
   matched it. With only `jwt` or `jwt-source`, `NoCryptoProvider` doesn't exist: remove
   the arm.
+* **Your own crypto implementation** (new): with `jwt-verify` alone, verify through
+  `JwtSvid::parse_and_validate_with_verifier(token, bundle_source, expected_audience, verifier)`,
+  for example to use the system OpenSSL in a FIPS deployment. You implement
+  `JwtSignatureVerifier`, which checks only the signature; `spiffe` enforces everything else.
+  The trait's documentation states its contract.
 * **Libraries** should not enable a `jwt-verify-*` backend; leave the choice to the
   application.
 
@@ -346,39 +369,39 @@ feature, and enabling both backends no longer fails to compile.
   `FetchJwtSvid`. Filter out empty values before the call.
 * Typed fetches also reject a token whose subject differs from the requested SPIFFE ID.
 * **`validate_jwt_token`** checks the token after the agent accepts it, instead of
-  returning any token the agent accepts. It fails with `JwtSvidError::InvalidAudience`
-  when the token's `aud` doesn't contain the requested audience (other values are
-  allowed), with the new `JwtSvidError::Expired` when its `exp` is at or before the
-  current time, with the new `JwtSvidError::NotYetValid` when a present `nbf` is after
-  it, with `JwtSvidError::InvalidNotBefore` when a present `nbf` is malformed, and with
-  `InvalidResponseField` for `ValidateJWTSVIDResponse.spiffe_id` when the response names
-  another identity than the token's `sub`. The token errors are wrapped in
-  `WorkloadApiError::JwtSvid`. SPIRE checks the audience and times itself, but with a
-  one-minute leeway after `exp` and before `nbf`, which this check doesn't allow: a token
-  in that minute is now rejected. Handle these errors like a rejection by the agent.
+  returning any token the agent accepts. Handle these errors like a rejection by the agent:
+
+  | Condition | Error |
+  | --- | --- |
+  | The token's `aud` doesn't contain the requested audience (other values are allowed) | `JwtSvidError::InvalidAudience` |
+  | Its `exp` is at or before the current time | `JwtSvidError::Expired` (new) |
+  | A present `nbf` is after the current time | `JwtSvidError::NotYetValid` (new) |
+  | A present `nbf` is malformed | `JwtSvidError::InvalidNotBefore` |
+  | The response names another identity than the token's `sub` | `InvalidResponseField` for `ValidateJWTSVIDResponse.spiffe_id` |
+
+  `WorkloadApiError::JwtSvid` wraps the token errors. SPIRE checks the audience and times
+  itself, but with a one-minute leeway after `exp` and before `nbf`, which this check doesn't
+  allow: a token in that minute is now rejected. From 0.20.1, a token over the size limits
+  [below](#other-jwt-changes) is rejected without being sent to the agent.
 
 ### Other JWT changes
 
 * JWT-SVID parsing rejects tokens over 176,130 bytes and signature segments over 1,366
   encoded bytes, before decoding, and rejects a JOSE header or claim set that is a JSON
   array.
-* `parse_and_validate` returns `JwtSvidError::AmbiguousCryptoProvider` instead of
-  panicking when another crate enables a second `jsonwebtoken` backend and no process
-  default is installed. Run
-  `cargo tree -e features -i jsonwebtoken` to find it.
 * The two verification paths apply the same header, claims, authority, audience and
   time checks. Only the signature check depends on the verifier: a caller verifier that
   can't use the token's algorithm or key fails it with `InvalidToken` of kind `Other`,
-  where the built-in backend may accept it. Several inputs changed error. A duplicate
-  `iss` key rejects with `InvalidJson` during claims parsing (the last value used to
-  win). This also applies to `parse_insecure` and
-  `from_workload_api_token`, which share the required-claims parsing. A signature segment that is not canonical base64url returns
-  `InvalidBase64`. A decodable signature of the wrong length for the algorithm and key
-  returns `InvalidToken` with kind `Other`, never `InvalidSignature`. A correctly
-  signed token with a negative `exp` returns kind `Expired`, not `Other`. An RSA
-  authority whose exponent is even, 1, or above `2^33 - 1` returns
-  `InvalidAuthorityKeyComponent("e")`, and one with an even modulus
-  `InvalidAuthorityKeyComponent("n")`, before any verifier runs.
+  where the built-in backend may accept it. Several inputs changed error:
+
+  | Input | Error in 0.20 |
+  | --- | --- |
+  | A duplicate `iss` key, also in `parse_insecure` and `from_workload_api_token`. The last value used to win | `InvalidJson` |
+  | A signature segment that is not canonical base64url | `InvalidBase64` |
+  | A decodable signature of the wrong length for the algorithm and key | `InvalidToken` with kind `Other`, never `InvalidSignature` |
+  | A correctly signed token with a negative `exp` | `InvalidToken` with kind `Expired`, not `Other` |
+  | An RSA authority whose exponent is even, 1, or above `2^33 - 1` | `InvalidAuthorityKeyComponent("e")`, before any verifier runs |
+  | An RSA authority with an even modulus | `InvalidAuthorityKeyComponent("n")`, before any verifier runs |
 * `JwtVerificationError` reports by kind: `Display` prints the kind's text only, and
   `Debug` prints the kind without the backend's error. A backend error is still
   available as `source()`; its type is not public API, and logging the source chain
@@ -422,6 +445,7 @@ Err(JwtSvidError::InvalidAudience { expected, actual, .. }) => ...
 It and these struct variants are non-exhaustive, so a minor release can add fields.
 Patterns need `..`, and code outside the crate can't construct them:
 
+* `InitialSyncTimeout` and `ResourceLimitExceeded` on both source errors ([section 1](#1-sources))
 * `WorkloadApiError::MissingRequiredField`, `InvalidResponseField`
 * `TransportError::UnsupportedEndpointTransport`
 * `CertificateError::OversizedUriSan`, `TooManyCertificates` (`TooManyUriSanEntries` is
@@ -447,6 +471,7 @@ Write `MissingRequiredField { field, .. }`, `UnexpectedExtension { oid, .. }` or
 | `WorkloadApiClient::fetch_jwt_token` | `fetch_jwt_svid(aud)` or `fetch_jwt_svid_for(aud, &id)`, then `token()` |
 | `ReconnectConfig` types | the builders' `reconnect_backoff(min, max)` |
 | `Serialize`/`Deserialize` for `Claims` | `JwtSvid::claims()` and its accessors |
+| `JwtSvidError::JwtVerifyNotEnabled` | `NoCryptoProvider` with `jwt-verify`; without it, remove the arm |
 
 Deprecated, and removed at the earliest in the next scheduled breaking release:
 
@@ -460,6 +485,7 @@ Deprecated, and removed at the earliest in the next scheduled breaking release:
 | `WorkloadApiClient::new_with_channel` | `connect_to` or `connect_env` for a Unix socket or plain TCP endpoint; for a custom transport such as TLS, a client builder planned for a 0.20.x release |
 | `WorkloadApiClient::new_with_channel_and_interceptor`, `InterceptorFn` | The same client builder, which covers per-RPC metadata; these stay until it ships |
 | `CertificateError::MultipleSpiffeIds`, `CertificateError::TooManyUriSanEntries` (never returned) | `CertificateError::MultipleUriSanEntries` |
+| `JwtVerificationErrorKind::AudienceMismatch` (no longer returned) | `JwtSvidError::InvalidAudience { .. }` |
 
 ## 6. Stricter certificates and parsing
 
@@ -474,25 +500,6 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   SVIDs and bundles in Workload API responses. Go accepts bytes after `signatureValue`,
   so a certificate go-spiffe loads can be rejected here; fix the issuer that pads its
   certificates.
-* `svid::x509::verify_chain` applies a bundle authority's `pathLenConstraint`: an
-  authority with `pathLenConstraint` `n` anchors only paths with at most `n`
-  intermediates, counting every intermediate. A longer path fails with
-  `X509VerificationErrorKind::PathTooLong` when that is the most specific failure, and
-  another path may still verify. An authority whose path length can't be read is
-  skipped.
-* `svid::x509::verify_chain` uses a bundle authority as a trust anchor only while it may
-  issue certificates: its validity period covers the verification time, its
-  `BasicConstraints` has `cA=true` (a version 1 certificate may omit it), and its
-  `KeyUsage`, if present, includes `keyCertSign`. Other authorities are skipped, and
-  a chain that reaches only those fails with `X509VerificationErrorKind::UnknownIssuer`.
-  The `spiffe-rustls` verifiers apply the same rules.
-* `X509Bundle::authorities()` still returns every authority in the bundle. If you build
-  your own verifier from them, for example by adding them to a rustls `RootCertStore`
-  for a `WebPkiServerVerifier` or `WebPkiClientVerifier`, neither these anchor rules nor
-  the authority's `pathLenConstraint` apply: an expired authority still anchors paths,
-  and so does one that is not a CA.
-  Use `verify_chain` or the `spiffe-rustls` verifiers instead; see
-  [If you build your own rustls verifier](#if-you-build-your-own-rustls-verifier).
 * `X509Svid::parse_from_der` and `parse_from_der_with_hint` check that the private key
   matches the leaf certificate's public key. A key that doesn't match, including one of
   another type or curve, fails with `X509SvidError::PrivateKeyMismatch`. A key whose
@@ -505,7 +512,6 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
   and EC keys and encodes EC keys with their public point. Elsewhere, pair each
   certificate with its own key, and use RSA or EC keys encoded with their public point,
   as Go, OpenSSL, ring and RustCrypto write them by default.
-
 * Unix endpoint paths are percent-decoded once; malformed escapes, encoded slashes,
   encoded NUL, raw ASCII control characters, raw leading or trailing spaces and empty
   user info are rejected. Other percent-encoded controls and encoded spaces are path
@@ -525,8 +531,15 @@ These reject input that 0.19 accepted. A conforming SPIRE deployment sends none 
 
 ### If you build your own rustls verifier
 
-A rustls `RootCertStore` built from `X509Bundle::authorities()`, given to a
-`WebPkiServerVerifier` or `WebPkiClientVerifier`, gets none of the anchor rules above. One
+`X509Bundle::authorities()` returns every authority in the bundle, as before. The new
+`svid::x509::verify_chain` and the `spiffe-rustls` 0.12 verifiers don't use all of them: an
+authority anchors a path only while it is valid, only if it is a CA whose `KeyUsage`, if
+present, includes `keyCertSign`, and only within its `pathLenConstraint`. The
+[security model](security-model.md#verifying-a-peers-chain) has the exact rules.
+
+A rustls `RootCertStore` built from `authorities()`, given to a
+`WebPkiServerVerifier` or `WebPkiClientVerifier`, gets none of these anchor rules: an expired
+authority still anchors paths, and so does one that is not a CA. One
 store that holds several trust domains' authorities has a second gap: a CA of one trust
 domain can issue an SVID with another trust domain's SPIFFE ID, and a verifier built on
 that store accepts it unless it also checks that the chain ends at an authority of the

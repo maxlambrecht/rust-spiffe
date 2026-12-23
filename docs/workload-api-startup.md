@@ -6,21 +6,21 @@
 initial material before publishing a source or spawning its supervisor. The
 following policy also applies to their default constructors.
 
-Two phases have different policies. **Initial acquisition** is the work done by
-`build()`: it either returns a ready source or an error, and no supervisor exists
-until it succeeds. (Before that, `build()` panics if there is no current Tokio
-runtime, or if it has no time driver; see the `# Runtime` section of `X509Source` and `JwtSource`.) **Steady-state recovery** is the supervisor's work after
-`build()` returns `Ok`: it reconnects indefinitely and never returns an error to
-the caller. The "During construction" column below describes initial acquisition;
-"After readiness" describes steady-state recovery.
+Two phases have different policies:
+
+- **During construction**, `build()` returns a ready source or an error, and no supervisor
+  exists until it succeeds. It panics before contacting the Workload API if there is no
+  current Tokio runtime, or if it has no time driver; see
+  [Runtime](https://docs.rs/spiffe/latest/spiffe/struct.X509Source.html#runtime).
+- **After readiness**, when `build()` has returned `Ok`, the supervisor reconnects
+  indefinitely and never returns an error to the caller.
 
 Readiness means different things for the two sources:
 
 - `X509Source` is ready when it holds an accepted X.509 context with a selected,
   unexpired SVID. Readiness implies an identity.
-- `JwtSource` is ready when it holds an accepted JWT bundle set from
-  `FetchJWTBundles`. Readiness implies trust bundles only. JWT-SVIDs are fetched on
-  demand by `fetch_jwt_svid`, which can still fail after `build()` returns `Ok`.
+- `JwtSource` is ready when it holds an accepted JWT bundle set. Readiness implies
+  trust bundles only: `fetch_jwt_svid` can still fail after `build()` returns `Ok`.
   For example, a SPIRE agent configured with `allow_unauthenticated_verifiers = true`
   serves bundles to workloads that have no registration entry, so an unregistered
   workload can build a `JwtSource` and then receive `FetchJwtSvid(NoIdentityIssued)`
@@ -37,11 +37,8 @@ Readiness means different things for the two sources:
 | `Unavailable`, refused connection, absent Unix socket, interrupted HTTP/2 handshake | Retry with backoff | Retry and retain accepted material |
 | `PermissionDenied`, `NoIdentityIssued` from the material stream RPC | Retry while provisioning or authorization can recover | Withdraw the affected material, notify, and retry until a valid complete response reauthorizes it |
 | `DeadlineExceeded`, `Unauthenticated`, `Internal`, `Unknown`, `Cancelled` | Retry with backoff | Retry with backoff |
-| Other malformed or over-limit responses | Reject atomically and retry | Reject the update without withdrawing material |
-| `X509SVID.bundle` empty (`X509Source`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held bundles of the trust domains of that SVID's leaf certificate and `spiffe_id` (all held SVIDs' if the leaf is not valid); the SVIDs and other bundles stay |
-| `X509SVID.x509_svid` or `X509SVID.x509_svid_key` empty (`X509Source`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held SVIDs with the SPIFFE ID of that SVID's leaf certificate or `spiffe_id` (all held SVIDs if neither can be read); the bundles and other SVIDs stay |
-| `JWTBundlesResponse.bundles` empty (`JwtSource`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop every held JWT bundle |
-| Zero-length values in `JWTBundlesResponse.bundles` (`JwtSource`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held bundles of the trust domains of every zero-length value in the response (every held bundle if any of their keys can't be read as a trust domain), even when other entries are malformed; the rest of the response is not adopted, and the other bundles stay |
+| Malformed or over-limit responses, except the next row | Reject atomically and retry | Reject the update without withdrawing material |
+| An empty SVID `bundle`, `x509_svid` or `x509_svid_key` (`X509Source`); an empty JWT `bundles` map or a zero-length value in it (`JwtSource`) | Reject atomically and retry | Reject the update (`UpdateRejected`, stream stays open) and drop the held material that the empty value may replace. The rest stays. See [Empty required values](security-model.md#empty-required-values) |
 | Other custom factory errors, including endpoint errors returned by the factory | Retry with backoff, including repeated identical errors | Retry with backoff |
 | `initial_sync_timeout(...)` elapsed while retrying or while an attempt is pending | Return `InitialSyncTimeout { last_error }` | Not applicable: the deadline bounds construction only |
 
@@ -55,10 +52,13 @@ A few details the table leaves out:
   IP-address and port URI, without user info, query or fragment. TCP is plaintext; see
   the [security model](security-model.md#assumptions-and-non-goals). It's parsed once in
   `build()`, from `.endpoint(...)` or `SPIFFE_ENDPOINT_SOCKET`, and reused for every
-  connection the source makes, including `JwtSource`'s JWT-SVID client. go-spiffe and
-  java-spiffe also resolve the address once. If both `.endpoint(...)` and
-  `.client_factory(...)` are set, the last one wins. Errors don't echo endpoint
-  credentials. A custom factory is called on every attempt, and its errors are retried.
+  connection the source makes, including `JwtSource`'s JWT-SVID client. If both
+  `.endpoint(...)` and `.client_factory(...)` are set, the last one wins. Errors don't
+  echo endpoint credentials.
+- To open the required RPC's stream, a custom factory is called on every attempt, and its
+  errors are retried, except `InvalidArgument` during construction. `JwtSource` also calls it
+  to create the client for JWT-SVID fetches. If that fails, the fetch returns the error
+  (`JwtSourceError::Source`) instead of calling the factory again.
 - Failing startup on `Unimplemented` means a profile that's disabled only briefly, for
   example during a rolling deployment, needs a new `build()` once it's fixed. In
   exchange, an unsupported profile fails with a clear error instead of waiting forever.
@@ -81,10 +81,9 @@ acquisition: client creation, stream connection, the first response, and the
 backoff sleeps between attempts. On timeout `build()` returns
 `InitialSyncTimeout { last_error }`. Terminal failures never wait for it.
 
-Each wake-up advances the sync before checking the deadline, so the deadline is
-not a hard cutoff. If the task is polled late, for example on a busy runtime, that
-poll can still complete `build()` with a source or a terminal error, or record a
-newer recoverable failure before the timeout is returned.
+The deadline is not a hard cutoff. If the task is polled late, for example on a busy
+runtime, that poll can still complete `build()` with a source or a terminal error, or
+record a newer recoverable failure before the timeout is returned.
 
 `last_error` is the latest recoverable failure seen before the timeout was
 returned, or `None`. It's a clue rather than necessarily the cause: when the timeout
@@ -106,20 +105,17 @@ stack, or of tasks spawned by custom factories.
 
 ## Application-managed retries
 
-The source's retry classification is fixed: the classes in the table above are
-retried or returned regardless of `last_error`. `last_error` does not make a
-recoverable class terminal, and it is only available once a deadline has elapsed,
-not when the failure first occurs. An application that wants its own policy, such
+Which failures are retried is fixed. An application that wants its own policy, such
 as giving up on a workload that stays unregistered, can loop over `build()` with a
 per-attempt `initial_sync_timeout` and decide from `last_error`. Return at once on
 any other error variant, which is already terminal. Each attempt consumes the
-builder, so build a new one. The `x509_source` module documentation has a
-compiled example.
+builder, so build a new one. The
+[`x509_source` module documentation](https://docs.rs/spiffe/latest/spiffe/x509_source/index.html#startup)
+has a compiled example.
 
-This bounds how long an unregistered workload waits. It does not reproduce a
-policy that fails on the first occurrence of a selected status: each decision is
-made only after a full attempt window has elapsed, from the last failure observed
-in it.
+This bounds how long an unregistered workload waits, but it can't fail on the first
+occurrence of a selected status: each decision is made only after a full attempt
+window has elapsed, from the last failure observed in it.
 
 ## Preliminary probes
 
