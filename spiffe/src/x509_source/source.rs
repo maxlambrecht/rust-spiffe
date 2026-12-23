@@ -208,9 +208,9 @@ impl X509SourceUpdates {
 ///
 /// The supervisor is spawned onto the runtime that is current when `build()` runs. That
 /// runtime must outlive the source and keep being polled: a current-thread runtime that
-/// nothing drives leaves the source stale. If the runtime is dropped, the supervisor
-/// stops and the source fails closed: getters return [`X509SourceError::Closed`] and
-/// `is_healthy()` is `false`.
+/// nothing drives leaves the source stale, serving its last material, and `is_healthy()`
+/// can stay `true`. If the runtime is dropped, the supervisor stops and the source fails
+/// closed: getters return [`X509SourceError::Closed`] and `is_healthy()` is `false`.
 #[derive(Clone, Debug)]
 pub struct X509Source {
     inner: Arc<Inner>,

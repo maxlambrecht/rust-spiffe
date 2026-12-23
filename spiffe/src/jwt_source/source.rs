@@ -171,9 +171,10 @@ impl JwtSourceUpdates {
 /// revision. A response with an empty `bundles` map is also rejected (Workload API §4.5),
 /// but drops the held bundles (§4.4): the source then holds an empty set, so JWT-SVID
 /// validation fails closed until a valid complete response arrives. A zero-length value in
-/// the map is rejected the same way and drops the held bundle of its trust domain only.
-/// Read [`JwtSource::state`] to see the latest rejection and count since the last accepted
-/// response, including when the bundle revision stays the same.
+/// the map is rejected the same way and drops only the held bundle of its trust domain, or
+/// every held bundle if its key isn't a valid trust domain. Read [`JwtSource::state`] to see
+/// the latest rejection and count since the last accepted response, including when the bundle
+/// revision stays the same.
 ///
 /// # Shutdown
 ///
@@ -203,9 +204,9 @@ impl JwtSourceUpdates {
 ///
 /// The supervisor is spawned onto the runtime that is current when `build()` runs. That
 /// runtime must outlive the source and keep being polled: a current-thread runtime that
-/// nothing drives leaves the source stale. If the runtime is dropped, the supervisor
-/// stops and the source fails closed: getters return [`JwtSourceError::Closed`] and
-/// `is_healthy()` is `false`.
+/// nothing drives leaves the source stale, serving its last material, and `is_healthy()`
+/// can stay `true`. If the runtime is dropped, the supervisor stops and the source fails
+/// closed: getters return [`JwtSourceError::Closed`] and `is_healthy()` is `false`.
 #[derive(Clone, Debug)]
 pub struct JwtSource {
     inner: Arc<Inner>,

@@ -7,7 +7,7 @@
 //! current SVID and bundles, so rotation needs no restart. Cryptography and the TLS
 //! protocol are left to [`rustls`].
 //!
-//! ## Quick start
+//! # Quick start
 //!
 //! An mTLS server that accepts clients of its own trust domain, and a client that
 //! accepts only one server SPIFFE ID, over [`tokio-rustls`]. Both read their SVID and
@@ -63,8 +63,7 @@
 //! }
 //!
 //! # async fn example() -> Result<(), BoxError> {
-//! // Waits for the agent to deliver an SVID. `X509Source::new()` waits with no timeout,
-//! // as go-spiffe does; this fails after 30 seconds instead.
+//! // Bound startup if the Workload API is unavailable.
 //! let source = X509Source::builder()
 //!     .initial_sync_timeout(Duration::from_secs(30))
 //!     .build()
@@ -81,13 +80,13 @@
 //! # }
 //! ```
 //!
-//! Each new handshake uses the source's current SVID and bundles, so rotation needs no
-//! restart. The configurations work with any rustls 0.23 stack:
-//! [`spiffe-rustls-tokio`] adds an acceptor and connector that return the peer's
-//! SPIFFE ID, and the [integration recipes] cover tokio-rustls, axum, hyper, reqwest and
-//! tonic.
+//! The configurations work with any rustls 0.23 stack: [`spiffe-rustls-tokio`] adds an acceptor
+//! and connector that return the peer's SPIFFE ID, and the [integration recipes] cover
+//! tokio-rustls, axum, hyper, reqwest and tonic.
 //!
-//! ## Main types
+//! Upgrading from 0.11? See the [migration guide].
+//!
+//! # Main types
 //!
 //! * [`mtls_client`], [`mtls_server`], [`tls_client`] and [`tls_server`] start the
 //!   [`ClientConfigBuilder`], [`ServerConfigBuilder`] and [`TlsServerConfigBuilder`],
@@ -96,66 +95,51 @@
 //!   module has the common ones; implement the trait, or use [`authorizer::from_fn`],
 //!   for your own rules over a [`PeerContext`].
 //! * [`TrustDomainPolicy`] limits which trust domains' bundles verify peers.
-//! * [`TerminalSourcePolicy`] decides what happens after the source closes, and
-//!   [`TlsStatus`], from `build_with_status`, reports the material in use.
+//! * [`TerminalSourcePolicy`] decides what happens after the source closes.
+//! * [`TlsStatus`], from the builders' `build_with_status`, reports the material's revision and
+//!   availability, conversion errors, whether refresh continues, and the Workload API responses
+//!   that the source rejected.
 //! * [`Error`] is returned by the builders and carried in handshake errors; its
 //!   docs map each rejection to its rustls error and TLS alert.
 //! * [`server_cert_verifier`], [`client_cert_verifier`], [`server_cert_resolver`] and
-//!   [`client_cert_resolver`] build the SPIFFE pieces alone, for rustls
-//!   configurations you build yourself.
-//! * [Crypto provider](#crypto-provider) explains which `rustls` provider a
-//!   configuration uses, and [Feature flags](#feature-flags) lists the features.
+//!   [`client_cert_resolver`] build the SPIFFE pieces alone, for rustls configurations you
+//!   build yourself. They are the ones that the configuration builders install. Pass such a
+//!   configuration through [`disable_client_resumption`] or [`disable_server_resumption`]. To
+//!   add a check of your own, wrap a verifier as shown in [`SpiffeServerCertVerifier`].
 //!
-//! Upgrading from 0.11? See the [migration guide].
+//! # Behavior
 //!
-//! [`tokio-rustls`]: https://docs.rs/tokio-rustls
-//! [`spiffe-rustls-tokio`]: https://docs.rs/spiffe-rustls-tokio
-//! [integration recipes]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.0/docs/spiffe-rustls-integrations.md
-//! [migration guide]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.0/docs/migration-spiffe-rustls-0.12.md
+//! Authentication and authorization:
 //!
-//! ## Behavior
+//! * A peer is verified against the bundle of the trust domain in its SPIFFE ID, so
+//!   federation needs no configuration here.
+//! * The default policy, [`TrustDomainPolicy::any_in_bundle_set`], accepts every trust domain
+//!   the source has a bundle for. Without federation, use
+//!   [`TrustDomainPolicy::own_trust_domain`]; [`TrustDomainPolicy::only`] pins a named one.
+//! * Authorization runs after the chain has been verified. Every builder that authenticates
+//!   peers requires an [`Authorizer`]; there is no default. Pass [`authorizer::any`] only to
+//!   accept any authenticated SPIFFE ID on purpose.
+//! * A server is identified by the SPIFFE ID in its URI SAN, not by the TLS server name.
+//!   Connecting to `localhost` or an IP address works even if the X.509-SVID has no matching
+//!   DNS SAN.
+//! * Session resumption is disabled, because rustls does not call the verifier on a resumed
+//!   handshake.
 //!
-//! A peer is verified against the bundle of the trust domain in its SPIFFE ID, so
-//! federation needs no configuration here. Authorization runs after the chain has been
-//! verified.
+//! Rotation and closure:
 //!
-//! Every peer-authenticating builder requires an explicit [`Authorizer`]; there is no
-//! implicit default. Use [`authorizer::exact`], [`authorizer::id_prefix`] or
-//! [`authorizer::trust_domains`] to match the peer identities your application
-//! expects, or [`authorizer::any`] to accept any authenticated SPIFFE ID on purpose.
+//! * Each resolver or verifier callback of a handshake takes the source's current revision.
+//!   Once the source publishes a revision, callbacks that start afterwards never use an older
+//!   one. A revision published during a handshake can apply to its later callbacks and not to
+//!   the earlier ones.
+//! * If the source withdraws its material, or a new revision can't be converted to TLS
+//!   material, new handshakes fail until a valid update arrives. Temporary transport failures
+//!   keep the accepted material.
+//! * After the source closes, new handshakes fail under the default
+//!   [`TerminalSourcePolicy::FailClosed`]. [`TerminalSourcePolicy::RetainFinal`] is an opt-in
+//!   that keeps the final permitted material. Neither lifts a withdrawal.
+//! * Existing connections and previously acquired credentials are not revoked.
 //!
-//! By default, builders use [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
-//! trust domain present in the source bundle set. For non-federated deployments, use
-//! [`TrustDomainPolicy::own_trust_domain`]; [`TrustDomainPolicy::only`] pins a named
-//! trust domain instead.
-//!
-//! Applications that build their own rustls configuration can install only the SPIFFE
-//! pieces: [`server_cert_verifier`] and [`client_cert_verifier`] build the verifiers, and
-//! [`server_cert_resolver`] and [`client_cert_resolver`] the SVID resolvers, that the
-//! configuration builders install, with the same checks, rotation and source lifecycle.
-//! Pass that configuration through [`disable_client_resumption`] or
-//! [`disable_server_resumption`], because rustls does not call the verifier on a resumed
-//! handshake. To add a check of your own, wrap a verifier as shown in
-//! [`SpiffeServerCertVerifier`].
-//!
-//! For outbound TLS, peer identity is the SPIFFE ID in the URI SAN, not the TLS server name.
-//! Connecting to `localhost` or an IP is supported even when the X.509-SVID has no matching DNS SAN.
-//!
-//! Accepted source revisions immediately gate both resolvers and verifiers. A background
-//! watcher converts each new revision ahead of time, and an acquisition that finds a
-//! revision not yet converted converts it itself, so handshakes don't wait for the
-//! watcher. New material acquisitions fail while the current revision's material is
-//! blocked; old verifier caches cannot authorize a superseded revision. Temporary
-//! transport failures retain accepted material.
-//! After terminal closure, the default [`TerminalSourcePolicy::FailClosed`] denies new
-//! acquisitions; [`TerminalSourcePolicy::RetainFinal`] is an opt-in that keeps the final
-//! permitted material.
-//! Withdrawal always blocks under either policy. Builders' `build_with_status` methods
-//! expose revision, availability, conversion errors, refresh lifecycle status, and the
-//! source's diagnostics for rejected Workload API responses.
-//! Existing connections and previously acquired credentials are not revoked.
-//!
-//! ## Crypto provider
+//! # Crypto provider
 //!
 //! Each built configuration uses one `rustls` [`CryptoProvider`], chosen at `build()`,
 //! for the TLS configuration, for verifying peer certificates and for loading the
@@ -172,41 +156,43 @@
 //! [`Error::AmbiguousCryptoProvider`]: `spiffe-rustls` does not pick one for you.
 //! `spiffe-rustls` never installs a process-default provider.
 //!
-//! [`CryptoProvider`]: rustls::crypto::CryptoProvider
-//! [`CryptoProvider::get_default`]: rustls::crypto::CryptoProvider::get_default
+//! Step 3 sees only the features of `spiffe-rustls`: a backend another crate enables on
+//! `rustls` directly does not count, and rustls's `custom-provider` feature does not turn the
+//! fallback off.
 //!
-//! ## Feature flags
+//! To use another provider, such as a FIPS provider from another crate, or to keep
+//! `spiffe-rustls` from using a compiled-in backend, disable default features and pass the
+//! provider to the builder or install it as the process default. No `ring` or `aws-lc-rs` code
+//! is then linked through `spiffe-rustls`.
 //!
-//! * `aws-lc-rs` (default): fall back to the `aws-lc-rs` provider, the same
-//!   backend `rustls` and `tokio-rustls` enable by default. Building it needs a C
-//!   compiler; see the [aws-lc-rs requirements]. With rustls's `fips` feature
-//!   enabled by the application, this provider runs in FIPS mode.
+//! Libraries built on `spiffe-rustls` should depend on it with `default-features = false` and
+//! leave the backend to the application, optionally forwarding `ring` and `aws-lc-rs` features
+//! of their own. A library that keeps the default compiles aws-lc-rs into every application
+//! that uses it.
+//!
+//! # Feature flags
+//!
+//! * `aws-lc-rs` (default): fall back to the `aws-lc-rs` provider, the backend `rustls` and
+//!   `tokio-rustls` enable by default. Building it needs a C compiler; see the
+//!   [aws-lc-rs requirements]. With rustls's `fips` feature enabled by the application, this
+//!   provider runs in FIPS mode.
 //! * `ring`: fall back to the `ring` provider. To use it instead of `aws-lc-rs`,
 //!   set `default-features = false, features = ["ring"]`.
-//!
 //! * `logging`, `tracing`: emit diagnostics through [`log`] or [`tracing`], and
-//!   enable the same feature of `spiffe`. Off by default. With both, `tracing`
-//!   is used. Handshake rejections are not logged; they are returned as errors.
+//!   enable the same feature of `spiffe`. With both, `tracing` is used. Handshake rejections
+//!   are not logged; they are returned as errors.
 //!
+//! The features are additive. With both backends, choose one as [Crypto
+//! provider](#crypto-provider) describes.
+//!
+//! [`tokio-rustls`]: https://docs.rs/tokio-rustls
+//! [`spiffe-rustls-tokio`]: https://docs.rs/spiffe-rustls-tokio
+//! [integration recipes]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.0/docs/spiffe-rustls-integrations.md
+//! [migration guide]: https://github.com/maxlambrecht/rust-spiffe/blob/spiffe-rustls-0.12.0/docs/migration-spiffe-rustls-0.12.md
+//! [`CryptoProvider`]: rustls::crypto::CryptoProvider
+//! [`CryptoProvider::get_default`]: rustls::crypto::CryptoProvider::get_default
 //! [`log`]: https://docs.rs/log
 //! [`tracing`]: https://docs.rs/tracing
-//!
-//! The backend features are additive: enabling both compiles, but then the
-//! builders have no single fallback and return [`Error::AmbiguousCryptoProvider`]
-//! unless a provider is passed to them or installed as the process default. The
-//! fallback sees only these two features: a backend another crate enables on
-//! `rustls` directly does not count, and rustls's `custom-provider` feature does
-//! not turn the fallback off. To use another provider, such as a FIPS provider from
-//! another crate, or to keep `spiffe-rustls` from using a compiled-in backend,
-//! disable default features and pass the provider to the builder or install it as
-//! the process default; no `ring` or `aws-lc-rs` code is then linked through
-//! `spiffe-rustls`.
-//!
-//! Libraries built on `spiffe-rustls` should depend on it with
-//! `default-features = false` and leave the backend to the application, optionally
-//! forwarding `ring` and `aws-lc-rs` features of their own. A library that keeps the
-//! default compiles aws-lc-rs into every application that uses it.
-//!
 //! [aws-lc-rs requirements]: https://aws.github.io/aws-lc-rs/requirements/index.html
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).

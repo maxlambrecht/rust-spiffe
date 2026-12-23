@@ -73,9 +73,8 @@ println!("federates with {:?}", x509.federates_with());
 ```
 
 The result holds every X.509-SVID issued to the workload, one per matching registration
-entry. SPIRE orders them by entry ID, so the first one can change when entries change: choose
-by SPIFFE ID or hint, not by position. A workload with no matching entry is not an error; the
-result's `is_empty()` is `true`.
+entry. Choose by SPIFFE ID or hint, not by position: the first one can change when entries
+change. A workload with no matching entry is not an error; the result's `is_empty()` is `true`.
 
 ## Streaming updates
 
@@ -137,18 +136,13 @@ socket only locally and this API returns other workloads' private keys. To use a
 transport on purpose, build a `tonic::transport::Channel` and pass it to
 `DelegatedIdentityClient::new`, which does not check it.
 
-The generated protobuf types are public under `spire_api::pb` for callers that need them.
-They change only in breaking releases.
-
 ## Stability
 
-`spire-api` follows SemVer as Cargo applies it: `0.12.x` releases are compatible, and
-breaking changes come in a new `0.y.0` on a published schedule, at most one every six
-months. A compatible release can make previously accepted input fail only to fix a
-vulnerability or to reject input the SPIFFE specifications forbid, and the CHANGELOG
-says what. Deprecated items stay for at least six months. Changes to the generated `pb`
-modules ship only in breaking releases. The MSRV is Rust 1.88. See the [stability and
-versioning policy](../STABILITY.md).
+`spire-api` follows SemVer as Cargo applies it, so `0.12.x` releases are compatible. A
+compatible release can start to reject input only to fix a vulnerability or because the SPIFFE
+specifications forbid that input. The MSRV is Rust 1.88. The
+[stability and versioning policy](../STABILITY.md) has the release schedule and the rules for
+deprecations and the generated `pb` modules.
 
 ## License
 

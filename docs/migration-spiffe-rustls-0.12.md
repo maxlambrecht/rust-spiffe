@@ -53,9 +53,9 @@ cargo tree -e features -i rustls
 ```
 
 If both `rustls feature "ring"` and `rustls feature "aws_lc_rs"` appear, rustls's own
-`ClientConfig::builder()` and `ServerConfig::builder()` panic at runtime, because rustls
-can't choose a provider. Install a process default at startup, before building any
-rustls configuration:
+`ClientConfig::builder()` and `ServerConfig::builder()` panic at runtime unless a process
+default is installed, because rustls can't choose a provider. Install one at startup,
+before building any rustls configuration:
 
 ```rust
 rustls::crypto::ring::default_provider()
@@ -444,7 +444,7 @@ built-in configurations. Your configuration must:
 
 * pass through `disable_client_resumption` or `disable_server_resumption`, after any
   other change to its session settings. rustls doesn't call the verifier on a resumed
-  handshake, and with rustls's defaults a peer that keeps reconnecting is never verified
+  handshake, and with rustls's defaults a peer that keeps resuming is never verified
   again;
 * use the same crypto provider as the verifiers and resolvers.
 

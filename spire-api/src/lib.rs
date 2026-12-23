@@ -65,35 +65,21 @@
 
 /// Generated protobuf bindings for SPIRE APIs.
 ///
-/// **This module contains generated code. Do not edit these files manually.**
-///
-/// This is a low-level API whose types and module layout follow the upstream
-/// SPIRE protobuf definitions. Changes to them, including new fields and enum
-/// values, ship only in breaking releases; building messages with
-/// `..Default::default()` and matching enums with a wildcard arm makes those
-/// upgrades easier. See the [stability and versioning policy]. Prefer the
-/// crate's high-level clients and request types to reduce coupling to generated
-/// bindings.
+/// Prefer [`DelegatedIdentityClient`] and the crate's request types. The types and module
+/// layout here follow the upstream SPIRE protobuf definitions. Changes to them, including new
+/// fields and enum values, ship only in breaking releases; building messages with
+/// `..Default::default()` and matching enums with a wildcard arm makes those upgrades easier.
+/// See the [stability and versioning policy].
 ///
 /// Credential message `Debug` output replaces private keys and JWT bearer tokens
 /// with length-only placeholders, including in containing responses. Certificates
 /// and identity metadata remain visible. Public fields and protobuf serialization
 /// still contain the full credentials; formatting those fields directly is not redacted.
 ///
-/// Regenerate with: `cargo run -p xtask -- gen spire-api` from the repo root.
-///
 /// [stability and versioning policy]: https://github.com/maxlambrecht/rust-spiffe/blob/spire-api-0.12.0/STABILITY.md#beyond-cargos-semver-rules
-///
-/// ## Lint Suppressions
-///
-/// The following lint suppressions are applied to this module because the generated code
-/// from `prost`/`tonic-build` does not always conform to our linting standards:
-///
-/// - `clippy::all` and `clippy::pedantic`: Generated code may not follow all clippy rules
-/// - `missing_docs`: Generated types may lack documentation
-/// - `dead_code`, `unused_imports`, etc.: Generated code may include unused items depending on features
-///
-/// These suppressions are intentional and scoped to this generated code module only.
+//
+// Don't edit the included files. Regenerate them with `cargo run -p xtask -- gen spire-api`.
+// The generated code doesn't meet the lints below.
 #[expect(
     clippy::allow_attributes_without_reason,
     clippy::derive_partial_eq_without_eq,
@@ -134,7 +120,6 @@ pub mod selectors;
 
 /// Common re-exports.
 pub mod prelude {
-    /// Common imports for SPIRE client usage.
     pub use crate::agent::delegated_identity::{
         DelegateAttestationRequest, DelegateAttestationRequestError, DelegatePid,
         DelegateSelectors, DelegatedIdentityClient, DelegatedIdentityError, DelegatedX509Svids,
