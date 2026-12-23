@@ -78,28 +78,22 @@ again to check.
 ### The provider is chosen per configuration
 
 0.11 installed a process-default `CryptoProvider` the first time a builder ran. 0.12
-never installs one. Each `build()` uses, in order:
+never installs one. If `rustls` has both backends enabled, an application that relied on that
+for its own rustls builders now has to install a process default itself, as above.
 
-1. the provider passed to the builder's new `crypto_provider(...)` method;
-2. the process default, `CryptoProvider::get_default()`;
-3. the provider of the single enabled `ring` or `aws-lc-rs` feature of `spiffe-rustls`,
-   for that configuration only.
-
-An application that relied on `spiffe-rustls` to install the process default, for its
-own rustls builders, now has to install it itself, as above.
+Each `build()` uses the provider passed to the builder's new `crypto_provider(...)` method,
+else the process default, else the provider of the single enabled `ring` or `aws-lc-rs`
+feature of `spiffe-rustls`, for that configuration only. The
+[crate documentation](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/#crypto-provider)
+has the details, including how to use a FIPS provider.
 
 ### The backend features are additive
 
-Enabling both `ring` and `aws-lc-rs` on `spiffe-rustls` used to be a compile error. It
-now compiles, for example when two libraries choose different backends, but there is
-no single fallback: without an explicit or process-default provider, `build()` returns
-the new `Error::AmbiguousCryptoProvider`. Pass `crypto_provider(...)` or install a
-process default.
-
-With neither feature, `spiffe-rustls` links no backend, and `build()` returns
-`Error::NoCryptoProvider` unless you pass or install a provider. Use this for a FIPS
-provider from another crate. A provider that rustls rejects returns
-`Error::CryptoProvider` instead of panicking.
+Enabling both `ring` and `aws-lc-rs` on `spiffe-rustls`, or neither, used to be a compile
+error. Both now compile, but there is no single fallback, so pass `crypto_provider(...)` or
+install a process default. Otherwise `build()` returns `Error::AmbiguousCryptoProvider` with
+both features and `Error::NoCryptoProvider` with neither. A provider that rustls rejects
+returns `Error::CryptoProvider` instead of panicking.
 
 **Libraries** built on `spiffe-rustls` should depend on it with
 `default-features = false` and leave the backend to the application.
@@ -231,7 +225,9 @@ let config = mtls_server(source, authorizer::trust_domains(["example.org"])?)
 ```
 
 `RetainFinal` keeps only the final permitted material, and only while its SVID is
-valid. It doesn't restore withdrawn, pending, expired or unconvertible material.
+valid. It doesn't restore withdrawn, pending, expired or unconvertible material. Use it with
+`spiffe` 0.20.1 or later: with 0.20.0, new handshakes can fail with `Error::PendingRevision`
+if the source closes during a rotation.
 
 `TerminalSourcePolicy` is `#[non_exhaustive]`: add a wildcard arm to a `match` on it.
 
@@ -250,15 +246,14 @@ source.shutdown().await?;
 Build the source with `.shutdown_timeout(None)` to keep an unbounded wait. See
 [the `spiffe` 0.20 guide](migration-spiffe-0.20.md#shutdown-returns-a-result-and-honors-the-configured-timeout).
 
-The TLS material watcher runs on the Tokio runtime that is current when `build()` is
-called. It only converts new source revisions ahead of time, and handshakes convert a
-revision it hasn't reached yet, so a runtime that is entered but never driven is
-enough to build on. If that runtime shuts down first, the watcher stops. Under the
-default `FailClosed`, new handshakes then fail, and the error may not name the cause;
-`build_with_status()` and `TlsStatus::current().error()` give the reason. Under
-`RetainFinal`, they keep using the last converted material while the source still
-permits it and its SVID is valid. Under either policy, a source revision the watcher
-hadn't converted fails them. Build configurations on a runtime that outlives them.
+Build configurations on a Tokio runtime that outlives them. It doesn't have to be driven,
+although the `X509Source`'s does. A watcher on the runtime that is current at `build()` converts source updates to TLS
+material, and stops if that runtime shuts down. Under the default `FailClosed`, new
+handshakes then fail, and the error may not name the cause; `build_with_status()` and
+`TlsStatus::current().error()` give the reason. Under `RetainFinal`, they keep using the last
+converted material while its SVID is valid, but fail for good once the source has a revision
+that the watcher didn't convert, a withdrawal included. See
+[Runtime](https://docs.rs/spiffe-rustls/latest/spiffe_rustls/struct.ClientConfigBuilder.html#runtime).
 
 ## 5. `TrustDomainPolicy` constructors
 
@@ -364,7 +359,9 @@ keep the current mapping.
 A bundle authority is a trust anchor only while its validity period covers the handshake
 time, only if its `BasicConstraints` has `cA=true` (a version 1 certificate may omit
 it), and only if its `KeyUsage`, if present, includes `keyCertSign`. In 0.11 the
-authority's own certificate wasn't checked.
+authority's own certificate wasn't checked. The
+[security model](security-model.md#verifying-a-peers-chain) has the exact rules, and where
+go-spiffe is more lenient.
 
 * A peer whose chain leads only to an authority that is expired or not yet valid at the
   handshake, or that fails the CA checks above while another authority in the bundle
@@ -386,10 +383,9 @@ bundles this way already.
 ### Authority path length
 
 A bundle authority's `pathLenConstraint` applies, as in go-spiffe: an authority with
-`pathLenConstraint` `n` anchors only peer paths with at most `n` intermediates, counting
-every intermediate, self-issued ones included. In 0.11 a rustls trust anchor carried no
-path length, so `leaf <- intermediate <- authority` was accepted under an authority with
-`pathLenConstraint` 0. A peer whose chain is too long is now rejected in both roles with
+`pathLenConstraint` `n` anchors only peer paths with at most `n` intermediates, self-issued
+ones included. In 0.11, `leaf <- intermediate <- authority` was accepted under an authority
+with `pathLenConstraint` 0. A peer whose chain is too long is now rejected in both roles with
 `InvalidCertificate(CertificateError::Other(_))` and `certificate_unknown`, unless
 another candidate path fails with a more specific error or another path verifies. An
 authority whose path length can't be read is skipped. Issue SVIDs at a depth the
@@ -407,30 +403,27 @@ alert is `certificate_unknown`; it was `bad_certificate` for the first two cases
 ### An empty bundle from the Workload API drops trust
 
 With `spiffe` 0.20, an `X509Source` that receives an SVID with an empty `bundle` drops
-the bundle of that SVID's trust domain, local or federated. Configurations built on it
-stop trusting that trust domain's previous CA:
-mTLS clients and servers reject each of its peers with `Error::NoBundle`
-(`InvalidCertificate(CertificateError::Other(_))`, alert `certificate_unknown`), and keep
-presenting their SVID, as go-spiffe does. This also holds without federated bundles:
-material without any root store builds when the workload's own trust domain's bundle is
-empty.
+the bundle of that SVID's trust domain, local or federated. One with an empty certificate or
+key drops that identity's SVID instead. If the response doesn't show which trust domain or
+identity an empty value belongs to, the source can drop every held SVID, or the bundles of all
+their trust domains; the [security model](security-model.md#empty-required-values) has the
+rules. SPIRE agents send neither in normal operation. Alert on `last_rejection()`, which
+reports `MissingRequiredField`. A valid complete response restores the material. Until then:
 
-`TlsStatus` stays available, `last_rejection()` reports `MissingRequiredField`, and
-`changed()` fires when the source drops a bundle that had authorities; a repeat of the
-same empty value, or one while the source is withdrawn, doesn't fire it. A valid
-complete response restores trust. SPIRE agents don't send an empty bundle in normal
-operation; alert on `last_rejection()`. Other bundle sets without a usable root still
+| | Dropped bundle, while the presented SVID is still held | Dropped SVID, if it is the one a configuration presents and no picker selects another |
+| --- | --- | --- |
+| New handshakes | mTLS clients and servers reject each peer of that trust domain with `Error::NoBundle` (`InvalidCertificate(CertificateError::Other(_))`, alert `certificate_unknown`), and keep presenting their SVID, as go-spiffe does | Fail, as when the selected SVID expires |
+| `TlsStatus` | Stays available | Becomes unavailable |
+
+One response can drop both. `last_rejection()` then names only the bundle, so use `TlsStatus`
+to tell whether a configuration can still do handshakes.
+
+`changed()` fires when the source drops an SVID, or a bundle that had authorities. A repeat of
+the same empty value, or one while the source is withdrawn, doesn't fire it.
+
+A dropped bundle has this effect without federated bundles too: material without any root store builds when the
+workload's own trust domain's bundle is empty. Other bundle sets without a usable root still
 fail with `NoUsableRootStores`.
-
-An SVID with an empty certificate or key drops that identity's SVID instead. When it is
-the SVID a configuration presents, and the source has no picker that selects another one,
-`TlsStatus` becomes unavailable and new handshakes fail, as when the selected SVID
-expires, until a valid complete response restores it.
-
-If the response doesn't show which trust domain or identity an empty value belongs to, the
-source can drop every held bundle or SVID. The
-[`X509Source` documentation](https://docs.rs/spiffe/latest/spiffe/struct.X509Source.html#updates-rejections-and-withdrawal)
-has the rules.
 
 ## 8. Configurations you build yourself
 
@@ -478,11 +471,8 @@ turn resumption back on, build your own configuration with these pieces instead.
 * New: `tls_client` and `tls_server` for one-way TLS, `peer_spiffe_id` to read the
   SPIFFE ID of a peer a verifier accepted, and `TlsStatusSnapshot::last_rejection()` and
   `consecutive_rejections()` for the source's rejected Workload API updates. A rejected
-  update keeps the accepted revision in use, with two exceptions: an SVID with an empty
-  `bundle` drops the held bundles it may replace (see
-  [An empty bundle from the Workload API drops trust](#an-empty-bundle-from-the-workload-api-drops-trust)),
-  and an SVID with an empty `x509_svid` or `x509_svid_key` drops the held SVIDs it may
-  replace.
+  update keeps the accepted revision in use, unless it had an
+  [empty bundle, certificate or key](#an-empty-bundle-from-the-workload-api-drops-trust).
 
 ## 9. `spiffe-rustls-tokio` 0.8
 

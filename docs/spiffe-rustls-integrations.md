@@ -23,8 +23,9 @@ To test your integration without an agent, see [Testing without SPIRE](testing-w
 * **ALPN.** Set the protocols the stack speaks with `alpn_protocols(...)`: `h2` for
   gRPC, and `h2` and `http/1.1` for an HTTP server that serves both. The built
   configurations set none by default.
-* **A crypto provider.** `spiffe-rustls` uses `aws-lc-rs` by default, also when the stack
-  enables `ring` on rustls. To choose another one, see
+* **A crypto provider.** With its default features, `spiffe-rustls` uses `aws-lc-rs` unless
+  you pass a provider or install a process default, also when the stack enables `ring` on
+  rustls. To choose another one, see
   [Crypto provider](../spiffe-rustls/README.md#crypto-provider).
 * **Any TLS server name.** The verifier identifies the server by the SPIFFE ID in its
   X.509-SVID and ignores the TLS server name, so a client can connect to an IP address

@@ -33,9 +33,9 @@ use crate::bundle::jwt::JwtAuthority;
 ///     ) -> Result<(), JwtSignatureError> {
 ///         match algorithm {
 ///             JwtAlg::ES256 => {
-///                 // parse authority.jwk_json(), build the P-256 key, and run
-///                 // the algorithm's EVP verify over signed_bytes and the raw
-///                 // R || S signature
+///                 // parse authority.jwk_json(), build the P-256 key, convert
+///                 // the raw R || S signature to DER, which EVP expects,
+///                 // and run the algorithm's EVP verify over signed_bytes
 /// #               let _ = (authority, signed_bytes, signature);
 /// #               Err(JwtSignatureError::invalid_signature("not implemented"))
 ///             }

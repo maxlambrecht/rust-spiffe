@@ -47,379 +47,403 @@ anchor is outside the protection this library can provide.
 
 ### X.509-SVIDs and bundles
 
+#### Parsing an SVID or a bundle
+
 - An X.509-SVID leaf must contain exactly one URI SAN entry, and that URI must be
   a valid SPIFFE ID with a non-root path. These constraints implement the
   [X.509-SVID certificate profile](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/X509-SVID.md#52-leaf-validation).
 - Leaf certificates that are CA/signing-capable, lack `digitalSignature`, or
-  have malformed required extensions are rejected. When an SVID is admitted
-  locally (`X509Svid::parse_from_der`), its intermediates must be CA
-  certificates with `keyCertSign`. Peer verification (the `spiffe-rustls`
-  verifiers and `svid::x509::verify_chain`) follows RFC 5280 instead: an
-  intermediate without `KeyUsage` may sign, and one whose `KeyUsage` lacks
-  `keyCertSign`, is malformed or is duplicated may not.
-- In peer verification, a bundle authority anchors a path only if it may issue
-  certificates at the verification time: its validity period covers that time
-  (both ends inclusive), its `BasicConstraints` has `cA=true` (only a version 1
-  certificate, which cannot carry extensions, may omit it; Go also accepts
-  version 2, which webpki cannot use as an anchor), and its `KeyUsage`, if
-  present, includes `keyCertSign` under the intermediate rule above. An
-  authority with a `pathLenConstraint` of `n` anchors only paths with at most `n`
-  intermediates below it, counting every intermediate, self-issued ones
-  included, as Go does. Another path may still verify; if none does, webpki
-  reports its most specific failure, which is the path length error unless
-  another candidate path fails with an expired or not-yet-valid certificate, a bad signature, a signature algorithm mismatch, a key purpose (EKU) failure or a name constraint violation. An authority whose path length
-  cannot be read, such as one over `u32::MAX` (which Go reads), is skipped.
-  Other authorities, and those that cannot be parsed, are skipped; the
-  remaining ones still anchor paths. The threat is a bundle that keeps an authority past its retirement,
-  such as a static bundle file or a source holding its last snapshot through a
-  long agent outage, whose key is later obtained by an attacker, or a bundle that
-  holds a certificate that was never meant to sign. Neither may authenticate a
-  peer. RFC 5280 leaves trust anchor checks to the relying party. The X509-SVID
-  specification calls the bundle's certificates signing certificates (section
-  5.1) and requires those to set `cA=true` and `keyCertSign` (sections 3.2, 4.1
-  and 4.3), so the `BasicConstraints` and `KeyUsage` checks follow the
-  specification. The validity check, and accepting an authority without
-  `KeyUsage`, follow go-spiffe (Go `crypto/x509`). go-spiffe also accepts a
-  `KeyUsage` with no bits set, which the specification does not allow, and a
-  non-minimal encoding; both are rejected here, as they are for intermediates.
-  RFC 5280 does not require applying an anchor's path length; it is applied
-  for go-spiffe parity. The anchor's extended key usage is not checked; go-spiffe
-  verifies with any extended key usage.
-- A parsed SVID chain is non-empty and bounded in certificate count. Every DER
-  object and PKCS#8 private key must parse completely; trailing bytes are not
-  silently accepted as part of a single certificate. Only `tbsCertificate` is
-  signed, so the rest is checked exactly: the outer SEQUENCE holds
-  `tbsCertificate`, `signatureAlgorithm` and `signatureValue` and nothing
-  after them, each with a minimal DER length, and `signatureAlgorithm` equals
-  the TBS `signature` field, as webpki requires. Go's `crypto/x509` accepts
-  bytes after `signatureValue`; they are rejected here.
-- `X509Svid::parse_from_der` checks the SPIFFE certificate profile and that the
-  private key matches the leaf's public key, as go-spiffe does: the RSA modulus
-  and exponent, or the EC curve and point. It reads the key's public part from
-  the key's own encoding instead of deriving it, so it needs no crypto backend,
-  and a key whose encoded public part doesn't belong to its private part is not
-  detected here. A key whose match can't be checked this way (any key that is
-  neither RSA nor EC, such as Ed25519, or an EC key without its encoded public
-  key) is rejected, not accepted unchecked. Neither error shows key material. Parsing does not by
-  itself establish chain trust, verify certificate signatures, or reject a
-  certificate solely because its validity window is not current. Callers must
-  use a validating consumer, such as the rustls integration or
-  `svid::x509::verify_chain`, when authenticating a peer.
+  have malformed required extensions are rejected.
+- When an SVID is admitted locally (`X509Svid::parse_from_der`), its intermediates
+  must be CA certificates with `keyCertSign`. Peer verification applies different rules
+  to them; see [below](#verifying-a-peers-chain).
+- A parsed SVID chain is non-empty and bounded in certificate count.
+- Every DER object and PKCS#8 private key must parse completely; trailing bytes
+  are not silently accepted as part of a single certificate.
+- Only `tbsCertificate` is signed, so the rest of a certificate is checked exactly:
+  - the outer SEQUENCE holds `tbsCertificate`, `signatureAlgorithm` and
+    `signatureValue` and nothing after them, each with a minimal DER length. Go
+    accepts bytes after `signatureValue`; they are rejected here;
+  - `signatureAlgorithm` equals the TBS `signature` field, as webpki requires.
+- `X509Svid::parse_from_der` checks that the private key matches the leaf's public
+  key, as go-spiffe does: the RSA modulus and exponent, or the EC curve and point.
+  - It reads the key's public part from the key's own encoding instead of deriving
+    it, so it needs no crypto backend. A key whose encoded public part doesn't belong
+    to its private part is not detected here.
+  - A key whose match can't be checked this way is rejected, not accepted unchecked:
+    any key that is neither RSA nor EC, such as Ed25519, and an EC key without its
+    encoded public key.
+  - Neither error shows key material.
 - X.509 bundles remain associated with an explicit `TrustDomain`. Bundle parsing
-  validates certificate encoding; cryptographic path validation is performed by
-  the `spiffe-rustls` verifiers or `svid::x509::verify_chain`, against the bundle
-  selected for the presented SPIFFE ID's trust domain.
-- `svid::x509::verify_chain` (`x509-verify` feature) rejects chains longer than
-  16 certificates before parsing, applies the X509-SVID leaf profile above to the
-  first certificate, and fetches only the bundle of the leaf's trust domain; a
-  bundle source error, a missing bundle, or a bundle whose own trust domain is
-  not the one requested fails closed. `rustls-webpki` validates
-  the path to that bundle with the caller's signature algorithms at one time
-  observation, which must not precede the Unix epoch. The intermediate `KeyUsage`
-  rule of the TLS verifiers below and the bundle authority rule above apply, and
-  an intermediate this crate cannot parse is not used either. URI name
-  constraints are unsupported and reject. The
-  extended key usage is not checked unless the caller requests a TLS role, as in
-  go-spiffe. The function authenticates only: it neither authorizes the SPIFFE ID
-  nor restricts trust domains beyond the bundle source, and it does not check
-  revocation or DNS names. A parity test requires it and the TLS verifiers to
-  accept the same chains, and to report the same kind of path validation
-  failure, when it is given the peer's role.
+  validates certificate encoding only.
+
+Parsing does not by itself establish chain trust, verify certificate signatures, or
+reject a certificate solely because its validity window is not current. To authenticate
+a peer, use a validating consumer: the `spiffe-rustls` verifiers or
+`svid::x509::verify_chain`.
+
+#### Verifying a peer's chain
+
+The `spiffe-rustls` verifiers and `svid::x509::verify_chain` validate the path with
+`rustls-webpki`, against the bundle of the trust domain in the presented SPIFFE ID and no
+other. They apply the leaf rules above, and these rules to the rest of the path:
+
+- **Intermediates** follow RFC 5280: one without `KeyUsage` may sign, and the extension
+  need not be critical. One whose `KeyUsage` lacks `keyCertSign`, is malformed, is
+  not minimally encoded or is duplicated may not.
+- **A bundle authority** anchors a path only if it may issue certificates at the
+  verification time:
+  - its validity period covers that time, both ends inclusive;
+  - its `BasicConstraints` has `cA=true`. Only a version 1 certificate, which cannot
+    carry extensions, may omit it. Go also accepts version 2;
+  - its `KeyUsage`, if present, includes `keyCertSign` under the intermediate rule.
+    go-spiffe also accepts a `KeyUsage` with no bits set, which the specification does
+    not allow, or with a non-minimal encoding;
+  - its path length can be read. One over `u32::MAX`, which Go reads, cannot.
+- **An authority with a `pathLenConstraint` of `n`** anchors only paths with at most `n`
+  intermediates below it. Every intermediate counts, self-issued ones included, as in Go.
+  Another path may still verify.
+- Intermediates and authorities that fail these rules, or that cannot be parsed, are
+  skipped. A path that verifies without them is accepted.
+- If no path verifies, the error is webpki's most specific one. The documentation of
+  `X509VerificationErrorKind::PathTooLong` lists the failures of another candidate path
+  that are reported instead of a path length failure.
+- An authority's extended key usage is not checked. go-spiffe verifies with any
+  extended key usage.
+
+The threat behind the authority rules is a bundle that keeps an authority past its
+retirement, such as a static bundle file or a source holding its last snapshot through a
+long agent outage, whose key is later obtained by an attacker, or a bundle that holds a
+certificate that was never meant to sign. Neither may authenticate a peer.
+
+RFC 5280 leaves trust anchor checks to the relying party. These come from:
+
+| Check | Follows |
+| --- | --- |
+| `BasicConstraints` and `KeyUsage` of an authority | The X509-SVID specification, which calls the bundle's certificates signing certificates (section 5.1) and requires those to set `cA=true` and `keyCertSign` (sections 3.2, 4.1 and 4.3) |
+| Validity, and accepting an authority without `KeyUsage` | go-spiffe (Go `crypto/x509`) |
+| An authority's path length, which RFC 5280 does not require applying | go-spiffe |
+
+`svid::x509::verify_chain` (`x509-verify` feature) does this outside the TLS configurations.
+Its [documentation](https://docs.rs/spiffe/latest/spiffe/svid/x509/fn.verify_chain.html)
+describes each step and limit. When you assess it, note that:
+
+- it authenticates only: it neither authorizes the SPIFFE ID nor restricts trust domains
+  beyond the bundle source, it does not check revocation or DNS names, and it does not prove
+  that the peer holds the leaf's private key;
+- a bundle source error, a missing bundle, or a bundle whose own trust domain is not the one
+  requested fails closed;
+- it rejects a chain of more than 16 certificates;
+- the extended key usage is not checked unless the caller requests a TLS role, as in
+  go-spiffe;
+- URI name constraints are unsupported and reject.
+
+A parity test requires it and the TLS verifiers to accept the same chains, and to
+report the same kind of path validation failure, when it is given the peer's role.
 
 ### JWT-SVIDs and JWT bundles
 
-- JWT-SVID parsing requires a SPIFFE ID in `sub` and at least one audience
-  in `aud`. The [verification modes table](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#verification-modes)
-  in the `svid::jwt` module documentation describes the shared parser constraints and
-  which APIs authenticate tokens.
-- `JwtSvid::parse_and_validate` selects the JWT bundle from the subject SPIFFE
-  ID's trust domain, selects the authority by `kid`, restricts the algorithm,
-  verifies the signature, requires an expected audience, and rejects expired
-  tokens. A missing trust-domain bundle, a bundle whose own trust domain is not
-  the one requested, or a missing signing key fails closed.
-- Offline verification permits only `alg`, required `kid`, and optional `typ`
-  in the JOSE header. Present `typ` must be the string `JWT` or `JOSE`. Null,
-  duplicate fields, and every additional header parameter (including `crit`,
-  `b64`, and key references) reject. Parse-only APIs retain their permissive
+JWT-SVID parsing requires a SPIFFE ID in `sub` and at least one audience in `aud`. It
+doesn't authenticate the token. The
+[verification modes table](https://docs.rs/spiffe/latest/spiffe/svid/jwt/index.html#verification-modes)
+shows the shared parser constraints and which APIs authenticate tokens.
+
+#### Offline verification
+
+`JwtSvid::parse_and_validate` and `parse_and_validate_with_verifier` apply the same policy.
+The [documentation of the latter](https://docs.rs/spiffe/latest/spiffe/struct.JwtSvid.html#method.parse_and_validate_with_verifier)
+describes the policy in detail, including the accepted forms of `nbf` and of a JWK. In short:
+
+- **Key selection.** The bundle is the one of the trust domain in `sub`, and the authority
+  is selected in it by `kid`. A missing bundle, a bundle whose own trust domain is not the
+  one requested, or a missing key fails closed. No failed authority is rescued by another
+  key or domain.
+- **Header.** Only `alg`, `kid` (required) and `typ` (optional, the string `JWT` or `JOSE`)
+  are allowed. Null, duplicate fields, and every additional header parameter (including
+  `crit`, `b64`, and key references) reject. Parse-only APIs retain their permissive
   optional-header handling.
-- Offline temporal validation uses one `SystemTime` observation at nanosecond
-  precision with zero clock skew: `now < exp` and, when present, `now >= nbf`.
-  Equality with expiration rejects; equality with activation accepts, as defined
-  by [RFC 7519 sections 4.1.4–4.1.5](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.4).
-  `exp` is required, in integer seconds. A present `nbf` must be an exact
-  `NumericDate`, or the token is rejected; the documentation of
-  `JwtSvid::parse_and_validate_with_verifier` lists the accepted forms. A
-  pre-epoch or out-of-range verification clock fails closed. The signature check
-  is the only step delegated to a backend (the verifier of the resolved
-  `jsonwebtoken` crypto provider on the built-in path, which must report
-  the token's algorithm, or a caller-supplied `JwtSignatureVerifier`);
-  it verifies the signature and nothing else, so every claim decision stays in
-  this crate and there is only one clock.
-- Offline verification does not panic when another crate in the build enables a
-  second jsonwebtoken crypto backend and no process default is installed. Before
-  any input is read, it returns `JwtSvidError::AmbiguousCryptoProvider`, for
-  every token.
-- Offline validation authenticates the SPIFFE subject in `sub`. It leaves
-  `iat` and `iss` unchecked, including issuer format and ownership of the
-  verification key: the `iss` value is never validated (any single JSON value
-  is accepted), but a duplicate `iss` key rejects the token during claims
-  parsing, like a duplicate `sub` or `exp`. Applications relying on `iss` must
-  establish that binding.
-  Additional private claims remain permitted. Typed Workload API fetches add
-  no local temporal policy; `validate_jwt_token` checks `exp` (below). [RFC 8725 §3.8](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.8)
-- Workload API JWKS input is a purpose-specific JWT bundle. JWKs must have a
-  `kid`; what the shared policy can check without a crypto library (encodings,
-  curve widths, modulus size, exponent range) it checks itself, and the
-  backend or caller-supplied verifier validates the key when it is used.
-- After exact domain/`kid` selection, offline verification enforces explicit JWK
-  `alg`, `use`, and `key_ops` restrictions. `alg` must match the token; `use`
-  must be `sig` or `jwt-svid`; operations must be distinct strings and include
-  `verify`. Known encryption/derivation operations cannot accompany an explicit
-  signature purpose. Other operations, including extensions, remain supported
-  alongside `verify`. EC curve labels and coordinate widths must agree with
-  ES256/P-256 or ES384/P-384; backend point/signature checks remain authoritative.
-- RSA verification authorities require canonical unpadded Base64urlUInt `n/e`
-  without leading zero octets, an odd modulus of at least 2048 bits, and an
-  odd exponent in `[3, 2^33 - 1]`. The modulus and exponent policy is shared:
-  it rejects before any verifier runs, so an exponent of 1 (under which every signature
-  is trivially forgeable) cannot reach a caller-supplied verifier built on raw
-  primitives. Both backends verify RSA signatures up to the token signature
-  limit of 8192 bits.
-- The split of responsibility is fixed: this crate parses the header and
-  claims, selects the authority, enforces the JWK policy above, decodes the
-  signature segment (rejecting invalid base64url), checks the decoded length
-  against the algorithm and key (64 bytes for ES256, 96 for ES384, the modulus
-  size for RSA), validates the audience, and applies the temporal policy. The
-  verifier (built-in backend or caller-supplied) performs the signature
-  mathematics only: it must validate EC points, bind the hash to the algorithm,
-  reject algorithms it does not support, and never panic; the
-  `JwtSignatureVerifier` documentation states the full contract. A wrong-length
-  signature is rejected in shared code with `InvalidToken(Other)`, not
-  `InvalidSignature`.
-- Optional JWK `alg/use/key_ops` omissions remain supported. RSA keys without
-  `alg` are not bound to one algorithm under RFC 8725; explicit trusted `alg`
-  metadata is necessary to obtain that restriction. General JWK storage is not
-  a verification guarantee and remains permissive. Duplicate JSON fields still
-  normalize to their last value; duplicate `kid` insertion still replaces the
-  previous authority. No failed authority is rescued by another key or domain.
+- **Algorithm.** Only those that the verification modes table shows as verified.
+- **Audience.** The token must hold an expected audience, matched exactly.
+- **Times.** `now < exp` and, when present, `now >= nbf`, from one clock reading with zero clock
+  skew. Equality with expiration rejects and equality with activation accepts, as defined by
+  [RFC 7519 sections 4.1.4–4.1.5](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.4).
+  `exp` is required. A malformed `nbf`, and a pre-epoch or out-of-range clock, fail closed.
+- **Authority.** The selected JWK must fit the token's algorithm and a signing purpose:
+  explicit `alg`, `use` and `key_ops` restrictions are enforced, an EC curve and its
+  coordinate widths must match the algorithm, and an RSA key needs an odd modulus of at least
+  2048 bits and an odd exponent in `[3, 2^33 - 1]`. This runs before any verifier, so an
+  exponent of 1, under which every signature is trivially forgeable, can't reach a
+  caller-supplied verifier built on raw primitives.
+- **Signature.** The signature segment is decoded, and its length checked against the
+  algorithm and key (64 bytes for ES256, 96 for ES384, the modulus size for RSA), before
+  the verifier runs. A wrong length is `InvalidToken(Other)`, not `InvalidSignature`. Both
+  backends verify RSA signatures up to the token signature limit of 8192 bits.
+
+The verifier checks only the signature. This crate makes every claim decision, and compares
+times with its own reading of the system clock. The verifier comes from the resolved
+`jsonwebtoken` crypto provider, which must report the token's algorithm, or is a
+caller-supplied `JwtSignatureVerifier`. A verifier must validate EC points, bind the hash
+to the algorithm, reject algorithms it does not support, and never panic; the
+`JwtSignatureVerifier` documentation states the full contract.
+
+`parse_and_validate` does not panic when another crate in the build enables a second
+`jsonwebtoken` crypto backend and no process default is installed. Before any input is read,
+it returns `JwtSvidError::AmbiguousCryptoProvider`, for every token.
+
+What offline verification doesn't do:
+
+- **`iss` and `iat` are unchecked**, including issuer format and ownership of the
+  verification key. Any single JSON value of `iss` is accepted, but a duplicate `iss` key
+  rejects the token during claims parsing, like a duplicate `sub` or `exp`. Applications
+  relying on `iss` must establish that binding; see
+  [RFC 8725 §3.8](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.8). Additional
+  private claims are permitted.
+- **An RSA key without `alg` is not bound to one algorithm** under RFC 8725. Explicit
+  trusted `alg` metadata is necessary to obtain that restriction. A JWK may also omit
+  `use` and `key_ops`.
+
+#### JWT bundles
+
+Workload API JWKS input is a purpose-specific JWT bundle. JWKs must have a `kid`. Storing a
+JWK is not a verification guarantee and remains permissive: the authority rules above, and
+the verifier's own key checks, apply when the key is used. Duplicate JSON fields normalize to
+their last value, and inserting a duplicate `kid` replaces the previous authority.
 
 ### Workload API responses and rotation
 
-- Typed results parse certificate, key, SPIFFE ID, JWT, and bundle data they
-  consume through the same types used by direct callers. Missing required local
-  X.509 bundle bytes reject the complete response; `X509Source` then also drops
-  the held bundles it may replace (below).
+#### Fetching and validating JWT-SVIDs
+
 - Typed JWT-SVID fetches reject the complete response unless every value of
   every token's `aud` is one of the requested audiences (exact match) and, for
-  the `_for` fetches, every token's `sub` equals the requested SPIFFE ID. A
-  token for a subset of the request is accepted. This deliberately differs from
-  go-spiffe, whose `ParseInsecure` accepts a token that shares any one audience
-  with the request: a token that also names an unrequested audience could be
-  replayed to that receiver. SPIRE returns the requested list, so the stricter
-  rule rejects nothing it sends. They add no expiry check. There is no
-  unchecked raw-token fetch; the bearer token is `JwtSvid::token` on a checked
-  result. spire-api's delegated `fetch_jwt_svids` applies the same audience
-  rule (it takes no SPIFFE ID).
-- `validate_jwt_token` rejects a token over the parser's encoded size limits
-  without sending it, and checks the agent's `ValidateJWTSVID` answer instead of
-  trusting it. After the agent accepts the token, the token's `aud` must
-  contain the requested audience (any other values are allowed, as for a
-  receiver in go-spiffe and SPIRE), it must be within its validity window under
-  the offline temporal policy above (`now < exp` and, when present,
-  `now >= nbf`, from one clock reading; a present `nbf` that offline
-  verification would reject fails closed, although `parse_insecure` accepts
-  it), and the response's required `spiffe_id` must be the token's `sub`,
-  compared as parsed SPIFFE IDs. The signature is left to the agent. go-spiffe's
-  `ValidateJWTSVID` re-parses the token with the audience and the clock in the
-  same way, with go-jose's one-minute leeway, and ignores the response. SPIRE
-  applies that leeway too, so a token in the minute after `exp` or before `nbf`
-  is accepted by the agent and rejected here.
+  the `_for` fetches, every token's `sub` equals the requested SPIFFE ID.
+  - A token for a subset of the request is accepted.
+  - go-spiffe accepts a token that shares any one audience with the request. This crate is
+    deliberately stricter, because a token that also names an unrequested audience could be
+    replayed to that receiver. SPIRE returns the requested list, so the rule rejects nothing
+    it sends.
+  - The fetches add no expiry check or other local temporal policy.
+  - There is no unchecked raw-token fetch; the bearer token is `JwtSvid::token` on a
+    checked result.
+  - spire-api's delegated `fetch_jwt_svids` applies the same audience rule (it takes no
+    SPIFFE ID).
+- `validate_jwt_token` leaves the signature to the agent, and checks the rest of the agent's
+  `ValidateJWTSVID` answer instead of trusting it. A token over the parser's encoded size
+  limits is rejected without being sent. After the agent accepts the token:
+  - its `aud` must contain the requested audience. Any other values are allowed, as for a
+    receiver in go-spiffe and SPIRE;
+  - it must be within its validity window under the offline temporal policy above, with no
+    leeway. A present `nbf` that offline verification would reject fails closed, although
+    `parse_insecure` accepts it. SPIRE and go-spiffe allow one minute, so a token in the
+    minute after `exp` or before `nbf` is accepted by the agent and rejected here;
+  - the response's required `spiffe_id` must be the token's `sub`, compared as parsed
+    SPIFFE IDs. go-spiffe ignores the response.
+
+#### Accepted and rejected updates
+
+- Typed results parse certificate, key, SPIFFE ID, JWT, and bundle data they
+  consume through the same types used by direct callers.
 - Streaming responses represent complete current state. Parsing and resource
   limits are validated before atomic publication; malformed or over-limit
-  responses do not partially replace SVIDs or bundles. An empty required value
-  is rejected, as Workload API §4.5 directs. These empty values also drop the
-  held material they replace, as
-  [Workload API §4.4](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
-  requires for empty values:
-  - a `JwtSource` response with an empty `bundles` map drops the held JWT
-    bundles, and a zero-length value in that map drops the held JWT bundle of
-    its trust domain (every held JWT bundle if its key can't be read as an
-    accepted response's key is);
-  - an `X509Source` response whose SVID has an empty `bundle` replaces with an
-    empty one, local or federated, the held bundle of the trust domain of that
-    SVID's leaf certificate (the key an accepted bundle gets) and that of the
-    trust domain its `spiffe_id` names, which nothing compares with the
-    certificate (and all held SVIDs' trust domains if the leaf is not one
-    X.509-SVID parsing accepts, the private key aside);
-  - an `X509Source` response whose SVID has an empty `x509_svid` or
-    `x509_svid_key` removes the held SVIDs with the SPIFFE ID of that SVID's
-    leaf certificate (read as for an empty `bundle`) and with the one its
-    `spiffe_id` names, or every held SVID if neither can be read. A configured
-    picker then selects among the SVIDs left; without one, `svid()` fails if
-    the selected SVID was removed, rather than promote an identity the agent
-    did not make the default.
+  responses do not partially replace SVIDs or bundles.
+- Valid complete X.509 responses replace trust even when selection fails or the
+  selected SVID is expired. Selection and bundles share one authoritative revision.
+- Sources report each rejection in their state until the next accepted response.
 
-  An SVID with several empty values drops each one's material in one revision.
-  The rest of the rejected response is not applied: other held SVIDs and every
-  other JWT or X.509 bundle stay, and an omitted or empty `federated_bundles`
-  map in it leaves every other bundle at its last accepted value. Validation,
-  and for X.509 TLS peer verification, fails closed for the emptied trust
-  domains, and `spiffe-rustls` stops presenting a removed SVID, until a valid
-  complete response. This crate records `MissingRequiredField`; go-spiffe
-  instead installs an empty-bundle response as a successful update, for JWT an
-  empty set and for X.509 the response's whole bundle set. Other empty required
-  values, an X.509 `svids` list or an SVID's `spiffe_id`, are rejected and keep
-  all material when no other required value is empty; for `svids` that is as in
-  go-spiffe. An empty `spiffe_id` with a later SVID's empty key or certificate
-  still drops that identity's SVIDs, and `last_rejection` reports
-  `X509SVID.spiffe_id`, the field direct callers see. spire-api's delegated
-  X.509 stream is a deliberate exception: SPIRE delivers withdrawal of a
-  delegated workload's identities as a response with no SVID on an open
-  stream, so `stream_x509_svids` yields it as an empty `DelegatedX509Svids`
-  snapshot that replaces the previous one, not as an error. The delegated
-  client's endpoint constructors accept only a Unix socket, since the Agent
-  Admin API returns other workloads' private keys;
-  `DelegatedIdentityClient::new(Channel)` is the only constructor that does not
-  require one. Sources report each
-  rejection in their state until the next accepted response. Valid complete X.509
-  responses replace trust even when selection fails or the selected SVID is
-  expired. Selection and bundles share one authoritative revision; a configured
-  picker never falls back to an old or default identity. The source calls the
-  picker only after it has published what a response removes, so removed SVIDs
-  and bundle authorities are not used while the picker runs; until it returns,
-  the selected SVID stays selected only if the source still holds it. A withdrawn
-  source doesn't call the picker, so a response that reauthorizes it keeps only
-  the SVID selected before the withdrawal. A picker is a selection preference
-  among the SVIDs the Workload API authorized for the workload, not an
-  authorization control: the source can present an SVID before the picker has
-  been consulted about the current response.
+#### Empty required values
+
+A response with an empty required value is rejected as a whole, as Workload API §4.5
+directs. The values below also drop the held material they replace, as
+[Workload API §4.4](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md#44-default-values-and-redacted-information)
+requires for empty values:
+
+| Empty value | Dropped | Also dropped |
+| --- | --- | --- |
+| An SVID's `bundle` | The bundles, local or federated, of the trust domains of that SVID's leaf certificate and of its `spiffe_id`. Empty ones replace them | The bundles of all held SVIDs' trust domains, if the leaf can't be read |
+| An SVID's `x509_svid` or `x509_svid_key` | The SVIDs with the SPIFFE ID of that SVID's leaf certificate or of its `spiffe_id` | Every held SVID, if neither can be read |
+| A zero-length value in the JWT `bundles` map | The JWT bundle of its trust domain, even if other entries are malformed | Every held JWT bundle, if the value's key can't be read |
+| The whole JWT `bundles` map | Every held JWT bundle | |
+
+The leaf and `spiffe_id` both count because nothing compares them, in any response: the
+identity of an accepted SVID is the one in its certificate.
+
+A leaf can be read if X.509-SVID parsing accepts it, the private key aside, and a map key if it
+is a trust domain name or a SPIFFE ID without a path. So one response with an ambiguous target
+can remove every SVID or JWT bundle that a source holds, or the bundles of all its SVIDs' trust
+domains.
+
+- An SVID with several empty values drops each one's material in one revision.
+- The rest of the rejected response is not applied: other held SVIDs and every other JWT or
+  X.509 bundle stay, and an omitted or empty `federated_bundles` map in it leaves every other
+  bundle at its last accepted value.
+- Until a valid complete response, validation, and for X.509 TLS peer verification, fails
+  closed for the emptied trust domains, and `spiffe-rustls` stops presenting a removed SVID.
+- After an SVID is removed, a configured picker selects among the SVIDs left. Without one,
+  `svid()` fails if the selected SVID was removed, rather than promote an identity the agent
+  did not make the default.
+- Other empty required values, an X.509 `svids` list or an SVID's `spiffe_id`, keep all
+  material when no other required value is empty.
+- `last_rejection` names one field, the one direct callers see: `X509SVID.bundle` if any SVID's
+  bundle is empty, otherwise the first empty field, in the order of the SVIDs and, within one,
+  `spiffe_id`, `x509_svid`, `x509_svid_key`. So it can name an earlier SVID's `spiffe_id` when a
+  later SVID's empty key drops that identity's SVIDs.
+- This crate records `MissingRequiredField`. go-spiffe instead installs an empty-bundle
+  response as a successful update: for JWT an empty set, and for X.509 the response's whole
+  bundle set.
+
+#### Withdrawal, errors and closure
+
 - `PermissionDenied` and `NoIdentityIssued` on a monitored material RPC withdraw
   only that RPC's material, including at stream establishment and reconnect.
   Only a valid complete response reauthorizes it; byte-identical recovery advances
-  the revision and notifies consumers. EOF, `Unavailable`, malformed updates,
-  and transport recovery alone do not change permission. Independent JWT issuance
-  success or failure cannot alter the bundle stream's permission.
-- During initial sync, `InvalidArgument` from the client factory or the material
-  stream RPC fails construction without retry. `Unimplemented` from the material
-  stream RPC also fails construction, while a factory `Unimplemented` is retried
-  with backoff. After readiness, both statuses trigger reconnection with backoff
-  and leave the snapshot and its permission unchanged. Existing withdrawals and
-  normal usability checks, including expiry where applicable, still apply.
-  Retrying `InvalidArgument` after readiness is a deliberate availability
-  exception. [SPIFFE Workload Endpoint §6](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#6-error-codes)
+  the revision and notifies consumers.
+- EOF, `Unavailable`, malformed updates, and transport recovery alone do not change
+  permission. Independent JWT issuance success or failure cannot alter the bundle stream's
+  permission.
+- After readiness, `InvalidArgument` and `Unimplemented` trigger reconnection with backoff
+  and leave the snapshot and its permission unchanged. Existing withdrawals and normal
+  usability checks, including expiry where applicable, still apply. Retrying
+  `InvalidArgument` is a deliberate availability exception to
+  [SPIFFE Workload Endpoint §6](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_Endpoint.md#6-error-codes).
+  During initial sync, some of these failures end construction; see
+  [Workload API startup](workload-api-startup.md).
 - Source health and coalescing update notifications distinguish initial readiness,
   unchanged re-delivery, rotation, withdrawal/recovery, and terminal closure.
   Immutable source observations expose revision, permission, usability, and final
-  material independently of terminal status. Closure is ordered against
-  publication: an update is published before the source closes or discarded, so
-  the final material, permission and diagnostics never change afterwards. This
-  includes a withdrawal that arrives after the closure. Previously acquired
-  credentials are caller-owned; reacquire a source observation for current
-  authorization.
-- Source freshness is operational as well as cryptographic: callers should use
-  source health/update APIs and must not assume a cached value remains current
-  after shutdown or a prolonged endpoint failure.
+  material independently of terminal status.
+- Closure is ordered against publication: an update is either published before the source
+  closes or discarded, so the final material, permission and diagnostics never change
+  afterwards. This includes a withdrawal that arrives after the closure.
+- Previously acquired credentials are caller-owned; reacquire a source observation for
+  current authorization. Callers should use source health/update APIs and must not assume a
+  cached value remains current after shutdown or a prolonged endpoint failure.
+
+#### SVID pickers
+
+A picker is a selection preference among the SVIDs the Workload API authorized for the
+workload, not an authorization control: the source can present an SVID before the picker has
+been consulted about the current response.
+
+- If a configured picker selects nothing, the source doesn't fall back to an old or default
+  identity.
+- The source calls the picker only after it has published what a response removes, so removed
+  SVIDs and bundle authorities are not used while the picker runs. Until it returns, the
+  selected SVID stays selected only if the source still holds it.
+- A withdrawn source doesn't call the picker. A response that reauthorizes it restores, until
+  the picker returns, at most the SVID selected before the withdrawal.
+
+#### Delegated identities (`spire-api`)
+
+- SPIRE delivers withdrawal of a delegated workload's identities as a response with no SVID
+  on an open stream. As a deliberate exception to the rejection of an empty `svids` list,
+  `stream_x509_svids` yields it as an empty `DelegatedX509Svids` snapshot that replaces the
+  previous one, not as an error.
+- The delegated client's endpoint constructors accept only a Unix socket, since the Agent
+  Admin API returns other workloads' private keys. `DelegatedIdentityClient::new(Channel)` is
+  the only constructor that does not require one.
+
+#### Untrusted text in errors and logs
+
 - Status messages, details and metadata from the Workload API or the SPIRE Agent
   Admin API are untrusted text. Error `Display`, `Debug`, source chains and the
   library's logs show a status by its code, plus any local cause such as an I/O
   error. Callers read the message explicitly with `GrpcStatusError::message()` or
   the `WorkloadApiError::PermissionDenied` field.
 - A JWT-SVID's header and claims are untrusted until the signature verifies.
-  `JwtSvidError::AuthorityNotFound` keeps the `kid` out of `Display` and `Debug`;
-  callers read it explicitly from the variant's field. `InvalidJson` and
-  `InvalidJoseHeader` carry a `JwtSvidJsonError` that holds only the error kind,
-  line and column: no field name or value from the token reaches `Display`,
-  `Debug` or the source chain. JSON errors in JWT bundles and authority JWKs
-  (`JwtBundleError::Deserialize`, `JwtSvidError::InvalidAuthorityJwk`) come from
-  the agent or the operator, not the token, and keep the JSON parser's message
-  in `JsonError` for diagnosis.
-- `JwtSvidError::BundleNotFound` shows the trust domain parsed from the token's
-  `sub` before the signature is checked. It is the one sender-chosen string in a
-  pre-signature error. A trust domain holds only lowercase ASCII letters, digits,
-  `.`, `-` and `_`, at most 255 bytes, so it cannot carry a newline or terminal
-  escape, and it is what an operator needs to see which bundle is missing.
+  - `JwtSvidError::AuthorityNotFound` keeps the `kid` out of `Display` and `Debug`;
+    callers read it explicitly from the variant's field.
+  - `InvalidJson` and `InvalidJoseHeader` carry a `JwtSvidJsonError` that holds only the
+    error kind, line and column: no field name or value from the token reaches `Display`,
+    `Debug` or the source chain.
+  - `JwtSvidError::BundleNotFound` shows the trust domain parsed from the token's `sub`
+    before the signature is checked. It is the one sender-chosen string in a pre-signature
+    error, and it is what an operator needs to see which bundle is missing. A trust domain
+    holds only lowercase ASCII letters, digits, `.`, `-` and `_`, at most 255 bytes, so it
+    cannot carry a newline or terminal escape.
+- JSON errors in JWT bundles and authority JWKs (`JwtBundleError::Deserialize`,
+  `JwtSvidError::InvalidAuthorityJwk`) come from the agent or the operator, not the token,
+  and keep the JSON parser's message in `JsonError` for diagnosis.
 
 ### TLS peer verification and authorization
 
+#### Authentication
+
 - The peer SPIFFE ID is extracted from the leaf URI SAN and its trust domain is
-  used only to select the corresponding bundle.
-- rustls performs certificate path, signature, and validity-time verification
-  using that trust-domain bundle. DNS/IP hostname validation is intentionally
-  not used for SPIFFE authentication.
-- Both TLS verification directions rely on trust-bundle changes and certificate
-  expiry for revocation-related effects. They do not enforce Workload API CRLs
-  or stapled OCSP. The Workload API client discards delivered CRL bytes.
-- A non-anchor intermediate whose `KeyUsage` extension is present must include
-  `keyCertSign` in a unique, minimal DER encoding. Malformed or duplicate
-  `KeyUsage` makes that intermediate ineligible. Missing `KeyUsage` remains
-  accepted, and the extension need not be critical. A path that still verifies
-  without the ineligible intermediates is accepted; otherwise verification fails
-  before authorization.
-- Bundle authorities follow the trust anchor rule in the X.509 section. The
-  `BasicConstraints` and `KeyUsage` checks run when the TLS material is built: a
-  bundle left with no eligible authority is treated as having none. The validity
-  check runs at each handshake time, so an authority that expires while the
-  material is current stops anchoring paths without a new snapshot.
-- SPIFFE leaf constraints are checked in addition to the cryptographic chain.
-  Authorization runs only after chain validation succeeds, and an authorizer
-  rejection fails the handshake. The authorizer receives the SPIFFE ID from the
-  validated leaf, the leaf and the TLS role. It runs before the peer proves
-  possession of the leaf's private key, which the handshake checks afterwards,
-  so a handshake can still fail after the authorizer accepts the peer.
-  Connection-level side effects such as audit records belong after the
-  handshake completes. The peer's other certificates are peer-controlled and not
-  necessarily on the validated path, so they are not exposed. The authorizer's
-  rejection reason is reported in the handshake error, so it must not
-  contain secrets.
+  used only to select the corresponding bundle. No bundle from another trust domain is
+  used as a fallback.
+- The verifiers check the path, signatures and validity times against that bundle by the
+  rules of [Verifying a peer's chain](#verifying-a-peers-chain), and the SPIFFE leaf
+  constraints in addition. DNS/IP hostname validation is intentionally not used for SPIFFE
+  authentication.
+- The `BasicConstraints` and `KeyUsage` checks of bundle authorities run when the TLS material
+  is built: a bundle left with no eligible authority is treated as having none. The validity
+  check runs at each handshake time, so an authority that expires while the material is
+  current stops anchoring paths without a new snapshot.
+- Both verification directions rely on trust-bundle changes and certificate expiry for
+  revocation-related effects. They do not enforce Workload API CRLs or stapled OCSP. The
+  Workload API client discards delivered CRL bytes.
+- Missing material, malformed identities, lock/cache failures that prevent safe validation,
+  and unsupported algorithms fail closed.
+
+#### Authorization
+
 - The peer-authenticating builders (`mtls_client`, `mtls_server`, `tls_client`)
   require an explicit authorizer; none is applied implicitly. `authorizer::any()`
   remains available for callers that choose to accept every authenticated peer.
+- Authorization runs only after chain validation succeeds, and an authorizer rejection fails
+  the handshake.
+- The authorizer receives the SPIFFE ID from the validated leaf, the leaf and the TLS role.
+  The peer's other certificates are peer-controlled and not necessarily on the validated
+  path, so they are not exposed.
+- It runs before the peer proves possession of the leaf's private key, which the handshake
+  checks afterwards, so a handshake can still fail after the authorizer accepts the peer.
+  Connection-level side effects such as audit records belong after the handshake completes.
+- Its rejection reason is reported in the handshake error, so it must not contain secrets.
+
+#### Configurations you build yourself
+
 - `server_cert_verifier` and `client_cert_verifier` build the same verifier types
-  through the same material path, for configurations the caller builds, and also
-  require an authorizer. The caller's configuration owns everything else. It must
-  disable session resumption, with `disable_client_resumption` or
-  `disable_server_resumption`; the server helper also removes the ticketer, which
-  would otherwise issue TLS 1.2 tickets. A verifier whose crypto provider differs
-  from the configuration's may advertise signature schemes the handshake cannot
-  use. The client verifier always requires a client certificate.
+  through the same material path, and also require an authorizer. The client verifier always
+  requires a client certificate.
 - `server_cert_resolver` and `client_cert_resolver` build the resolvers the
   configuration builders install, through the same material path. They present the
   SVID of the newest converted source revision and present nothing while no usable
   material is available, including after closure under `FailClosed`. They load the
-  SVID key with their own crypto provider. A caller's verifier that wraps ours owns
-  the result: it must call ours first and return its error, as the documented
-  example does.
-- No bundle from another trust domain is used as a fallback. Missing material,
-  malformed identities, lock/cache failures that prevent safe validation, and
-  unsupported algorithms fail closed.
+  SVID key with their own crypto provider.
+- Your configuration owns everything else. It must disable session resumption, with
+  `disable_client_resumption` or `disable_server_resumption`; the server helper also removes
+  the ticketer, which would otherwise issue TLS 1.2 tickets. A verifier whose crypto provider
+  differs from the configuration's may advertise signature schemes the handshake cannot use.
+- A verifier of yours that wraps ours owns the result: it must call ours first and return its
+  error, as the documented example does.
+
+#### Rotation, closure and open connections
 
 - The resolvers and verifiers load the converted TLS material, then the source's
   current revision, and refuse an older revision. Once the source publishes revision
-  N, no new handshake uses material converted from N-1. An acquisition that finds N
-  not yet converted converts N itself and publishes it only over an older revision,
-  so a stalled watcher neither lets N-1 through nor fails the handshake. Like the
-  watcher, it converts until the watcher terminates, also a final revision first
-  seen after the source closed; the terminal policy then decides whether that
-  material is used. After the watcher terminates, nothing converts. If converting new material fails, handshakes fail
-  until a later revision converts, and cached verifiers can't skip that check.
-- Terminal source or TLS watcher closure has an explicit `TerminalSourcePolicy`.
-  `FailClosed` (the default) denies new acquisitions when refresh ends, so new
-  handshakes fail after the source is shut down or fails permanently.
-  `RetainFinal` is an opt-in that permits only the final permitted, successfully
-  converted, usable revision; that material no longer follows rotations or
-  bundle removals, nor a withdrawal that arrives after the source closed. Neither
-  policy restores withdrawal, pending revisions, or conversion failures.
-  Temporary transport outages are not terminal closure.
+  N, no new handshake uses material converted from N-1.
+- An acquisition that finds N not yet converted converts N itself and publishes it only over
+  an older revision, so a stalled watcher neither lets N-1 through nor fails the handshake.
+- If converting new material fails, handshakes fail until a later revision converts, and
+  cached verifiers can't skip that check.
+- Like the watcher, acquisitions convert until the watcher terminates, also a final revision
+  first seen after the source closed. After that, nothing converts.
+- Once the source closes or the watcher stops, whichever comes first, the
+  `TerminalSourcePolicy` decides whether converted material is used:
+  - `FailClosed` (the default) denies new acquisitions when refresh ends, so new handshakes
+    fail after the source is shut down or fails permanently.
+  - `RetainFinal` is an opt-in that permits only the final permitted, successfully converted,
+    usable revision; that material no longer follows rotations or bundle removals, nor a
+    withdrawal that arrives after the source closed.
+  - Neither policy restores withdrawal, pending revisions, or conversion failures. Temporary
+    transport outages are not terminal closure.
 - Existing connections and material acquisitions preceding publication are not
-  retroactively reauthorized or revoked. Session resumption remains disabled by
-  default. Callers that change a returned configuration to re-enable resumption
-  or replace security callbacks can bypass new certificate verification and own
-  those resulting guarantees.
-  With rustls, a resumed session does not age out while the peer keeps
-  resuming: each resumed TLS 1.3 handshake issues new tickets, a TLS 1.2 server
-  with a ticketer issues a new ticket on each resumption (`Ticketer::new()` tickets
-  last 12 hours), and TLS 1.2 sessions in the default `ServerSessionMemoryCache`
-  have no lifetime.
+  retroactively reauthorized or revoked.
+- Session resumption is disabled by default. Callers that change a returned configuration to
+  re-enable resumption or replace security callbacks can bypass new certificate verification
+  and own those resulting guarantees. With rustls, a resumed session does not age out while
+  the peer keeps resuming: each resumed TLS 1.3 handshake issues new tickets, a TLS 1.2 server
+  with a ticketer issues a new ticket on each resumption (`Ticketer::new()` tickets last 12
+  hours), and TLS 1.2 sessions in the default `ServerSessionMemoryCache` have no lifetime.
 
 ## Assumptions and non-goals
 
