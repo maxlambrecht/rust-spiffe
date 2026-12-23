@@ -2,13 +2,8 @@ use crate::error::Result;
 use rustls::crypto::CryptoProvider;
 use std::sync::Arc;
 
-/// Chooses the one crypto provider a built configuration uses.
-///
-/// In order: the provider set on the builder, the process default
-/// ([`CryptoProvider::get_default`]), then the provider of the one enabled backend
-/// feature, used for this configuration only. With both `ring` and `aws-lc-rs`
-/// enabled there is no single backend, so the caller must choose. Never installs a
-/// process default.
+/// Chooses the one crypto provider a built configuration uses, in the order that the crate
+/// docs describe. Never installs a process default.
 ///
 /// ## Errors
 ///
@@ -28,9 +23,8 @@ pub(crate) fn resolve_provider(
 
 /// The provider of the one enabled backend feature.
 ///
-/// Fails with neither or both enabled: feature unification can turn on both (for
-/// example a dependency on the `ring` feature next to the application's
-/// `aws-lc-rs`), and picking one silently would hide that from the application.
+/// Fails unless exactly one is enabled. With both, feature unification may have turned on
+/// the one the application didn't choose, and picking one silently would hide that.
 #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
 #[expect(clippy::unnecessary_wraps, reason = "matches the other backend lanes")]
 fn backend_provider() -> Result<CryptoProvider> {
@@ -39,12 +33,11 @@ fn backend_provider() -> Result<CryptoProvider> {
 
 /// The rustls `ring` provider, in one place so the deprecation is scoped to it.
 ///
-/// rustls 0.23.48 deprecates `rustls::crypto::ring::default_provider` because the
-/// provider has no post-quantum key exchange. It offers no replacement: the
-/// provider's random source and key loader are private, so a `CryptoProvider`
-/// cannot be built from the public parts. The `ring` feature therefore keeps
-/// calling it. This is `allow`, not `expect`, because rustls versions before
-/// 0.23.48, which the manifest still admits, do not warn.
+/// rustls 0.23.48 deprecates `rustls::crypto::ring::default_provider` for lacking
+/// post-quantum key exchange and offers no replacement: the provider's random source and key
+/// loader are private, so a `CryptoProvider` can't be built from the public parts. This is
+/// `allow`, not `expect`, because the manifest admits older rustls versions, which don't
+/// warn.
 #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
 pub(crate) mod ring_backend {
     #![allow(
@@ -85,14 +78,14 @@ fn test_backend() -> CryptoProvider {
     return ring_backend::provider();
 }
 
-/// An enabled backend's provider, for unit tests that need one.
+/// [`test_backend`] in an `Arc`.
 #[cfg(test)]
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 pub(crate) fn test_provider() -> Arc<CryptoProvider> {
     Arc::new(test_backend())
 }
 
-/// Installs an enabled backend's provider as the process default for unit tests
+/// Installs an enabled backend's provider as the process default, for unit tests
 /// that build peers through rustls's process-default entry points.
 ///
 /// The library itself never installs one; the `crypto_provider` integration
@@ -108,10 +101,8 @@ mod tests {
     use super::*;
     use crate::Error;
 
-    /// With no explicit provider and no process default, only a single enabled
-    /// backend is used; none is `NoCryptoProvider`, both `AmbiguousCryptoProvider`. Unit tests in this
-    /// crate do not rely on the process default being unset, so this checks the
-    /// backend step directly.
+    /// Checks the backend step directly, because the process default may be set in this
+    /// test process.
     #[test]
     fn backend_step_needs_exactly_one_backend() {
         let result = backend_provider();

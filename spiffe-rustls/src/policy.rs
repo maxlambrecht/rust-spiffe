@@ -1,28 +1,20 @@
-//! Trust domain policy for federation control.
-//!
-//! Provides [`TrustDomainPolicy`], which allows you to restrict which
-//! trust domains from the bundle set are actually used during certificate verification.
-//!
-//! The default policy is [`TrustDomainPolicy::any_in_bundle_set`], which accepts any
-//! trust domain present in the source bundle set. For non-federated deployments,
-//! prefer [`TrustDomainPolicy::own_trust_domain`] to restrict verification to the
-//! workload's own trust domain, or [`TrustDomainPolicy::only`] to pin a named one.
+//! Trust domain policy: which trust domains' bundles verify peers.
 //!
 //! # Examples
 //!
 //! ```rust
 //! use spiffe_rustls::TrustDomainPolicy;
 //!
-//! // Default: use all bundles from the Workload API
+//! // Default: every trust domain the source has a bundle for
 //! let policy = TrustDomainPolicy::any_in_bundle_set();
 //!
-//! // Restrict to specific trust domains
+//! // Named trust domains
 //! let policy = TrustDomainPolicy::allow_list(["broker.example", "stockmarket.example"])?;
 //!
-//! // Only trust the trust domain of the workload's own SVID
+//! // The trust domain of the workload's own SVID
 //! let policy = TrustDomainPolicy::own_trust_domain();
 //!
-//! // Pin a single named trust domain
+//! // One named trust domain
 //! let policy = TrustDomainPolicy::only("example.org".try_into()?);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -33,33 +25,26 @@ use spiffe::TrustDomain;
 use std::collections::BTreeSet;
 use std::fmt;
 
-/// Policy for selecting which trust domains to trust during certificate verification.
+/// Which trust domains' bundles verify peers.
 ///
-/// When SPIFFE federation is configured, the Workload API delivers trust bundles
-/// for multiple trust domains. This policy allows you to restrict which of those
-/// bundles are actually used during certificate verification.
+/// With SPIFFE federation, the source holds a bundle for each federated trust domain as well
+/// as the workload's own. A peer is always verified against the bundle of the trust domain in
+/// its SPIFFE ID. The policy limits which trust domains are accepted at all, before the
+/// [`Authorizer`](crate::Authorizer) runs.
 ///
-/// This is a **defense-in-depth** mechanism. The primary trust model comes from
-/// the bundle set delivered by the SPIFFE Workload API. This policy provides an
-/// additional layer of control over which trust domains are accepted.
-///
-/// Create a policy with one of the constructors. The representation is private,
-/// so new kinds of policy can be added without breaking callers.
-///
-/// **Default**: [`Self::any_in_bundle_set`] - use all bundles provided by the
-/// Workload API. This accepts any trust domain present in the source bundle set.
-/// For non-federated deployments, prefer [`Self::own_trust_domain`], or
-/// [`Self::only`] to pin a named trust domain.
+/// The default, [`Self::any_in_bundle_set`], accepts every trust domain the source has a
+/// bundle for. Without federation, use [`Self::own_trust_domain`], or [`Self::only`] to pin a
+/// named one: with the default, a trust domain federated later is accepted too.
 ///
 /// # Examples
 ///
 /// ```rust
 /// use spiffe_rustls::TrustDomainPolicy;
 ///
-/// // Default: trust any domain in the bundle set
+/// // Default: every trust domain the source has a bundle for
 /// let policy = TrustDomainPolicy::default();
 ///
-/// // Restrict to specific trust domains
+/// // Named trust domains
 /// let policy = TrustDomainPolicy::allow_list(["broker.example"])?;
 /// # Ok::<(), spiffe_rustls::TrustDomainPolicyError>(())
 /// ```
@@ -88,57 +73,42 @@ enum PolicyKind {
 }
 
 impl TrustDomainPolicy {
-    /// Uses all trust domain bundles provided by the Workload API. This is the default.
+    /// Accepts every trust domain the source has a bundle for. This is the default.
     ///
-    /// When SPIFFE federation is configured, the Workload API delivers bundles
-    /// for multiple trust domains. This policy accepts all of them, allowing
-    /// the verifier to automatically select the correct bundle based on the
-    /// peer's SPIFFE ID. No additional configuration is needed for federation
-    /// to work.
-    ///
-    /// For non-federated deployments, prefer [`Self::own_trust_domain`] to restrict
-    /// verification to the workload's own trust domain, or [`Self::only`] to pin a
-    /// named one.
+    /// Federation needs no other configuration. Without federation, use
+    /// [`Self::own_trust_domain`].
     pub const fn any_in_bundle_set() -> Self {
         Self {
             kind: PolicyKind::AnyInBundleSet,
         }
     }
 
-    /// Trusts only the given trust domain.
+    /// Accepts only the given trust domain, whatever other bundles the source has.
     ///
-    /// Peers from any other trust domain are rejected, and only this trust
-    /// domain's bundle is used, even when the Workload API provides bundles for
-    /// others. To trust the workload's own trust domain, prefer
-    /// [`Self::own_trust_domain`], which follows the source's SVID instead of a
-    /// fixed name.
+    /// For the workload's own trust domain, prefer [`Self::own_trust_domain`], which
+    /// follows the source's SVID instead of a fixed name.
     pub const fn only(trust_domain: TrustDomain) -> Self {
         Self {
             kind: PolicyKind::Only(trust_domain),
         }
     }
 
-    /// Only trusts the trust domain of the workload's own X509-SVID.
+    /// Accepts only the trust domain of the workload's own X.509-SVID, whatever other
+    /// bundles the source has.
     ///
-    /// The trust domain is read from the SVID of the source's current accepted
-    /// revision, so callers need not repeat it and it follows source updates.
-    /// Like [`Self::only`], bundles for other trust domains are ignored.
-    ///
-    /// Fails closed: when the source has no usable SVID, no material is
-    /// available and every handshake fails, exactly as for the other policies.
+    /// The trust domain is read from the SVID of the source's current revision, so it follows
+    /// source updates. Without a usable SVID every handshake fails, as with any policy.
     pub const fn own_trust_domain() -> Self {
         Self {
             kind: PolicyKind::OwnTrustDomain,
         }
     }
 
-    /// Only trusts the given trust domains.
+    /// Accepts only the given trust domains, whatever other bundles the source has. With no
+    /// entries, it accepts none.
     ///
-    /// Only bundles for these trust domains are used, even if other bundles are
-    /// present in the bundle set. Accepts the same inputs as
-    /// [`crate::authorizer::trust_domains`]: bare trust-domain names, pathless
-    /// SPIFFE ID strings, and [`TrustDomain`] values. An empty iterator yields a
-    /// policy that allows no trust domain.
+    /// Takes the same inputs as [`crate::authorizer::trust_domains`]: bare trust-domain
+    /// names, pathless SPIFFE ID strings, and [`TrustDomain`] values.
     ///
     /// # Errors
     ///
@@ -159,10 +129,9 @@ impl TrustDomainPolicy {
         })
     }
 
-    /// Checks if a trust domain is allowed by this policy.
-    ///
-    /// Returns `false` for [`Self::own_trust_domain`], which depends on the
-    /// source's current SVID; verification uses [`Self::allows_for`].
+    /// Whether the policy allows `trust_domain`, without the SVID that
+    /// [`Self::own_trust_domain`] needs: for that policy it returns `false`. Verification uses
+    /// [`Self::allows_for`].
     pub(crate) fn allows(&self, trust_domain: &TrustDomain) -> bool {
         match &self.kind {
             PolicyKind::AnyInBundleSet => true,

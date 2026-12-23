@@ -24,11 +24,10 @@ impl MaterialProvider for StaticMaterial {
 
 /// Builds a server and a client verifier over fixed material.
 ///
-/// Each bundle's authorities become trust anchors as the material watcher
-/// makes them, so a bundle with no usable authority leaves its trust domain
-/// out. The verifiers accept any SPIFFE ID from a trust domain in `bundles`
-/// (`authorizer::any`, `TrustDomainPolicy::any_in_bundle_set`).
-/// `certified_key` only fills the snapshot; verification never reads it.
+/// Bundle authorities become trust anchors as in the material watcher, so a bundle with no
+/// usable authority leaves its trust domain out. The verifiers accept any SPIFFE ID from a
+/// trust domain in `bundles`. `certified_key` only fills the snapshot; verification never
+/// reads it.
 pub fn verifiers(
     crypto: Arc<CryptoProvider>,
     certified_key: Arc<CertifiedKey>,

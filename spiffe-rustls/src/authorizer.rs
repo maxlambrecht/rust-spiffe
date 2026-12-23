@@ -1,4 +1,4 @@
-//! Authorization abstractions for SPIFFE ID-based access control.
+//! Authorizers: which authenticated SPIFFE IDs a configuration accepts.
 
 use crate::error::{AuthorizationError, AuthorizerConfigError, InvalidSpiffeIdError};
 use crate::trust_domain_entry::{parse_entry, TrustDomainEntry};
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-/// Authorization policy for authenticated peers.
+/// Decides which authenticated peers are accepted.
 ///
 /// The verifiers call [`Authorizer::authorize`] **after** the peer certificate
 /// chain has been validated against the bundle of the peer's trust domain, the
@@ -19,8 +19,7 @@ use std::sync::Arc;
 /// block. Implementations must be thread-safe.
 ///
 /// It runs before the peer has proven possession of the leaf's private key: the
-/// handshake checks that signature afterwards and can still fail. A call is a
-/// decision about the peer's certificate, not a completed connection. Record
+/// handshake checks that signature afterwards and can still fail. Record
 /// successful connections after the handshake completes, not in the authorizer.
 ///
 /// Closures and functions of type `Fn(&SpiffeId) -> bool` implement this trait;
@@ -60,13 +59,12 @@ use std::sync::Arc;
 /// }
 /// ```
 pub trait Authorizer: Send + Sync + 'static {
-    /// Accepts or rejects the SPIFFE ID from the peer's validated leaf certificate.
+    /// Accepts or rejects a peer.
     ///
     /// # Errors
     ///
-    /// Returns an [`AuthorizationError`] whose reason explains the rejection.
-    /// The reason is reported in [`crate::Error::UnauthorizedSpiffeId`], in the
-    /// rustls handshake error and in logs, so it must not contain secrets.
+    /// Returns an [`AuthorizationError`] whose reason explains the rejection. The reason is
+    /// reported in errors and logs, so it must not contain secrets.
     fn authorize(&self, peer: &PeerContext<'_>) -> Result<(), AuthorizationError>;
 }
 
@@ -81,11 +79,8 @@ pub enum PeerRole {
 
 /// The peer that an [`Authorizer`] decides on.
 ///
-/// The `spiffe-rustls` verifiers create a context only after the peer's
-/// certificate chain and SPIFFE leaf constraints have been validated. The peer
-/// has not yet proven possession of the leaf's private key; the handshake checks
-/// that afterwards. [`PeerContext::new`] lets callers build one, for example to
-/// test an authorizer; it verifies nothing.
+/// The `spiffe-rustls` verifiers create a context only after validating the peer's
+/// certificate chain and SPIFFE leaf constraints. [`PeerContext::new`] validates nothing.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct PeerContext<'a> {
@@ -95,14 +90,12 @@ pub struct PeerContext<'a> {
 }
 
 impl<'a> PeerContext<'a> {
-    /// Creates a context from a SPIFFE ID, the peer's leaf certificate and the
-    /// peer's role.
+    /// Creates a context, to unit-test an authorizer or to evaluate one on a connection that a
+    /// `spiffe-rustls` verifier already accepted.
     ///
     /// This performs no verification: it does not check that the leaf chains to
-    /// a trust bundle, that it carries `spiffe_id`, or anything else. A context
-    /// built this way is only as trustworthy as its inputs. Use it to unit-test
-    /// authorizers or to evaluate one on a connection that a `spiffe-rustls`
-    /// verifier already accepted.
+    /// a trust bundle, that it carries `spiffe_id`, or anything else. The context
+    /// is only as trustworthy as its inputs.
     ///
     /// # Examples
     ///
@@ -209,8 +202,6 @@ where
     FromFn { f }
 }
 
-// ---- ergonomic blanket impl (closures / function pointers) ----
-
 impl<F> Authorizer for F
 where
     F: Fn(&SpiffeId) -> bool + Send + Sync + 'static,
@@ -236,14 +227,7 @@ impl Authorizer for Box<dyn Authorizer> {
     }
 }
 
-/// Authorizes any authenticated SPIFFE ID under the active trust-domain policy.
-///
-/// By default (`TrustDomainPolicy::any_in_bundle_set()`), every trust domain in the source
-/// bundle set is accepted.
-///
-/// Builders require an explicit authorizer, so this is chosen deliberately.
-/// Production deployments should usually pass a more specific authorizer, such
-/// as [`exact`] or [`trust_domains`].
+/// Accepts any authenticated SPIFFE ID. See [`any`].
 #[must_use]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Any;
@@ -254,7 +238,7 @@ impl Authorizer for Any {
     }
 }
 
-/// Authorizes only the exact SPIFFE IDs in the allow list.
+/// Accepts only the given SPIFFE IDs. See [`exact`].
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct Exact {
@@ -262,9 +246,7 @@ pub struct Exact {
 }
 
 impl Exact {
-    /// Creates a new `Exact` authorizer.
-    ///
-    /// If the iterator is empty, the authorizer authorizes nothing.
+    /// Creates an `Exact` authorizer. With no IDs, it rejects every peer.
     ///
     /// # Errors
     ///
@@ -301,12 +283,7 @@ impl Authorizer for Exact {
     }
 }
 
-/// Authorizes a SPIFFE ID and every SPIFFE ID under its path.
-///
-/// Matching is on whole path segments within the prefix's trust domain:
-/// with the prefix `spiffe://example.org/api`, the IDs
-/// `spiffe://example.org/api` and `spiffe://example.org/api/v1` are accepted,
-/// while `spiffe://example.org/apiary` and `spiffe://other.org/api` are not.
+/// Accepts a SPIFFE ID and every SPIFFE ID under its path. See [`id_prefix`].
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct IdPrefix {
@@ -361,7 +338,7 @@ impl Authorizer for IdPrefix {
     }
 }
 
-/// Authorizes any SPIFFE ID whose trust domain is in the allow-list.
+/// Accepts any SPIFFE ID from the given trust domains. See [`trust_domains`].
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct TrustDomainAllowList {
@@ -369,14 +346,10 @@ pub struct TrustDomainAllowList {
 }
 
 impl TrustDomainAllowList {
-    /// Creates a new `TrustDomainAllowList` authorizer.
+    /// Creates a `TrustDomainAllowList` authorizer. With no entries, it rejects every peer.
     ///
-    /// Pass bare trust-domain names, pathless SPIFFE IDs, or [`TrustDomain`] values.
-    /// To intentionally extract a domain from a workload SPIFFE ID, pass the result
-    /// of [`TrustDomain::new`]. Callers with a custom `TryInto<TrustDomain>` converter
-    /// can convert their entries to `TrustDomain` before calling this constructor.
-    ///
-    /// If the iterator is empty, the authorizer authorizes nothing.
+    /// Pass bare trust-domain names, pathless SPIFFE IDs, or [`TrustDomain`] values; see
+    /// [`TrustDomainEntry`].
     ///
     /// # Errors
     ///
@@ -412,18 +385,12 @@ impl Authorizer for TrustDomainAllowList {
 
 /// Returns an authorizer that accepts any authenticated SPIFFE ID.
 ///
-/// The peer's trust domain must be accepted by the configured trust-domain policy.
-/// By default (`TrustDomainPolicy::any_in_bundle_set()`), every trust domain in the source
-/// bundle set is accepted.
+/// The peer's certificate is still verified, and its trust domain must be accepted by the
+/// [`TrustDomainPolicy`](crate::TrustDomainPolicy), which by default accepts every trust
+/// domain the source has a bundle for.
 ///
-/// This is useful when authorization is performed at another layer
-/// (e.g., application-level RBAC). Authentication (certificate verification)
-/// still applies.
-///
-/// Builders require an explicit authorizer, so this is chosen deliberately.
-/// Production deployments should usually pass a more specific authorizer.
-///
-/// Returns a zero-sized `Any` value that can be used directly.
+/// Use it when another layer authorizes the peer, for example application-level RBAC. In
+/// production, prefer a specific authorizer such as [`exact`] or [`trust_domains`].
 ///
 /// # Examples
 ///
@@ -436,14 +403,8 @@ pub const fn any() -> Any {
     Any
 }
 
-/// Returns an authorizer that only accepts the exact SPIFFE IDs.
-///
-/// # Arguments
-///
-/// * `ids` - An iterator of SPIFFE IDs (or types that can be converted to `SpiffeId`)
-///
-/// If the iterator is empty, the resulting authorizer will authorize no SPIFFE IDs
-/// (every peer is rejected).
+/// Returns an authorizer that accepts only the given SPIFFE IDs. With no IDs, it rejects
+/// every peer.
 ///
 /// # Errors
 ///
@@ -454,7 +415,6 @@ pub const fn any() -> Any {
 /// ```rust
 /// use spiffe_rustls::authorizer;
 ///
-/// // Pass string literals directly - exact() will convert them
 /// let auth = authorizer::exact([
 ///     "spiffe://example.org/payment",
 ///     "spiffe://example.org/checkout",
@@ -499,14 +459,11 @@ where
     IdPrefix::new(prefix)
 }
 
-/// Returns an authorizer that accepts any SPIFFE ID from the given trust domains.
+/// Returns an authorizer that accepts any SPIFFE ID from the given trust domains. With no
+/// entries, it rejects every peer.
 ///
-/// Pass bare trust-domain names, pathless SPIFFE IDs, or [`TrustDomain`] values.
-/// For intentional domain extraction or migration from a custom `TryInto<TrustDomain>`
-/// converter, see [`TrustDomainAllowList::new`].
-///
-/// If the iterator is empty, the resulting authorizer will authorize no trust domains
-/// (every peer is rejected).
+/// Pass bare trust-domain names, pathless SPIFFE IDs, or [`TrustDomain`] values; see
+/// [`TrustDomainEntry`].
 ///
 /// # Errors
 ///
@@ -518,7 +475,6 @@ where
 /// ```rust
 /// use spiffe_rustls::authorizer;
 ///
-/// // Pass string literals directly - trust_domains() will convert them
 /// let auth = authorizer::trust_domains([
 ///     "broker.example",
 ///     "spiffe://stockmarket.example",
@@ -814,12 +770,9 @@ mod tests {
 
     #[test]
     fn test_trust_domains_authorizer_rejects_invalid() {
-        // Use a string with invalid characters (uppercase and special chars not allowed)
-        // TrustDomain::new explicitly validates the format, so this should fail
         let result = TrustDomainAllowList::new(["Invalid@Trust#Domain"]);
         result.unwrap_err();
 
-        // Verify that valid trust domains are accepted
         let valid = TrustDomainAllowList::new(["example.org", "other.org"]).unwrap();
         let id1 = SpiffeId::new("spiffe://example.org/service").unwrap();
         let id2 = SpiffeId::new("spiffe://other.org/service").unwrap();
@@ -920,13 +873,11 @@ mod tests {
 
     #[test]
     fn test_any_authorizer_always_authorizes() {
-        // Verify that `Any` authorizer accepts all valid SPIFFE IDs regardless of trust domain
         let auth = any();
         let id1 = SpiffeId::new("spiffe://example.org/service").unwrap();
         let id2 = SpiffeId::new("spiffe://other.org/another").unwrap();
         let id3 = SpiffeId::new("spiffe://test.domain/path/to/resource").unwrap();
 
-        // Any authorizer should accept all SPIFFE IDs
         assert!(allows(&auth, &id1));
         assert!(allows(&auth, &id2));
         assert!(allows(&auth, &id3));

@@ -8,10 +8,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 
-/// A TLS acceptor that extracts peer SPIFFE identity from accepted connections.
+/// Accepts TLS connections and returns the client's SPIFFE ID with each stream.
 ///
-/// Wrapper around [`tokio_rustls::TlsAcceptor`] that automatically extracts
-/// the peer's SPIFFE ID from their certificate after a successful TLS handshake.
+/// Wraps [`tokio_rustls::TlsAcceptor`].
 ///
 /// # Example
 ///
@@ -26,7 +25,7 @@ use tokio_rustls::TlsAcceptor as TokioTlsAcceptor;
 /// # use tokio::sync::Semaphore;
 /// # use tokio::time::{sleep, timeout};
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// // Bounds startup; `X509Source::new()` waits with no timeout.
+/// // Bound startup if the Workload API is unavailable.
 /// let source = X509Source::builder()
 ///     .initial_sync_timeout(Duration::from_secs(30))
 ///     .build()
@@ -84,34 +83,24 @@ impl std::fmt::Debug for TlsAcceptor {
 }
 
 impl TlsAcceptor {
-    /// Creates a new `TlsAcceptor` from a `ServerConfig`.
+    /// Creates a `TlsAcceptor` from a `ServerConfig`.
     ///
-    /// Build `config` with [`spiffe-rustls`](https://docs.rs/spiffe-rustls)'s
-    /// `mtls_server`. This constructor accepts any rustls configuration, and
-    /// [`PeerIdentity`] only reports the URI SAN of the client certificate that the
-    /// configured verifier let through. With a verifier that is not from `spiffe-rustls`,
-    /// [`PeerIdentity::require_spiffe_id`] can return an ID that no trust-domain bundle
-    /// vouched for and no authorizer checked.
+    /// Build `config` with [`spiffe-rustls`](https://docs.rs/spiffe-rustls)'s `mtls_server`.
+    /// Any rustls configuration is accepted, but the [`PeerIdentity`] is only as trustworthy as
+    /// the configured verifier.
     pub fn new(config: Arc<ServerConfig>) -> Self {
         Self::from(config)
     }
 
-    /// Accepts a TLS connection over the given transport.
-    ///
-    /// `IO` is any `AsyncRead + AsyncWrite + Unpin` transport, such as a
-    /// `TcpStream`, a Unix socket or an in-memory duplex stream.
-    ///
-    /// After a successful TLS handshake, the peer's SPIFFE ID is extracted from
-    /// their certificate and returned along with the TLS stream.
-    ///
-    /// See [`PeerIdentity`] for post-handshake extraction outcomes.
+    /// Accepts a TLS connection over `stream`, such as a `TcpStream`, a Unix socket or an
+    /// in-memory duplex stream.
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// - rustls rejects the handshake ([`Error::Rustls`]).
-    /// - An I/O error occurs during the handshake ([`Error::Io`]).
-    /// - Peer identity extraction fails after a successful handshake ([`Error::CertParse`]).
+    /// - [`Error::Rustls`] if rustls fails the handshake.
+    /// - [`Error::Io`] if an I/O error occurs during the handshake.
+    /// - [`Error::CertParse`] if the SPIFFE ID can't be read after the handshake; see
+    ///   [`PeerIdentity`].
     pub async fn accept<IO>(&self, stream: IO) -> Result<(TlsStream<IO>, PeerIdentity), Error>
     where
         IO: AsyncRead + AsyncWrite + Unpin,
@@ -122,7 +111,6 @@ impl TlsAcceptor {
             .await
             .map_err(Error::from_handshake_io)?;
 
-        // Extract peer identity from the verified connection
         let (_io, server_conn) = tls_stream.get_ref();
         let peer_identity = extract_peer_identity_from_server(server_conn)?;
 

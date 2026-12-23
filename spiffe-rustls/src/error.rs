@@ -13,8 +13,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///
 /// The verifiers report a failure to rustls as a `rustls::Error`. A failure of the
 /// SPIFFE checks, or of this side, wraps this error in a `rustls::OtherError`. A
-/// path validation failure does not: it is reported with the rustls certificate
-/// error for it.
+/// path validation failure doesn't: it is the rustls certificate error for it.
 ///
 /// | Cause | `Error` variant | `rustls::Error` | Alert sent |
 /// | --- | --- | --- | --- |
@@ -28,14 +27,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | Path validation: an extended key usage does not allow the role | none | `InvalidCertificate` with `InvalidPurpose` or `InvalidPurposeContext { .. }` | `unsupported_certificate` |
 /// | Path validation: any other failure, such as a path longer than a `pathLenConstraint` allows | none | `InvalidCertificate(CertificateError::Other(_))` with a `rustls-webpki` payload | `certificate_unknown` |
 ///
-/// `CertificateError::Other` is the only certificate error that can carry this
-/// error. The `rustls::Error` variant and the alert of the three rows that carry
-/// this error are stable. The path validation rows show the current mapping with
-/// `rustls` 0.23 and `rustls-webpki`. They are not covered by the stability policy
-/// and can change with those crates. A certificate that fails more than one check
-/// is reported by one of them; which one is not specified. To read why a peer was
-/// rejected, downcast the payload. The example handles peer rejections only; a
-/// failure on this side arrives as `rustls::Error::Other(_)`, whose payload
+/// The `rustls::Error` variant and the alert of the first three rows, which carry this
+/// error, are stable. The path validation rows show the current mapping with `rustls` 0.23
+/// and `rustls-webpki`. They are not covered by the stability policy and can change with
+/// those crates. A certificate that fails more than one check is reported by one of them;
+/// which one is not specified.
+///
+/// To read why a peer was rejected, downcast the payload of `CertificateError::Other`, the
+/// only certificate error that can carry this error. The example handles only peer
+/// rejections: a failure on this side arrives as `rustls::Error::Other(_)`, whose payload
 /// downcasts the same way.
 ///
 /// ```
@@ -81,13 +81,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// follows the `rustls-webpki` version. It is not part of this crate's API.
 ///
 /// A client whose own material is unavailable, for example while its source has
-/// no SVID for it, fails before any verifier runs: it offers no signature schemes,
-/// so the server rejects its `ClientHello` with
-/// `rustls::Error::InvalidMessage(InvalidMessage::NoSignatureSchemes)`, and the
-/// client gets `rustls::Error::AlertReceived(AlertDescription::DecodeError)`.
-/// Neither carries this error. Read the cause from the [`TlsStatus`](crate::TlsStatus)
-/// that `build_with_status` returns, with `status.current().error()`. This is the
-/// current behavior with `rustls` 0.23; it is not covered by the stability policy.
+/// no SVID for it, fails before any verifier runs, and neither side's error carries this
+/// one. Read the cause from the [`TlsStatus`](crate::TlsStatus) that `build_with_status`
+/// returns, with `status.current().error()`. With `rustls` 0.23 the client offers no
+/// signature schemes, so the server rejects its `ClientHello` with
+/// `rustls::Error::InvalidMessage(InvalidMessage::NoSignatureSchemes)`, and the client gets
+/// `rustls::Error::AlertReceived(AlertDescription::DecodeError)`. That can change; it is
+/// not covered by the stability policy.
 ///
 /// With `spiffe-rustls-tokio`, the `rustls::Error` is the payload of its
 /// `Error::Rustls`.
@@ -104,16 +104,14 @@ pub enum Error {
 
     /// The current TLS material has no bundle for the peer's trust domain.
     ///
-    /// Either the `X509Source` has no bundle for it, or none of the bundle's
-    /// authorities can ever anchor a path: each one fails to parse, is not a CA
-    /// certificate, or has a `KeyUsage` without `keyCertSign`. A bundle whose
-    /// authorities are only outside their validity period is kept, and its
-    /// peers are rejected by path validation instead.
+    /// Either the `X509Source` has no bundle for it, or an empty one because it dropped it (see
+    /// [`TlsStatusSnapshot::last_rejection`](crate::TlsStatusSnapshot::last_rejection)), or none of
+    /// the bundle's authorities can ever anchor a path: each one fails to parse, is not a CA
+    /// certificate, or has a `KeyUsage` without `keyCertSign`. This side's own SVID is still
+    /// presented.
     ///
-    /// This is also the error for peers of a trust domain whose bundle the source
-    /// dropped (an SVID of that trust domain with an empty `bundle` in a Workload
-    /// API response), whether or not another trust domain still has a bundle. The
-    /// workload's own SVID is still presented.
+    /// A bundle whose authorities are only outside their validity period is kept, and its
+    /// peers are rejected by path validation instead.
     #[error(
         "x509 source has no bundle with an authority that can anchor a path for trust domain {0}"
     )]
@@ -163,11 +161,9 @@ pub enum Error {
     /// The authorizer rejected the SPIFFE ID from the peer's validated leaf
     /// certificate.
     ///
-    /// The `Display` text includes the peer SPIFFE ID and the authorizer's
-    /// reason. That text is what rustls reports for a rejected handshake, so the
-    /// reason is part of it rather than a separate `source()`, which would print it
-    /// twice in error chains. To handle the reason in code, match the variant and
-    /// read its `error` field.
+    /// The `Display` text includes the peer SPIFFE ID and the authorizer's reason, because
+    /// rustls reports only this text. The reason is not chained as `source()`, which would
+    /// print it twice. To handle it in code, read the `error` field.
     #[error("peer SPIFFE ID {spiffe_id} is not authorized: {error}")]
     #[non_exhaustive]
     UnauthorizedSpiffeId {
@@ -204,11 +200,9 @@ pub enum Error {
     MaterialUnavailable(#[source] Arc<Self>),
 
     /// An internal failure of this crate, not caused by the peer or the
-    /// configuration.
+    /// configuration, such as a lock poisoned by a panic in another thread.
     ///
-    /// Today the only cause is a verifier cache lock poisoned by a panic in
-    /// another thread. The payload is opaque; its `Display` text is for logs and
-    /// may change.
+    /// The payload is opaque; its `Display` text is for logs and may change.
     #[error("internal: {0}")]
     Internal(InternalError),
 
@@ -224,19 +218,16 @@ pub enum Error {
     /// `build()` fails, or, after a source update, every new handshake fails,
     /// including presenting this workload's own SVID.
     ///
-    /// An empty bundle for the workload's own trust domain, which the source holds
-    /// after dropping it, is not this error: the material still builds, each peer is rejected with
-    /// [`Error::NoBundle`], and the SVID is still presented.
+    /// If the source holds an empty bundle for the workload's own trust domain, because it
+    /// dropped it, the material still builds, and each peer without a usable bundle gets
+    /// [`Error::NoBundle`] instead.
     #[error("no trust domain bundle has an authority that can anchor a path")]
     NoUsableRootStores,
 
     /// No rustls crypto provider is available for the configuration.
     ///
-    /// A builder uses, in order, the provider passed to its `crypto_provider`
-    /// method, the process default (`rustls::crypto::CryptoProvider::get_default`),
-    /// then the provider of the single enabled `ring` or `aws-lc-rs` feature. This error
-    /// means none of them is available because neither backend feature is enabled.
-    /// With both enabled, the error is [`Error::AmbiguousCryptoProvider`].
+    /// Neither the builder nor the process default provides one, and neither backend feature
+    /// is enabled. See [Crypto provider](crate#crypto-provider).
     #[error(
         "no rustls crypto provider: pass one to the builder with `crypto_provider(...)`, \
          install a process default, or enable the `ring` or `aws-lc-rs` feature"
@@ -247,9 +238,8 @@ pub enum Error {
     /// provider.
     ///
     /// Feature unification usually causes this: another crate in the dependency
-    /// graph enables the backend the application did not choose. `spiffe-rustls`
-    /// does not pick one. Pass a provider with the builder's `crypto_provider`
-    /// method, or install a process default with
+    /// graph enables the backend the application did not choose. Pass a provider with the
+    /// builder's `crypto_provider` method, or install a process default with
     /// `rustls::crypto::CryptoProvider::install_default` at startup.
     #[error(
         "both the `ring` and `aws-lc-rs` crypto backends are compiled in, usually through \
@@ -300,9 +290,8 @@ pub enum AuthorizerConfigError {
 
 /// Why an [`Authorizer`](crate::Authorizer) rejected a peer.
 ///
-/// The reason is a human-readable explanation. It is reported in
-/// [`Error::UnauthorizedSpiffeId`], in the rustls handshake error and in logs,
-/// so it must not contain secrets or key material.
+/// The reason is reported in [`Error::UnauthorizedSpiffeId`], in the rustls handshake error
+/// and in logs, so it must not contain secrets or key material.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{reason}")]
 #[non_exhaustive]
@@ -326,9 +315,8 @@ impl AuthorizationError {
 
 /// Writes an error's message followed by its direct cause, if it has one.
 ///
-/// `Error` variants use this to keep their `Display` text complete without
-/// chaining the payload as `source()`: rustls reports only the `Display` text of
-/// a rejection, and its own error type has no `source()`.
+/// `Error` variants use this instead of chaining the payload as `source()`: rustls reports
+/// only the `Display` text of a rejection, and its own error type has no `source()`.
 struct WithCause<'a>(&'a dyn StdError);
 
 impl fmt::Display for WithCause<'_> {
@@ -401,9 +389,8 @@ impl StdError for CryptoProviderError {
 
 /// An internal failure of `spiffe-rustls`.
 ///
-/// Carried by [`Error::Internal`]. The `Display` text says what failed, for
-/// example which lock a panic in another thread poisoned, and may change. There
-/// is no [`source()`](StdError::source).
+/// Carried by [`Error::Internal`]. The `Display` text says what failed and may change.
+/// There is no [`source()`](StdError::source).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct InternalError {
@@ -678,10 +665,9 @@ impl fmt::Display for InvalidSpiffeIdError {
     }
 }
 
-// The conversion error is held behind an `Arc` and only read through
-// `Display` and `source()`, so a panic cannot leave it observably broken. This
-// keeps `InvalidSpiffeIdError` and `AuthorizerConfigError` unwind safe, as they
-// were in 0.11, the same way `anyhow::Error` does.
+// The conversion error is only read through `Display` and `source()`, so a panic cannot
+// leave it observably broken. This keeps `InvalidSpiffeIdError` and
+// `AuthorizerConfigError` unwind safe, as `anyhow::Error` is.
 impl std::panic::UnwindSafe for InvalidSpiffeIdError {}
 impl std::panic::RefUnwindSafe for InvalidSpiffeIdError {}
 

@@ -15,39 +15,28 @@ use tokio_rustls::TlsConnector;
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
-    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    // Uses SPIFFE_ENDPOINT_SOCKET. Bound startup if the Workload API is unavailable.
     let source = X509Source::builder()
         .initial_sync_timeout(Duration::from_secs(30))
         .build()
         .await?;
 
-    // Example 1: Authorization by exact SPIFFE IDs
-    // Only accept connections to servers with these specific SPIFFE IDs.
-    // Pass string literals directly - exact() will convert them.
+    // Accept only these servers.
     let allowed_server_ids = [
         "spiffe://example.org/myservice",
         "spiffe://example.org/myservice2",
     ];
 
-    // Example 2: Trust Domain Policy (defense-in-depth)
-    // Restrict which trust domains are accepted, even if the Workload API
-    // provides bundles for multiple trust domains (federation scenario).
-    // This is a defense-in-depth mechanism - the primary trust comes from
-    // the bundle set, but this policy adds an additional restriction.
-    // In a federation scenario, you might also allow
-    // "broker.example" and "stockmarket.example".
+    // Verify servers only against this trust domain's bundle, even if the source has
+    // others. With federation, list each trust domain you accept.
     let trust_domain_policy = TrustDomainPolicy::allow_list(["example.org"])?;
 
-    // Build rustls client config with:
-    // - Authorization: only accept servers with the specified SPIFFE IDs
-    // - Trust Domain Policy: only trust certificates from the allowed trust domains
     let client_cfg = mtls_client(source.clone(), authorizer::exact(allowed_server_ids)?)
         .trust_domain_policy(trust_domain_policy)
         .build()?;
     let connector = TlsConnector::from(Arc::new(client_cfg));
 
-    // rustls requires a ServerName even though we authenticate via SPIFFE ID.
+    // Sent as SNI only: the server is identified by its SPIFFE ID, not by this name.
     let server_name = rustls::pki_types::ServerName::try_from("example.org")?;
 
     // Bounds the TCP connection and the handshake.
@@ -71,8 +60,8 @@ async fn main() -> anyhow::Result<()> {
     let msg = msg.trim_end();
     println!("client received: {msg}");
 
-    // Waits up to the builder's shutdown_timeout (30 s by default), then requests
-    // an abort and keeps waiting for the background task to finish.
+    // Graceful for up to 30 seconds by default (`shutdown_timeout`), then aborts the
+    // source's task and waits for it to end.
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }

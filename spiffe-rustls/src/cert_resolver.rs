@@ -37,17 +37,16 @@ impl ResolverSettings {
 /// Builds a [`SpiffeServerCertResolver`] for a [`rustls::ServerConfig`] you build yourself.
 ///
 /// Create it with [`crate::server_cert_resolver`]. The resolver is the one
-/// [`crate::mtls_server`] and [`crate::tls_server`] install, with the same SVID
-/// selection, rotation and source lifecycle. It presents the server's own SVID; to
-/// authenticate clients, install a verifier from [`crate::client_cert_verifier`] in
-/// the same configuration.
+/// [`crate::mtls_server`] and [`crate::tls_server`] install, with the same defaults. It
+/// presents the server's own SVID; to authenticate clients, install a verifier from
+/// [`crate::client_cert_verifier`] in the same configuration.
 ///
 /// # Your configuration
 ///
-/// * Build the configuration with the same crypto provider as the resolver. The
-///   resolver loads the SVID private key with its provider.
+/// * Build the configuration with the same crypto provider as the resolver, which loads the
+///   SVID private key with it.
 /// * Disable session resumption with [`crate::disable_server_resumption`] when the
-///   configuration also verifies clients. A resumed handshake runs no verifier.
+///   configuration also verifies clients: a resumed handshake runs no verifier.
 ///
 /// # Examples
 ///
@@ -85,20 +84,19 @@ impl std::fmt::Debug for ServerCertResolverBuilder {
 }
 
 impl ServerCertResolverBuilder {
-    /// Creates a builder from an `X509Source`.
-    ///
-    /// Equivalent to [`crate::server_cert_resolver`].
+    /// Creates a builder. Equivalent to [`crate::server_cert_resolver`].
     pub fn new(source: X509Source) -> Self {
         Self {
             settings: ResolverSettings::new(source),
         }
     }
 
-    /// Sets behavior after terminal source or watcher closure.
+    /// Sets what the resolver does once the source has closed or the material watcher has
+    /// stopped.
     ///
-    /// Defaults to [`TerminalSourcePolicy::FailClosed`]: after the source is shut
-    /// down or fails permanently, the resolver presents no certificate. Pass
-    /// [`TerminalSourcePolicy::RetainFinal`] to keep presenting the final SVID.
+    /// Defaults to [`TerminalSourcePolicy::FailClosed`]: it presents no certificate. For what
+    /// [`TerminalSourcePolicy::RetainFinal`] keeps in use, and until when, see
+    /// [`TerminalSourcePolicy`].
     #[must_use]
     pub const fn terminal_source_policy(mut self, policy: TerminalSourcePolicy) -> Self {
         self.settings.terminal_source_policy = policy;
@@ -107,11 +105,8 @@ impl ServerCertResolverBuilder {
 
     /// Sets the rustls crypto provider the resolver uses.
     ///
-    /// The provider loads every SVID private key, including rotated ones. Without
-    /// this setting, `build()` uses the process default
-    /// ([`CryptoProvider::get_default`]), then the provider of the single enabled `ring`
-    /// or `aws-lc-rs` feature, used for this resolver only. `spiffe-rustls` never
-    /// installs a process default.
+    /// It loads every SVID private key, including rotated ones. Without this setting, `build()`
+    /// chooses one as described in [Crypto provider](crate#crypto-provider).
     #[must_use]
     pub fn crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
         self.settings.crypto_provider = Some(provider);
@@ -125,25 +120,23 @@ impl ServerCertResolverBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if no crypto provider is available
-    /// ([`crate::Error::NoCryptoProvider`], or [`crate::Error::AmbiguousCryptoProvider`] with both
-    /// backend features enabled), if no Tokio runtime is current, or if
-    /// the source has no usable X.509 SVID and bundles, including an SVID key the
-    /// provider cannot load ([`crate::Error::CertifiedKey`]).
+    /// Returns the errors of [`crate::ClientConfigBuilder::build`], except
+    /// [`crate::Error::CryptoProvider`].
     ///
     /// # Runtime
     ///
-    /// The material watcher runs on the Tokio runtime that is current when `build`
-    /// is called; see [`crate::ServerConfigBuilder::build`].
+    /// The Tokio runtime that is current when `build` is called must outlive the resolver, but
+    /// it doesn't have to be driven; see
+    /// [`ClientConfigBuilder::build`](crate::ClientConfigBuilder::build).
     pub fn build(self) -> Result<Arc<SpiffeServerCertResolver>> {
         self.build_with_status().map(|(resolver, _)| resolver)
     }
 
-    /// Builds the resolver and a material and refresh status subscription.
+    /// Builds the resolver and a [`TlsStatus`], which reports whether TLS material is
+    /// available, why not, and whether refresh continues.
     ///
-    /// The status holds a handle to the source: while it is alive, dropping the
-    /// resolver and every other source handle doesn't stop the source. See
-    /// [`TlsStatus`](crate::TlsStatus#lifetime).
+    /// The status holds a handle to the source, so drop it together with the resolver; see
+    /// [its lifetime](TlsStatus#lifetime).
     ///
     /// # Errors
     ///
@@ -163,16 +156,16 @@ impl ServerCertResolverBuilder {
 /// Builds a [`SpiffeClientCertResolver`] for a [`rustls::ClientConfig`] you build yourself.
 ///
 /// Create it with [`crate::client_cert_resolver`]. The resolver is the one
-/// [`crate::mtls_client`] installs, with the same SVID selection, rotation and
-/// source lifecycle. It presents the client's own SVID; to authenticate the server,
-/// install a verifier from [`crate::server_cert_verifier`] in the same configuration.
+/// [`crate::mtls_client`] installs, with the same defaults. It presents the client's own
+/// SVID; to authenticate the server, install a verifier from [`crate::server_cert_verifier`]
+/// in the same configuration.
 ///
 /// # Your configuration
 ///
-/// * Build the configuration with the same crypto provider as the resolver. The
-///   resolver loads the SVID private key with its provider.
-/// * Disable session resumption with [`crate::disable_client_resumption`]. A
-///   resumed handshake runs no verifier.
+/// * Build the configuration with the same crypto provider as the resolver, which loads the
+///   SVID private key with it.
+/// * Disable session resumption with [`crate::disable_client_resumption`]: a resumed
+///   handshake runs no verifier.
 ///
 /// # Examples
 ///
@@ -211,20 +204,19 @@ impl std::fmt::Debug for ClientCertResolverBuilder {
 }
 
 impl ClientCertResolverBuilder {
-    /// Creates a builder from an `X509Source`.
-    ///
-    /// Equivalent to [`crate::client_cert_resolver`].
+    /// Creates a builder. Equivalent to [`crate::client_cert_resolver`].
     pub fn new(source: X509Source) -> Self {
         Self {
             settings: ResolverSettings::new(source),
         }
     }
 
-    /// Sets behavior after terminal source or watcher closure.
+    /// Sets what the resolver does once the source has closed or the material watcher has
+    /// stopped.
     ///
-    /// Defaults to [`TerminalSourcePolicy::FailClosed`]: after the source is shut
-    /// down or fails permanently, the resolver presents no certificate. Pass
-    /// [`TerminalSourcePolicy::RetainFinal`] to keep presenting the final SVID.
+    /// Defaults to [`TerminalSourcePolicy::FailClosed`]: it presents no certificate. For what
+    /// [`TerminalSourcePolicy::RetainFinal`] keeps in use, and until when, see
+    /// [`TerminalSourcePolicy`].
     #[must_use]
     pub const fn terminal_source_policy(mut self, policy: TerminalSourcePolicy) -> Self {
         self.settings.terminal_source_policy = policy;
@@ -242,6 +234,8 @@ impl ClientCertResolverBuilder {
 
     /// Builds the resolver.
     ///
+    /// For its lifetime and runtime requirements, see [`ServerCertResolverBuilder::build`].
+    ///
     /// # Errors
     ///
     /// Returns the same errors as [`ServerCertResolverBuilder::build`].
@@ -249,15 +243,15 @@ impl ClientCertResolverBuilder {
         self.build_with_status().map(|(resolver, _)| resolver)
     }
 
-    /// Builds the resolver and a material and refresh status subscription.
+    /// Builds the resolver and a [`TlsStatus`], which reports whether TLS material is
+    /// available, why not, and whether refresh continues.
     ///
-    /// The status holds a handle to the source: while it is alive, dropping the
-    /// resolver and every other source handle doesn't stop the source. See
-    /// [`TlsStatus`](crate::TlsStatus#lifetime).
+    /// The status holds a handle to the source, so drop it together with the resolver; see
+    /// [its lifetime](TlsStatus#lifetime).
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`ServerCertResolverBuilder::build`].
+    /// Returns the same errors as [`Self::build`].
     pub fn build_with_status(self) -> Result<(Arc<SpiffeClientCertResolver>, TlsStatus)> {
         let ResolverSettings {
             source,

@@ -676,8 +676,8 @@ fn handshake_to(
     crate::crypto::install_test_default();
     let crypto = Arc::clone(CryptoProvider::get_default().unwrap());
     let trusted = material(anchors, "example.org");
-    // Trust the root too so the other, valid peer remains independent of the
-    // constrained peer's explicit issuer-anchor control.
+    // Trust the root too, so that only the constrained peer depends on the restricted
+    // issuer anchor.
     let mut anchors_with_root = anchors.to_vec();
     anchors_with_root.push(fixture!("root"));
     let other_trusted = material(&anchors_with_root, "example.org");
@@ -959,8 +959,7 @@ fn tls13_peer_authentication() {
     handshake_matrix(&rustls::version::TLS13);
 }
 
-// The dependency feature is explicitly enabled in the TLS 1.2 validation lane.
-// Using ALL_VERSIONS avoids exposing a new crate feature just for tests.
+// `ALL_VERSIONS` avoids a crate feature that only tests would need.
 #[test]
 fn tls12_peer_authentication_when_supported() {
     if let Some(version) = rustls::ALL_VERSIONS

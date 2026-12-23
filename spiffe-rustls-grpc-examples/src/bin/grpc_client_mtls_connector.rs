@@ -38,8 +38,7 @@ use helloworld::HelloRequest;
 #[expect(clippy::print_stdout, clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
-    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    // Uses SPIFFE_ENDPOINT_SOCKET. Bound startup if the Workload API is unavailable.
     let source = X509Source::builder()
         .initial_sync_timeout(Duration::from_secs(30))
         .build()
@@ -57,9 +56,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .build()?;
     let connector = TlsConnector::new(Arc::new(client_cfg));
 
-    // tonic calls the connector for each new connection. The server is
-    // authenticated by its SPIFFE ID, so the TLS server name only has to be
-    // valid: an IP address or a name its certificate doesn't list works.
+    // tonic calls the connector for each new connection. The server is identified by its
+    // SPIFFE ID, so the TLS server name only has to be valid.
     let connect = tower::service_fn(move |uri: Uri| {
         let connector = connector.clone();
         async move {
@@ -71,9 +69,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    // The scheme is `http` because the connector, not tonic, runs TLS. With one
-    // of tonic's own TLS features enabled, an `https` URI makes tonic expect a
-    // TLS configuration of its own.
+    // `http`, because the connector runs TLS, not tonic. With one of tonic's own TLS
+    // features enabled, an `https` URI makes tonic expect a TLS configuration of its own.
     //
     // `connect_timeout` applies to the connector, so it bounds each TCP connection
     // and handshake, reconnects included.
@@ -90,8 +87,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resp = tokio::time::timeout(Duration::from_secs(10), client.say_hello(req)).await??;
     println!("{}", resp.into_inner().message);
 
-    // Waits up to the builder's shutdown_timeout (30 s by default), then requests
-    // an abort and keeps waiting for the background task to finish.
+    // Graceful for up to 30 seconds by default (`shutdown_timeout`), then aborts the
+    // source's task and waits for it to end.
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }

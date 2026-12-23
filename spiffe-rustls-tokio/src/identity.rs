@@ -6,28 +6,25 @@ use rustls::server::ServerConnection;
 use spiffe::cert::error::CertificateError as CE;
 use spiffe::SpiffeId;
 
-/// SPIFFE ID extracted from the leaf certificate after a successful TLS handshake.
+/// The peer's SPIFFE ID, read from its leaf certificate after a TLS handshake.
 ///
-/// Extraction uses the certificate accepted by the configured TLS verifier.
-/// With the SPIFFE mTLS verifiers, the handshake enforces the peer identity
-/// requirements. With other TLS configurations, extraction has these outcomes.
+/// Reading it verifies nothing: the ID is only as trustworthy as the verifier of the rustls
+/// configuration. With one that is not from `spiffe-rustls`, it can be an ID that no
+/// trust-domain bundle vouched for and no authorizer checked.
 ///
-/// - `Some` when the leaf has a single URI SAN that parses as a SPIFFE ID.
-/// - `None` when there is no peer certificate, or the leaf carries no SPIFFE ID:
+/// - The ID is present when the leaf has a single URI SAN that parses as a SPIFFE ID, which
+///   the `spiffe-rustls` verifiers require.
+/// - It is absent when there is no peer certificate, or the leaf carries no SPIFFE ID:
 ///   it has no SAN extension, or its SANs contain no SPIFFE URI.
-/// - [`Error::CertParse`] when the leaf cannot be parsed, has multiple URI SAN
-///   entries, or otherwise fails identity parsing.
-///
-/// Extraction alone performs no additional certificate trust or authorization
-/// checks. Use [`Self::spiffe_id`] or [`Self::require_spiffe_id`] to access the result.
+/// - Otherwise, for example when the leaf cannot be parsed or has several URI SAN entries,
+///   the acceptor or connector returns [`Error::CertParse`].
 #[derive(Debug, Clone)]
 pub struct PeerIdentity {
-    /// The SPIFFE ID extracted from the peer's certificate, if present.
     spiffe_id: Option<SpiffeId>,
 }
 
 impl PeerIdentity {
-    /// Creates a new `PeerIdentity` with the given SPIFFE ID.
+    /// Creates a `PeerIdentity` with the given SPIFFE ID, for example in a test.
     pub const fn new(spiffe_id: Option<SpiffeId>) -> Self {
         Self { spiffe_id }
     }
@@ -37,16 +34,12 @@ impl PeerIdentity {
         self.spiffe_id.as_ref()
     }
 
-    /// Returns the peer's SPIFFE ID, or [`Error::MissingSpiffeId`] if absent.
-    ///
-    /// Use this for a fail-closed alternative to [`spiffe_id`](Self::spiffe_id)
-    /// when the caller requires a SPIFFE ID. Authentication depends on the
-    /// configured TLS verifier.
+    /// Returns the peer's SPIFFE ID, or an error if it is absent, to fail closed when a SPIFFE
+    /// ID is required.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingSpiffeId`] when no SPIFFE ID was extracted from the
-    /// peer certificate.
+    /// Returns [`Error::MissingSpiffeId`] when the peer has no SPIFFE ID.
     pub fn require_spiffe_id(&self) -> Result<&SpiffeId, Error> {
         self.spiffe_id.as_ref().ok_or(Error::MissingSpiffeId)
     }
@@ -76,17 +69,13 @@ fn extract_peer_identity_impl(
     peer_certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
 ) -> Result<PeerIdentity, Error> {
     let Some([leaf_cert, ..]) = peer_certs else {
-        // No peer certificates - return identity with None
-        // This is invalid per SPIFFE X.509-SVID spec for mTLS, but we return None
-        // rather than error to allow graceful handling. In SPIFFE-compliant
-        // configurations using spiffe-rustls verifiers, this case should be
-        // unreachable as verifiers require peer certificates for mTLS.
+        // For example with a server that requests no client certificate. The `spiffe-rustls`
+        // mTLS verifiers require one.
         return Ok(PeerIdentity::new(None));
     };
 
-    // A leaf without a SPIFFE ID, with or without a SAN extension, has no
-    // identity. Malformed leaves and several URI SANs stay errors. The
-    // spiffe-rustls verifiers reject all of these before the handshake ends.
+    // Malformed leaves and several URI SANs stay errors. The `spiffe-rustls` verifiers
+    // reject them, and leaves without a SPIFFE ID, before the handshake ends.
     match spiffe::cert::spiffe_id_from_der(leaf_cert.as_ref()) {
         Ok(spiffe_id) => Ok(PeerIdentity::new(Some(spiffe_id))),
         Err(CE::MissingSpiffeId) => Ok(PeerIdentity::new(None)),

@@ -174,8 +174,7 @@ async fn accept_loop(
 #[expect(clippy::print_stderr, reason = "example")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Env-driven Workload API connection (SPIFFE_ENDPOINT_SOCKET). Fails after 30
-    // seconds without an SVID; `X509Source::new()` waits without a bound.
+    // Uses SPIFFE_ENDPOINT_SOCKET. Bound startup if the Workload API is unavailable.
     let source = X509Source::builder()
         .initial_sync_timeout(Duration::from_secs(30))
         .build()
@@ -210,8 +209,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     accept.abort();
-    // Waits up to the builder's shutdown_timeout (30 s by default), then requests
-    // an abort and keeps waiting for the background task to finish.
+    // Graceful for up to 30 seconds by default (`shutdown_timeout`), then aborts the
+    // source's task and waits for it to end.
     if let Err(e) = source.shutdown().await {
         eprintln!("X.509 source shutdown: {e}");
     }
