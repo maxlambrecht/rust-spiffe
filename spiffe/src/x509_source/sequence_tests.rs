@@ -11,32 +11,26 @@
 //!
 //! The cases and the seed are fixed, so a failure repeats on every run. On failure, the test
 //! prints a reduced sequence that can be copied into a regression test, next to the ones at the
-//! end of this file. To try other sequences, change `SEED`.
+//! end of this file. To try other sequences, change `SEED` in `sequence_test_support.rs`.
 
 use super::tests::generated_svid;
 use super::*;
-use crate::workload_api::pb::workload::{X509svid, X509svidRequest, X509svidResponse};
-use crate::workload_api::startup_test_support::duplex_transport;
+use crate::workload_api::pb::workload::{X509svid, X509svidResponse};
+use crate::workload_api::sequence_test_support::{
+    check_random, run_paused, Agent, Backoff, Failure, INITIAL_SYNC_TIMEOUT, MAX_BACKOFF,
+    MIN_BACKOFF,
+};
 use crate::X509Source;
 use proptest::prelude::*;
 use proptest::sample::select;
-use proptest::test_runner::{RngSeed, TestCaseResult, TestError, TestRunner};
+use proptest::test_runner::TestCaseResult;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
-use tokio::sync::{mpsc, oneshot, OnceCell};
 use tonic::Status;
 use Edit::{AddSvid, Cert, Key, Name, RemoveBundle, RemoveSvid, Reverse, RotateSvid, SetBundle};
 use Event::{Close, Disconnect, Respond};
 use Failure::{Denied, InvalidArgument, NoIdentity, Unavailable, Unimplemented};
 use Field::{Empty, Good, Malformed};
-
-const CASES: u32 = 2_000;
-const SEED: u64 = 1;
-
-const MIN_BACKOFF: Duration = Duration::from_millis(200);
-const MAX_BACKOFF: Duration = Duration::from_secs(10);
-/// Ends the test of a source that never accepts the first response. The clock is paused.
-const INITIAL_SYNC_TIMEOUT: Duration = Duration::from_secs(300);
 
 const A: &str = "spiffe://example.org/a";
 const B: &str = "spiffe://example.org/b";
@@ -86,15 +80,6 @@ enum Event {
     /// The application closes the source. The events after it arrive as if the supervisor had
     /// received them just before.
     Close,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Failure {
-    Denied,
-    NoIdentity,
-    Unavailable,
-    InvalidArgument,
-    Unimplemented,
 }
 
 /// A change to a response. The index of an SVID wraps around.
@@ -255,8 +240,7 @@ struct Model {
     rejections: u64,
     /// Whether the source gave up the open stream.
     reconnects: bool,
-    /// The waits before each attempt since a stream last applied an update.
-    waits: Vec<Duration>,
+    backoff: Backoff,
 }
 
 impl Model {
@@ -273,7 +257,7 @@ impl Model {
             // then decides the next default is only what the source does today.
             if changed {
                 self.held = material.clone();
-                self.waits.clear();
+                self.backoff.reset();
             }
             changed
         } else {
@@ -350,20 +334,6 @@ impl Model {
         }
     }
 
-    /// The first wait is the minimum. Then they grow exponentially: over two attempts at least
-    /// by half, whatever the jitter, until they are near the maximum.
-    fn wait(&mut self, wait: Duration) -> TestCaseResult {
-        let timer = Duration::from_millis(2);
-        let range = match *self.waits {
-            [] => MIN_BACKOFF..=MIN_BACKOFF + timer,
-            [_] => MIN_BACKOFF..=MAX_BACKOFF + timer,
-            [.., before, _] => (before * 3 / 2).min(MAX_BACKOFF * 9 / 10)..=MAX_BACKOFF + timer,
-        };
-        prop_assert!(range.contains(&wait), "waited {wait:?}, not {range:?}");
-        self.waits.push(wait);
-        Ok(())
-    }
-
     fn check(&self, source: &X509Source, notified: u64) -> TestCaseResult {
         let state = source.state();
         let material = state.context().ok().map(|context| Material {
@@ -413,94 +383,8 @@ fn bundle_id(
     )
 }
 
-type Message = Result<X509svidResponse, Status>;
-
-/// The Workload API, as the source's transport sees it.
-struct Agent {
-    /// One for each attempt to open a stream, waiting for the answer.
-    attempts: mpsc::UnboundedReceiver<oneshot::Sender<Answer>>,
-    stream: Option<mpsc::UnboundedSender<Message>>,
-}
-type Answer = Result<mpsc::UnboundedReceiver<Message>, Status>;
-
-impl Agent {
-    fn start() -> (ClientFactory, Self) {
-        let (attempt, attempts) = mpsc::unbounded_channel();
-        let (incoming, connect) = duplex_transport();
-        // One connection for all attempts, which makes the test much faster.
-        let connection = Arc::new(OnceCell::new());
-        let factory: ClientFactory = Arc::new(move || {
-            let (connection, connect) = (Arc::clone(&connection), connect());
-            Box::pin(async move { connection.get_or_try_init(|| connect).await.cloned() })
-        });
-        let service = tower::service_fn(move |request| {
-            let attempt = attempt.clone();
-            async move {
-                let handler = tower::service_fn(move |_: tonic::Request<X509svidRequest>| {
-                    let (answer, answered) = oneshot::channel();
-                    attempt.send(answer).unwrap();
-                    async move {
-                        let mut messages: mpsc::UnboundedReceiver<Message> =
-                            answered.await.unwrap()?;
-                        let stream = futures::stream::poll_fn(move |cx| messages.poll_recv(cx));
-                        Ok(tonic::Response::new(stream))
-                    }
-                });
-                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-                Ok::<_, std::convert::Infallible>(grpc.server_streaming(handler, request).await)
-            }
-        });
-        let server = tonic::transport::Server::builder().serve_with_incoming(service, incoming);
-        tokio::spawn(server);
-        let agent = Self {
-            attempts,
-            stream: None,
-        };
-        (factory, agent)
-    }
-
-    /// Refuses the next attempt, or opens a stream.
-    async fn answer(&mut self, refusal: Option<Failure>) -> Instant {
-        let attempt = tokio::time::timeout(MAX_BACKOFF * 2, self.attempts.recv()).await;
-        let answer = attempt.expect("an attempt to connect").unwrap();
-        let (sender, messages) = mpsc::unbounded_channel();
-        self.stream = Some(sender);
-        let refusal = refusal.map(Failure::status);
-        answer.send(refusal.map_or(Ok(messages), Err)).unwrap();
-        Instant::now()
-    }
-
-    /// Sends the message, or ends the stream, and lets the source process it: the clock moves
-    /// only when nothing else can run.
-    async fn send(&mut self, message: Option<Message>) {
-        let stream = self.stream.take().unwrap();
-        let open = matches!(message, Some(Ok(_)));
-        if let Some(message) = message {
-            stream.send(message).unwrap();
-        }
-        self.stream = open.then_some(stream);
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-}
-
-impl Failure {
-    fn status(self) -> Status {
-        match self {
-            Denied => Status::permission_denied("denied"),
-            NoIdentity => Status::permission_denied("no identity issued"),
-            Unavailable => Status::unavailable("down"),
-            InvalidArgument => Status::invalid_argument("invalid"),
-            Unimplemented => Status::unimplemented("unknown"),
-        }
-    }
-}
-
 fn check(sequence: &Sequence) -> TestCaseResult {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()?
-        .block_on(run(sequence))
+    run_paused(run(sequence))
 }
 
 async fn run(sequence: &Sequence) -> TestCaseResult {
@@ -562,7 +446,7 @@ async fn run(sequence: &Sequence) -> TestCaseResult {
             if std::mem::take(&mut model.reconnects) {
                 for refusal in refused.iter().copied().map(Some).chain([None]) {
                     let attempted_at = agent.answer(refusal).await;
-                    model.wait(attempted_at - failed_at)?;
+                    model.backoff.wait(attempted_at - failed_at)?;
                     failed_at = attempted_at;
                 }
             }
@@ -573,7 +457,7 @@ async fn run(sequence: &Sequence) -> TestCaseResult {
 }
 
 /// Delivers a message as if the supervisor had received it just before the source closed.
-async fn deliver_late(source: &X509Source, message: Option<Message>) {
+async fn deliver_late(source: &X509Source, message: Option<Result<X509svidResponse, Status>>) {
     let update = message.map(|message| match message {
         Ok(response) => WorkloadApiClient::parse_x509_context_update(response),
         Err(status) => Err(WorkloadApiError::from_status(status).into()),
@@ -650,21 +534,7 @@ fn sequence() -> impl Strategy<Value = Sequence> {
 
 #[test]
 fn the_source_matches_its_documentation_after_any_sequence() {
-    let config = ProptestConfig {
-        cases: CASES,
-        rng_seed: RngSeed::Fixed(SEED),
-        // The seed is fixed, and the tests below keep the sequences worth keeping.
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    };
-    match TestRunner::new(config).run(&sequence(), |sequence| check(&sequence)) {
-        Ok(()) => {}
-        Err(TestError::Fail(reason, sequence)) => {
-            let code = format!("{sequence:?}").replace('[', "vec![");
-            panic!("{reason}\nseed: {SEED}\nas a test: check(&{code}).unwrap();");
-        }
-        Err(error) => panic!("{error}"),
-    }
+    check_random(&sequence(), check);
 }
 
 /// Runs `events` after a first response with an SVID in each of two trust domains, and the

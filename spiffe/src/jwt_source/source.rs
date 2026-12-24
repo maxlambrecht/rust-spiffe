@@ -3214,3 +3214,7 @@ mod startup_tests {
 #[cfg(test)]
 #[path = "shutdown_release_tests.rs"]
 mod shutdown_release_tests;
+
+#[cfg(test)]
+#[path = "sequence_tests.rs"]
+mod sequence_tests;
