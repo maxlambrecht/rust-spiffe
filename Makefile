@@ -17,6 +17,11 @@ LOCKED := --locked
 
 MSRV ?= 1.88.0
 
+# Clippy lints change with every Rust release, and the workspace denies warnings,
+# so CI pins this version instead of following stable. To update, raise it and fix
+# what the new clippy reports in the same PR.
+CLIPPY_TOOLCHAIN := 1.100.1
+
 SPIFFE_MANIFEST        := spiffe/Cargo.toml
 SPIFFE_RUSTLS_MANIFEST := spiffe-rustls/Cargo.toml
 SPIFFE_RUSTLS_TOKIO_MANIFEST := spiffe-rustls-tokio/Cargo.toml
@@ -36,7 +41,7 @@ NO_FEATURES_LANE := @none
 .PHONY: \
   help clean \
   fmt fmt-check lock-check \
-  lint build test check all \
+  clippy-env lint build test check all \
   doc-test doc-check doc-links doc-examples doc-examples-published doc-examples-lock \
   ci \
   integration-tests \
@@ -356,7 +361,17 @@ check: fmt-check lint build
 
 all: check test doc-test examples
 
+# For the CI lint job: `make -s clippy-env >> "$GITHUB_ENV"`.
+clippy-env:
+	@echo "CLIPPY_TOOLCHAIN=$(CLIPPY_TOOLCHAIN)"
+
 lint: fmt-check
+	@# Only a note: the local Clippy still runs. `cargo clippy --version` omits the
+	@# patch release, so compare the one from `cargo --version`.
+	@local=$$($(CARGO) clippy --version >/dev/null 2>&1 && $(CARGO) --version | cut -d' ' -f2); \
+	if [ -n "$$local" ] && [ "$$local" != "$(CLIPPY_TOOLCHAIN)" ]; then \
+		echo "note: local Clippy is from Rust $$local, CI uses $(CLIPPY_TOOLCHAIN). With rustup: RUSTUP_TOOLCHAIN=$(CLIPPY_TOOLCHAIN) make lint"; \
+	fi
 	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: clippy (lint lanes),clippy,$(SPIFFE_LINT_FEATURES))
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: clippy (dev lanes),clippy,$(SPIRE_API_DEV_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: clippy (lint lanes),clippy,$(RUSTLS_LINT_FEATURES))
