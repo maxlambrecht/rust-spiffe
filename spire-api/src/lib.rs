@@ -54,6 +54,7 @@
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![forbid(unsafe_code)]
 #![cfg_attr(
     test,
     allow(unused_crate_dependencies, reason = "used in the integration tests")

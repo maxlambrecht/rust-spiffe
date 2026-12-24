@@ -40,6 +40,7 @@
 
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![forbid(unsafe_code)]
 #![expect(clippy::multiple_crate_versions, reason = "transitive")]
 #![cfg_attr(
     test,
