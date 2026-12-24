@@ -157,6 +157,8 @@
 #![cfg_attr(not(feature = "broker-api"), doc = crate::doc_links::docs_rs_link!("`broker_api`", "broker_api/index.html"))]
 // Feature labels on docs.rs (`--cfg docsrs` comes from the manifest).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// Not under `cfg(test)`: a unit test changes the environment, which needs `unsafe`.
+#![cfg_attr(not(test), forbid(unsafe_code))]
 // For example, `log` is unused when `tracing` is also enabled, and `tokio-util` without
 // `x509-source` or `jwt-source`. `tokio-util` stays a direct dependency to set the 0.7.5
 // floor that tonic needs but does not declare.
