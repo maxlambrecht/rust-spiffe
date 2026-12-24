@@ -10,6 +10,7 @@ description = "Loom protocol models of rust-spiffe concurrency invariants (not p
 # Keeps this crate out of the rust-spiffe workspace, its Cargo.lock and its
 # cargo-deny scope.
 [workspace]
+resolver = "3"
 
 [dependencies]
 # Pinned with the committed Cargo.lock. generator is held at 0.8.11 because
