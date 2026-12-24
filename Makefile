@@ -48,7 +48,7 @@ NO_FEATURES_LANE := @none
   coverage \
   msrv \
   examples \
-  audit deny release-check release-docs-check \
+  audit deny published-check release-check release-docs-check \
   lanes \
   codegen-check secret-inventory \
   spiffe spire-api spiffe-rustls spiffe-rustls-tokio \
@@ -77,7 +77,7 @@ help:
 	@echo "  make examples       Build examples (and run the gRPC example test)"
 	@echo ""
 	@echo "CI targets:"
-	@echo "  make ci             Everything CI runs except loom, fuzz-check and examples (all lanes)"
+	@echo "  make ci             Everything CI runs except loom, fuzz-check, examples and published-check (all lanes)"
 	@echo ""
 	@echo "Per-crate (full lane sweeps):"
 	@echo "  make spiffe"
@@ -96,6 +96,7 @@ help:
 	@echo "  make coverage            Generate combined LCOV at ./lcov.info"
 	@echo "  make msrv                MSRV policy checks (representative lanes)"
 	@echo "  make audit | deny        Dependency checks"
+	@echo "  make published-check     Build the newest release of each crate in new projects"
 	@echo "  make release-check CRATE=<name>"
 	@echo "  make release-docs-check CRATE=<name>  Release doc link and version checks"
 	@echo "  make fuzz                Fuzz targets (see make/fuzz.mk)"
@@ -264,11 +265,13 @@ SPIFFE_MSRV_FEATURES := x509-source,x509-verify,jwt-source,jwt,jwt-verify-rust-c
 RUSTLS_MSRV_BOTH_BACKENDS := ring,aws-lc-rs
 
 # Release lanes. The primary lane is the supported, docs.rs-published feature
-# set: it is tested in-tree and in the extracted package. Every CI lane is also
-# compile-checked from the extracted package, so a feature-gated file missing
-# from the archive fails before publishing. The release lane keeps a single
-# JWT verification backend; the both-backend configuration needs a runtime
-# provider selection and is covered by the conflict lanes.
+# set: it is tested in-tree and in the extracted package. The library is also
+# compile-checked from the extracted package in every CI lane, so a feature-gated
+# file missing from the archive fails before publishing. That leaves out the tests,
+# whose dependencies can enable a feature that the crate forgot to ask for. The
+# release lane keeps a single JWT verification backend; the both-backend
+# configuration needs a runtime provider selection and is covered by the conflict
+# lanes.
 RELEASE_CRATES := spiffe spire-api spiffe-rustls spiffe-rustls-tokio
 
 RELEASE_FEATURES_spiffe              := x509-source,x509-verify,jwt-source,jwt-verify-rust-crypto,broker-api,broker-api-server
@@ -310,7 +313,7 @@ define _run_feature_lanes
 	  fi; \
 	  case "$$cmd" in \
 	    clippy) $(CARGO) clippy --manifest-path $$manifest --all-targets $$extra $(LOCKED) -- -D warnings ;; \
-	    check)  $(CARGO) check  --manifest-path $$manifest --all-targets $$extra $(LOCKED) ;; \
+	    check)  $(CARGO) check  --manifest-path $$manifest --lib $$extra $(LOCKED) ;; \
 	    build)  $(CARGO) build  --manifest-path $$manifest $$extra $(LOCKED) ;; \
 	    test)   $(CARGO) test   --manifest-path $$manifest --all-targets $$extra $(LOCKED) ;; \
 	    doc)    $(CARGO) test   --manifest-path $$manifest --doc $$extra $(LOCKED) ;; \
@@ -636,6 +639,43 @@ deny:
 	$(info ==> Dependency policy check (cargo-deny))
 	@command -v cargo-deny >/dev/null 2>&1 || { echo "Error: cargo-deny not found. Install with: cargo install cargo-deny"; exit 1; }
 	$(CARGO) deny $(LOCKED) check
+
+# Builds the newest release of each crate on crates.io as a new project gets it:
+# without our lockfile and development dependencies, and with the newest dependencies.
+# CI runs it every night and not on pull requests, because it depends on crates.io.
+#
+# Each project is the arguments of its `cargo add`, which writes the newest release as
+# the minimum. With "*", Cargo would take an older release of ours without saying so
+# when the newest can't be resolved. Each crate also has a project of its own, because
+# another one could enable a feature that it forgot to ask for. `cargo fetch` keeps
+# failures of crates.io apart from failed builds.
+published-check:
+	$(info ==> Published crates in new projects)
+	@set -euo pipefail; \
+	dir="$$(mktemp -d)"; cd "$$dir"; dir="$$PWD"; trap 'rm -rf "$$dir"' EXIT; \
+	export CARGO_TARGET_DIR="$$dir/target" CARGO_NET_OFFLINE=false; \
+	n=0; failed=; \
+	for project in \
+	  'spiffe --features x509-source' \
+	  'spiffe --features x509-source,jwt-source,jwt-verify-rust-crypto' \
+	  'spiffe --features x509-source,jwt-source,jwt-verify-aws-lc-rs' \
+	  'spiffe --features x509-verify' \
+	  'spiffe-rustls' \
+	  'spiffe-rustls --no-default-features --features ring' \
+	  'spiffe-rustls-tokio' \
+	  'spire-api'; \
+	do \
+	  echo "---- cargo add $$project"; \
+	  n=$$((n + 1)); \
+	  if ! { mkdir -p "$$dir/$$n/src" && cd "$$dir/$$n" && touch src/lib.rs && \
+	    printf '[package]\nname = "consumer"\nedition = "2024"\n[workspace]\n' > Cargo.toml && \
+	    $(CARGO) add --quiet --ignore-rust-version $$project && grep '^spi' Cargo.toml && $(CARGO) fetch --quiet; }; then \
+	    failed="$$failed"$$'\n'"  can't set up, resolve or download: $$project"; \
+	  elif ! $(CARGO) build --quiet --offline; then \
+	    failed="$$failed"$$'\n'"  doesn't build: $$project"; \
+	  fi; \
+	done; \
+	[ -z "$$failed" ] || { echo "Error: published crates failed, see Cargo's errors above:$$failed" >&2; exit 1; }
 
 # Release checks. PR CI doesn't run them, because cargo-semver-checks compares
 # against crates.io and can fail for registry or toolchain reasons unrelated to a

@@ -391,3 +391,25 @@ jobs:
 
       - name: Check dependency policy
         run: make deny
+
+  # Not on pull requests: it builds what is on crates.io, not the change.
+  published:
+    name: Published Crates (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Rust (minimal)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: cargo
+
+      - name: Build the published crates in new projects
+        run: make published-check
