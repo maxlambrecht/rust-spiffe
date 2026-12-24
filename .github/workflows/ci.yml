@@ -53,11 +53,6 @@ jobs:
     name: Lint (clippy)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # Clippy lints change with every Rust release, and the workspace denies
-      # warnings, so pin the toolchain instead of following stable. To update,
-      # raise this version and fix what the new clippy reports in the same PR.
-      CLIPPY_TOOLCHAIN: 1.100.1
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,6 +65,9 @@ jobs:
         uses: ./.github/actions/setup-env
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read the pinned clippy version from the Makefile
+        run: make -s clippy-env >> "$GITHUB_ENV"
 
       - name: Install the pinned clippy toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1

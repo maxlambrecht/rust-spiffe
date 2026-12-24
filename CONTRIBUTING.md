@@ -52,7 +52,9 @@ make release-check CRATE=spiffe
 ## Code Style
 
 * Follow standard Rust formatting (`make fmt` or `cargo fmt`)
-* Run `make lint` to check for clippy warnings (or `cargo clippy` directly)
+* Run `make lint` to check for clippy warnings (or `cargo clippy` directly). CI uses
+  the version in `CLIPPY_TOOLCHAIN` in the `Makefile`, and `make lint` says so when
+  yours differs
 * Document all public APIs and don't add `unsafe` code. `missing_docs` and
   `unsafe_code` are `warn` in `[workspace.lints.rust]`. In the feature lanes that
   `make lint` checks for the four published crates, CI fails on both (clippy with
