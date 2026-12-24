@@ -3,9 +3,9 @@
 # -----------------------------------------------------------------------------
 #
 # `make help` lists the common targets. A lane is one feature set that a crate is built
-# and tested with; `make lanes` prints the dev, CI and full lanes. `spiffe` has no
-# default features, so every lane of it names some. A lane is a comma-separated list
-# without spaces, so that shell loops can iterate over lanes.
+# and tested with; `make lanes` prints the dev, lint, CI and full lanes. `spiffe` has
+# no default features, so every lane of it names some. A lane is a comma-separated
+# list without spaces, so that shell loops can iterate over lanes.
 # -----------------------------------------------------------------------------
 
 CARGO ?= cargo
@@ -154,6 +154,22 @@ SPIRE_API_DEV_FEATURES := \
 
 RUSTLS_TOKIO_DEV_FEATURES := \
   $(DEFAULT_LANE)
+
+# Lanes for `make lint`, which CI runs. Clippy checks only the code a lane
+# compiles, so together these must compile every branch that selects a crypto or
+# JWT backend or a logging facade, or none. A new such feature needs a lane here.
+# No lane compiles a macro body that nothing calls. `workload-api` is there to lint
+# tests/workload_api_client.rs.
+SPIFFE_LINT_FEATURES := \
+  $(SPIFFE_DEV_FEATURES) \
+  x509-source,jwt-source,jwt-verify-aws-lc-rs,logging,workload-api \
+  x509-source,jwt-source,jwt-verify
+
+RUSTLS_LINT_FEATURES := \
+  $(DEFAULT_LANE) \
+  ring,logging,tracing \
+  $(NO_FEATURES_LANE) \
+  ring,aws-lc-rs,logging
 
 # Lanes that run the signed JWT source regression tests: jwt-source with each
 # JWT verification backend. Shared by the full matrix and the CI lanes.
@@ -341,9 +357,9 @@ check: fmt-check lint build
 all: check test doc-test examples
 
 lint: fmt-check
-	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: clippy (dev lanes),clippy,$(SPIFFE_DEV_FEATURES))
+	$(call _run_feature_lanes,$(SPIFFE_MANIFEST),spiffe: clippy (lint lanes),clippy,$(SPIFFE_LINT_FEATURES))
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: clippy (dev lanes),clippy,$(SPIRE_API_DEV_FEATURES))
-	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: clippy (dev lanes),clippy,$(RUSTLS_DEV_FEATURES))
+	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: clippy (lint lanes),clippy,$(RUSTLS_LINT_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_TOKIO_MANIFEST),spiffe-rustls-tokio: clippy (dev lanes),clippy,$(RUSTLS_TOKIO_DEV_FEATURES))
 	$(info ==> xtask: clippy)
 	$(CARGO) clippy $(LOCKED) --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
@@ -743,6 +759,9 @@ lanes:
 	@echo "SPIFFE_DEV_FEATURES:"
 	@printf "  %s\n" $(SPIFFE_DEV_FEATURES)
 	@echo ""
+	@echo "SPIFFE_LINT_FEATURES:"
+	@printf "  %s\n" $(SPIFFE_LINT_FEATURES)
+	@echo ""
 	@echo "SPIFFE_CI_FEATURES:"
 	@printf "  %s\n" $(SPIFFE_CI_FEATURES)
 	@echo ""
@@ -752,6 +771,9 @@ lanes:
 
 	@echo "RUSTLS_DEV_FEATURES:"
 	@printf "  %s\n" $(RUSTLS_DEV_FEATURES)
+	@echo ""
+	@echo "RUSTLS_LINT_FEATURES:"
+	@printf "  %s\n" $(RUSTLS_LINT_FEATURES)
 	@echo ""
 	@echo "RUSTLS_CI_FEATURES:"
 	@printf "  %s\n" $(RUSTLS_CI_FEATURES)
