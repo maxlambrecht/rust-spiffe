@@ -88,6 +88,7 @@ tower = { version = "0.5", features = ["util"], optional = true }
 hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
 
 [dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 p256 = { version = "0.14", features = ["pkcs8"] }
 # Signature algorithms for X.509-SVID chain verification tests.
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "ring"] }
