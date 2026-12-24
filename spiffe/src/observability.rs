@@ -82,34 +82,7 @@ macro_rules! log_warn {
     };
 }
 
-#[expect(clippy::allow_attributes, reason = "might be used at any given time")]
-#[allow(unused_macros, reason = "might not be used at any given time")]
-macro_rules! log_error {
-    ($($arg:tt)*) => {
-        #[cfg(test)]
-        {
-            $crate::observability::capture::record(
-                $crate::observability::capture::Level::Error,
-                format_args!($($arg)*),
-            );
-        }
-        #[cfg(feature = "tracing")]
-        {
-            tracing::error!($($arg)*);
-        }
-        #[cfg(all(not(feature = "tracing"), feature = "logging"))]
-        {
-            log::error!($($arg)*);
-        }
-        #[cfg(not(any(feature = "tracing", feature = "logging")))]
-        {
-            let _type_check: std::fmt::Arguments<'_> = format_args!($($arg)*);
-        }
-    };
-}
-
 pub(crate) use log_debug;
-pub(crate) use log_error;
 pub(crate) use log_info;
 pub(crate) use log_warn;
 
