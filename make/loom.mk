@@ -2,7 +2,8 @@
 # Loom protocol models (loom-tests; see loom-tests/README.md)
 # -----------------------------------------------------------------------------
 # Standalone crate with its own workspace boundary and committed Cargo.lock.
-# It never touches the root workspace, its lockfile, or its dependency checks.
+# It never touches the root workspace or its lockfile. `make audit` also scans
+# the Loom lockfile.
 #
 # Canonical settings use := so inherited environment variables cannot weaken
 # them. Override deliberately on the command line, for example:

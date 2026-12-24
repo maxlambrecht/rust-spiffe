@@ -54,7 +54,7 @@ help:
 	@echo "Common targets:"
 	@echo "  make fmt            Format code"
 	@echo "  make fmt-check      Check formatting"
-	@echo "  make lock-check     Verify the committed dependency graph"
+	@echo "  make lock-check     Verify Cargo.lock against the workspace manifests"
 	@echo "  make lint           Clippy (-D warnings)"
 	@echo "  make build          Build"
 	@echo "  make test           Test (meaningful dev lanes)"
@@ -111,7 +111,7 @@ fmt-check:
 lock-check:
 	@test -f Cargo.lock || { echo "Error: committed workspace Cargo.lock is missing" >&2; exit 1; }
 	@git ls-files --error-unmatch -- Cargo.lock >/dev/null 2>&1 || { echo "Error: workspace Cargo.lock is not tracked by git" >&2; exit 1; }
-	$(CARGO) metadata $(LOCKED) --no-deps --format-version 1 >/dev/null
+	$(CARGO) update --locked --workspace --quiet
 
 # -----------------------------------------------------------------------------
 # Generated protobuf code
@@ -599,10 +599,23 @@ examples:
 # -----------------------------------------------------------------------------
 # Dependency checks
 # -----------------------------------------------------------------------------
+# Audits every Cargo.lock that git tracks, each with .cargo/audit.toml. Every run
+# fetches: --no-fetch also skips the crates.io index update and uses whatever is
+# cached, so an empty or old cache leaves later lockfiles unchecked for yanked crates.
 audit:
 	$(info ==> Dependency audit (cargo-audit))
 	@command -v cargo-audit >/dev/null 2>&1 || { echo "Error: cargo-audit not found. Install with: cargo install cargo-audit"; exit 1; }
-	$(CARGO) audit --file Cargo.lock
+	@set -euo pipefail; \
+	git ls-files -z -- ':(glob)**/Cargo.lock' | { \
+	  status=0; found=; \
+	  while IFS= read -r -d '' lockfile; do \
+	    found=1; \
+	    echo "==> cargo audit: $$lockfile"; \
+	    $(CARGO) audit --file "$$lockfile" </dev/null || status=1; \
+	  done; \
+	  [ -n "$$found" ] || { echo "Error: git listed no Cargo.lock" >&2; exit 1; }; \
+	  exit $$status; \
+	}
 
 deny:
 	$(info ==> Dependency policy check (cargo-deny))

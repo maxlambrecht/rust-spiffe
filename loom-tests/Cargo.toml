@@ -8,7 +8,7 @@ publish = false
 description = "Loom protocol models of rust-spiffe concurrency invariants (not part of the workspace)"
 
 # Keeps this crate out of the rust-spiffe workspace, its Cargo.lock and its
-# cargo-deny/cargo-audit scope.
+# cargo-deny scope.
 [workspace]
 
 [dependencies]

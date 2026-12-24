@@ -263,7 +263,7 @@ CI checks pull requests, including:
   integration job also runs a TCP and a gRPC example pair against SPIRE
 * MSRV checks (`make msrv`)
 * Loom protocol models (`make loom` on Rust 1.88)
-* Dependency vulnerability scanning (`cargo-audit`)
+* Dependency vulnerability scanning of every committed lockfile (`cargo-audit`)
 * Dependency, license, and source policy checks (`cargo-deny`)
 
 `make ci` runs these checks locally, with the full feature matrix where CI uses

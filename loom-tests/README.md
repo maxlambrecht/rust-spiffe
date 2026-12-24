@@ -7,7 +7,7 @@ invariants, and the places the model diverges from production are in
 
 These tests run an abstract protocol under Loom, not production code, `arc_swap`
 or Tokio. `spiffe-loom-models` is an unpublished crate with its own workspace and
-`Cargo.lock`, outside the root workspace and its dependency audits.
+`Cargo.lock`, outside the root workspace and its `cargo-deny` checks.
 
 ## Running
 
