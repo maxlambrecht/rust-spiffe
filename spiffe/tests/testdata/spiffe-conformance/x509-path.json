@@ -1,0 +1,827 @@
+{
+  "format": "spiffe-conformance-vectors",
+  "format_version": 1,
+  "group": "x509-path",
+  "spec": {
+    "repository": "https://github.com/spiffe/spiffe",
+    "commit": "14c9d4ff5094a8a6bd1613136bba3d4e46a799f7",
+    "document": "standards/X509-SVID.md",
+    "document_blob": "87d51bf3815f995f1138018c451a123dedca154d"
+  },
+  "operations": {
+    "validate_svid": "Input: an object. chain is the certificate chain a peer presents, leaf first; authorities holds the X.509 authorities of the trust domain named trust_domain; each certificate is the base64 of its DER encoding. private_key is the leaf's private key, as the base64 of a DER PKCS #8 structure, for adapters that have to present the chain in a handshake; it is a public test key. Validate the peer's X.509-SVID for authentication purposes (\u00a75), at the current time and with no certificates but these: path validation against authorities (\u00a75.1) and leaf validation (\u00a75.2). Which SPIFFE IDs are authorized isn't part of the operation. This group tests path validation, so every leaf passes the checks of \u00a75.2. In a scored case, the certificates form no path that passes the algorithm of RFC 5280 \u00a76.1, which RFC 5280 \u00a76.2 calls the minimum conditions for a valid path. The note begins with the steps that fail. In an unscored case they form one that passes when no certificate policy is required, and the ambiguity says why a validator may still reject it. Every certificate is valid from 2020 to the end of 9999, except the one that V-XPATH-030 to V-XPATH-034 are each about. Every scored case expects a rejection, and no case has a value."
+  },
+  "error_categories": {
+    "signature": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "issuer_name": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "validity_period": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "not_a_ca": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "key_cert_sign": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "path_length": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "critical_extension": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    },
+    "name_constraints": {
+      "section": "5.1",
+      "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+    }
+  },
+  "cases": [
+    {
+      "id": "V-XPATH-001",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2jCCAYGgAwIBAgICA/IwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMDEwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUscPJBSZHJLrADbcJow6qxAq7u1gwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIDmDb75Qh998BFMpPanVVD8V95+vKCIGi0pa4rckGbEtAiBn+SOpunOgmtox87jtGYUmxYZbmFeaPllsOVnO1f8vOA==",
+          "MIIBszCCAVqgAwIBAgICA/MwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAwMTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABExJR8LUMiFRnZRw4kjNuRIC5uritU156PAcHP7csavHUE/jLX/Gim472TpexTOM6mDi3xTg3sPuLQzgANfwu1ujgYUwgYIwHQYDVR0OBBYEFLHDyQUmRyS6wA23CaMOqsQKu7tYMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIDJalbTFoba+AHR9UJTRN+mo1kWEu869S70fskJ0D6JsAiAeu1QDbk8TaJ9ihXR11yUDCFusu4fBqv1ADERWgFsUpg=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "path with one intermediate",
+      "note": "Passes RFC 5280 \u00a76.1. An adapter runs this case and V-XPATH-002 once each before the scored cases, to check its own setup.",
+      "ambiguity": "The path is valid, but no clause obliges a validator to accept it. \u00a75.1 says which validation a validator must follow, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XPATH-002",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3TCCAYOgAwIBAgICA/wwCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMDIgQjAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBQcUk8p2ve7l0YpjNYGYgEnmAwqRDAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSAAwRQIhAMx2yyNCXqgu846/0R0qromZGrm5NuLaz7oVcEPoqvfJAiAveeQBA/PCjjtEupykU5/7Pa0wL/Abepg/zNvWzwEiZQ==",
+          "MIIBxTCCAWygAwIBAgICA/0wCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMDIgQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMDIgQjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLXJ6VQNdR44SpHgLXP0pFpcD3kUkq4vAStSQkG+fzju+G4TVfCbSvV+soAhMBnxjGJ1CYnBpwavWugHcEAPp1yjgYUwgYIwHQYDVR0OBBYEFBxSTyna97uXRimM1gZiASeYDCpEMB8GA1UdIwQYMBaAFEEAZZXvSZ+ViUx8gRN/yNEMBm0bMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIBWI1I+66nc2gddUnPNjiJzqNstW5JklNp42PEtiD2XQAiBGmrbOALIYQPYVBEYJ99ojrZDqR+XjYfOJ37QD077OzQ==",
+          "MIIBtTCCAVygAwIBAgICA/4wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAnMSUwIwYDVQQDDBx4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAwMiBBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKqspQqE+uiiA6c7XRHiruFphDMOORjcJEcUf8X7zgyWMdCC9Lyq1F2bcFnWDgTum2MIQon6pxCRJ/XcGQjFBIqOBhTCBgjAdBgNVHQ4EFgQUQQBlle9Jn5WJTHyBE3/I0QwGbRswHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgGpMgI7X4zZKlyR+NtETLHTk/mqEXdWhhQ5SdDBDPap0CIBUiwJWLSg2b+84B42RjLcw1PdKBzRrZeDTNCNqWJ8Q2"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "path with two intermediates",
+      "note": "Passes RFC 5280 \u00a76.1. An adapter runs this case and V-XPATH-001 once each before the scored cases, to check its own setup.",
+      "ambiguity": "The path is valid, but no clause obliges a validator to accept it. \u00a75.1 says which validation a validator must follow, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths."
+    },
+    {
+      "id": "V-XPATH-010",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIBzDCCAXOgAwIBAgICBEwwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAZMRcwFQYDVQQDDA54NTA5LXBhdGggbGVhZjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABA/M2S4sqlT7uc1S+a8FWLOswVfrs+Dv+F5wGAiDlNszkFphNaZ5h3FitHNz5ZjR0vtDEnPifaFxUFQ5dXo81ECjgaowgacwHQYDVR0OBBYEFL/NveUOzbMIVedstqTMP0hb7H4pMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiAj3Xhp7iiDhpcgkDHkxbUGjr0PYWCPVKCceE1NKTgQcQIgfCD0roU5NXUTPjM+3P2Fub2ygOCojLmU9dmeUq3xu2Q="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "leaf signed by another key",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(1). The leaf's issuer name and authority key identifier are the authority's, but the authority's key doesn't verify the signature."
+    },
+    {
+      "id": "V-XPATH-011",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB0DCCAXWgAwIBAgICBFYwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAZMRcwFQYDVQQDDA54NTA5LXBhdGggbGVhZjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABA/M2S4sqlT7uc1S+a8FWLOswVfrs+Dv+F5wGAiDlNszkFphNaZ5h3FitHNz5ZjR0vtDEnPifaFxUFQ5dXo81ECjgawwgakwHQYDVR0OBBYEFL/NveUOzbMIVedstqTMP0hb7H4pMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMCoGA1UdEQQjMCGGH3NwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkLWIwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYCIQD/lDQVdBJHJWvFrJ2rjWzVogyh7glpCnkR3PvBuDeSFwIhAKbYjDUjlNaQzatasp48ztc3uXUDNkQERE8tmAtlxqFl"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "leaf changed after it was signed",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(1). The leaf was signed with the SPIFFE ID spiffe://example.org/workload-a, and now has spiffe://example.org/workload-b."
+    },
+    {
+      "id": "V-XPATH-012",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2jCCAYGgAwIBAgICBGAwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMTIwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUtjpJ/5RErUp6i5+60EOO7PKOWrowKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIAPwOBLAvJK8A75x5tCfWO11lZUz5Jhhp8zdkr94LJFYAiAI3Wje89Sel3CwqX5gyAGc/076YqAoWbxmUeeucPkR2w==",
+          "MIIBtTCCAVqgAwIBAgICBGEwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAxMjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABG+/5B5hnfbzu3F84e0hmVR7xtOWhLJui89ettFctvLlmS9X1yhWpXlspCF65l/Ohf0b0Gciit94eWDmtPfuPQejgYUwgYIwHQYDVR0OBBYEFLY6Sf+URK1KeoufutBDjuzyjlq6MB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCSb1HflwvhxjMk5yrCVz6cOLebk1BAANQ1+pa3MllmCwIhAOVkxK4kaQQh/xfFjXxox8892iw9fgMKCHQCTHbGqEzl"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate signed by another key",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(1). The intermediate's issuer name and authority key identifier are the authority's, but the authority's key doesn't verify the signature."
+    },
+    {
+      "id": "V-XPATH-020",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2TCCAX+gAwIBAgICBLAwCgYIKoZIzj0EAwIwIzEhMB8GA1UEAwwYeDUwOS1wYXRoIG90aGVyIG5hbWUgMDIwMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAZMRcwFQYDVQQDDA54NTA5LXBhdGggbGVhZjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABA/M2S4sqlT7uc1S+a8FWLOswVfrs+Dv+F5wGAiDlNszkFphNaZ5h3FitHNz5ZjR0vtDEnPifaFxUFQ5dXo81ECjgaowgacwHQYDVR0OBBYEFL/NveUOzbMIVedstqTMP0hb7H4pMB8GA1UdIwQYMBaAFM1jL4GnIFaq1pFJeoscI7uTZTG/MCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNIADBFAiEAte7Kl1n1YZNHSuz1RmsezK8uNIRl0GKHyxtVQu4sRkcCIAh6DG9vg1mWY9kvRkFu6gITNxHNHy1f50G+sHPvOd+K",
+          "MIIBtDCCAVqgAwIBAgICBLEwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAyMDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABICW8EEmpyDzkDClS4L36GbDPHbAUwhaQhMPblzbdcHzXXLj7hdAw7rtwsT/XORImikbLoa9eb6UqkumSkr3RjmjgYUwgYIwHQYDVR0OBBYEFM1jL4GnIFaq1pFJeoscI7uTZTG/MB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0gAMEUCIC2iHuymDMVd9Z/ZHOI+cT+0aP3lvKiMlT/fBsCddCIWAiEA28DK0NuejpVANtndVdcK2yTAdlPM9TchUVAuFmRVy28="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "issuer_name"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "leaf with an issuer name that isn't its issuer's",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(4). The intermediate's key verifies the leaf's signature, but the leaf's issuer name isn't the intermediate's subject."
+    },
+    {
+      "id": "V-XPATH-021",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBLowCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMjEwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAU1Ddfat8NglIEG2joi55h8CZiHB4wKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIFgq36QNmpP+oNekku9tKPhdide0JK6FZcGWsHpvVfsZAiEAs9ROb2UETM9IxrCIkT+7d0Ca8QAkvpP6WE2v2XRFXDg=",
+          "MIIBvzCCAWagAwIBAgICBLswCgYIKoZIzj0EAwIwIzEhMB8GA1UEAwwYeDUwOS1wYXRoIG90aGVyIG5hbWUgMDIxMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAyMTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOdcJlghnQx/bWV6OjdSTpidhtC3gw/WFPWcrg6vPjald5JGVNuqxf/2NLvAbLMna/RkQOr/pT55ER2z2HLJrgOjgYUwgYIwHQYDVR0OBBYEFNQ3X2rfDYJSBBto6IueYfAmYhweMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIF0w7mhkYW+AI5C5teEZVDOJAvyq1RXUKJUmmnhMYjmOAiB7VGAfEvQqf+97VfqtJ+hMLnBOOA38mk6U1qrKeJhemw=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "issuer_name"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate with an issuer name that isn't its issuer's",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(4). The authority's key verifies the intermediate's signature, but the intermediate's issuer name isn't the authority's subject."
+    },
+    {
+      "id": "V-XPATH-030",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2DCCAX+gAwIBAgICBRQwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzAwHhcNMjAwMTAxMDAwMDAwWhcNMjAwMjAxMDAwMDAwWjAZMRcwFQYDVQQDDA54NTA5LXBhdGggbGVhZjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABA/M2S4sqlT7uc1S+a8FWLOswVfrs+Dv+F5wGAiDlNszkFphNaZ5h3FitHNz5ZjR0vtDEnPifaFxUFQ5dXo81ECjgaowgacwHQYDVR0OBBYEFL/NveUOzbMIVedstqTMP0hb7H4pMB8GA1UdIwQYMBaAFLsOb/r6+hmS72d1l58/gphcQKlvMCgGA1UdEQQhMB+GHXNwaWZmZTovL2V4YW1wbGUub3JnL3dvcmtsb2FkMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiBVPbtJghiO+f4JlkgQu2vv2EekhkFMyBFY4aIArvcN9AIgKisH17Sti2ZNA/93o0E+8VRDqBBulMFZyib8nUjUp00=",
+          "MIIBtDCCAVqgAwIBAgICBRUwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAzMDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABP3Kq/QWPDz48GhsJq5o1nN3ybOSgk+LeTsrUvTtjWPvHxa6lx3UeeQDuf8p6cH4BcgrcEAwLs4o5fKjuIYaomujgYUwgYIwHQYDVR0OBBYEFLsOb/r6+hmS72d1l58/gphcQKlvMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0gAMEUCIQCJupT1/rFJ0T7FSJLGFFqNvg4frdGjAE8N7RHoY7wyMgIgMyhqanJvgk7WizErs/l5SvmUBvoROL8QFtoAe/jywr8="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "validity_period"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "expired leaf",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(2). The leaf expired on 1 February 2020."
+    },
+    {
+      "id": "V-XPATH-031",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3TCCAYOgAwIBAgICBR4wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzEwIhgPOTk5OTAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBT/Ew8m4qioMyOzPKp7Tgo3JHDufjAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSAAwRQIgDdnJ79gCPmETfXIoijuamhB0lnhG9p8UHEFaKSPrb9MCIQCZ1MyP0gV/S7WYI4ZSqXWdXhXnR/NcYSziafr+cyewtw==",
+          "MIIBszCCAVqgAwIBAgICBR8wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDAzMTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABIX5f5M8qACggxYQorzLMPnLZiGbmdvNQixpMJwDv5bwPyftBJcFLMc9meL8+sx+UKQKF9p9CcDyBfqd6Pg3f5OjgYUwgYIwHQYDVR0OBBYEFP8TDybiqKgzI7M8qntOCjckcO5+MB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIDZ4bEfRcNQceJRzTxfGdD1ttc6UsgCt1pQ9GcW/JdF4AiBk/jvRbOdo402FqWYNwVqUq6sYCqLQMGHQy2TXkLqyeQ=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "validity_period"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "leaf that isn't valid yet",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(2). The leaf is valid from 1 January 9999."
+    },
+    {
+      "id": "V-XPATH-032",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3DCCAYGgAwIBAgICBSgwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzIwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUWFMkcVkCaas/BLTKPfR1oqDrEhswKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYCIQDQJF+FKWcSHy7nVFXjf6C/PpBlysEthoaKnLqPr93+tgIhAMreXyTFQ+ztsYPaW3ZKzKcgxy3LZEnBEX1x/8aN2DUU",
+          "MIIBsTCCAVigAwIBAgICBSkwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMB4XDTIwMDEwMTAwMDAwMFoXDTIwMDIwMTAwMDAwMFowJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzIwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAS//q8xBiFLjIhOZEW+TgRzN8W+oVaa4/Rnx+N+Z63//J2oDf7MKSCI0T5yzxZZdDO3JroXP7ahwjnEFX/IZPVDo4GFMIGCMB0GA1UdDgQWBBRYUyRxWQJpqz8EtMo99HWioOsSGzAfBgNVHSMEGDAWgBQfsyTvqmI7hzrHf1HYTyxMGbCQMzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAfBgNVHREEGDAWhhRzcGlmZmU6Ly9leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNHADBEAiBszSDltJ8aG5uwBUmzbNmQkIQsTM4128nr7hGsd6Y34gIgAJcPK9qyWy7mrskRMcJGfIY2Rwjx4Ajs8Bud9Neb+QE="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "validity_period"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "expired intermediate",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(2). The intermediate expired on 1 February 2020."
+    },
+    {
+      "id": "V-XPATH-033",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2jCCAYGgAwIBAgICBTIwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzMwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUEAfhB7+Xa9aUlb/APWrn5i1vKaUwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIEgJfeVvYq4SgCRvY1trhaXdJRXdJgWDsl5iLeQzkGjgAiB1n9ouHbdTpENKxW3KKjT+RJ3Od5YFlcsgbpNYtkB7Nw==",
+          "MIIBtjCCAVygAwIBAgICBTMwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCIYDzk5OTkwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMCUxIzAhBgNVBAMMGng1MDktcGF0aCBpbnRlcm1lZGlhdGUgMDMzMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/b4DRPwUqZcJdWfw1ngi4vXBilgcBA7sHPTgr9v/+nahUpVcTH4Gb1uhb1ZkkGVp5BfttS0OJf3UFRg84h7/h6OBhTCBgjAdBgNVHQ4EFgQUEAfhB7+Xa9aUlb/APWrn5i1vKaUwHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgFda9b959oBA8+3GxU+QopRi7uMCyggJpaWkBiVgVvl8CIQDfqggWnPoLpsJ4Bz2tPUIJsC8b9XyakSd+MpX7suXgRw=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "validity_period"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate that isn't valid yet",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(2). The intermediate is valid from 1 January 9999."
+    },
+    {
+      "id": "V-XPATH-034",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBTwwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzQwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUA4KRjL/hWdGFrNNNLPPplo8sn4swKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIF+gni8i96inhn5O+Aj59zrk439ylNyAGMGbfGJ/yvmYAiEA9yc7UwAPD1yS1kbrbpgk5gBVt7S2SyhEBl9YMnRx8r4=",
+          "MIIBtzCCAV6gAwIBAgICBT0wCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQeDUwOS1wYXRoIENBIDAzNDAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwMzQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARsxS8+WfMjcwUJTMMJ7pA34uaXdUc7h6W9LB3zvnxoLBhOqAvMTHFT6CAJRts5Kjj1PvwvRHVzNJlr27N9zYsRo4GFMIGCMB0GA1UdDgQWBBQDgpGMv+FZ0YWs000s8+mWjyyfizAfBgNVHSMEGDAWgBTJo+9eAkP1Xzt4g+KVhBmtKvmb7jAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAfBgNVHREEGDAWhhRzcGlmZmU6Ly9leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNHADBEAiBDjisxh8QnLkweDUCgGl7bNKyzo2SQDgPtFY0/WjW5PAIgJl2iebg7gNbwXa8rFLU5hNPAT7zFqIT09oWG2wCSAyM="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBrDCCAVKgAwIBAgICBT4wCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQeDUwOS1wYXRoIENBIDAzNDAeFw0yMDAxMDEwMDAwMDBaFw0yMDAyMDEwMDAwMDBaMBsxGTAXBgNVBAMMEHg1MDktcGF0aCBDQSAwMzQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASo8vKel1pnAeTUat21MSJ03EXpuVLFo2MdNwmJBJ46qhY5gC/sZZMusmuT9/vyjB8WJkiRxM33IjEAfY+3egz6o4GFMIGCMB0GA1UdDgQWBBTJo+9eAkP1Xzt4g+KVhBmtKvmb7jAfBgNVHSMEGDAWgBTJo+9eAkP1Xzt4g+KVhBmtKvmb7jAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAfBgNVHREEGDAWhhRzcGlmZmU6Ly9leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNIADBFAiBOXcwm2orSAfBboM+OJVfMciSRrp0DJOzU0C7zpW0maAIhAMkOXHFYu4Sx47reKjVS0H2C6NotdlmET4qSZ2ekteb0"
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "expired authority",
+      "note": "Passes RFC 5280 \u00a76.1. The authority expired on 1 February 2020. The other certificates are valid.",
+      "ambiguity": "The implementation chooses. RFC 5280 \u00a76.1.1 takes only a name and a public key from the authority. RFC 5280 \u00a76.2 leaves an implementation free to process or ignore anything else in the authority's certificate, such as its validity period."
+    },
+    {
+      "id": "V-XPATH-040",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBXgwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNDAwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAU5jMQmiqsKT5A+6z74gmrQ9Ww6dIwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCICbWQdMkFe1tZNUxWFKZPyTf1MtSxF7QAJgRjQOlEo2JAiEA27EGZT1Qpa22IA5M/5/TSSdPcGJ2Wz2VMacCJqWIm3o=",
+          "MIIBsDCCAVagAwIBAgICBXkwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA0MDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFG6WcziNexkhxfuPFqmBec3YjFjX5wwWhemJdKn/dOLADXJyLlALIyrbKcYFl2h43eYrbsAcsnEbSmmB0UO4PmjgYEwfzAdBgNVHQ4EFgQU5jMQmiqsKT5A+6z74gmrQ9Ww6dIwHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIhAPbNow/gaK862gpUakbqXz0ln+YXcLQQrsw4GpHMNsZGAiAVIzpClKTkdbqGSnRKbrJVZdI7bXCbozJTvMjCNpkYyQ=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "not_a_ca"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate with cA false",
+      "note": "Fails RFC 5280 \u00a76.1.4(k). keyCertSign is set, so the certificate also breaks RFC 5280 \u00a74.2.1.9, which allows it only when cA is true."
+    },
+    {
+      "id": "V-XPATH-041",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBYIwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNDEwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUH11a56zjzyhfnUBKWkiDITl2m1owKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQC09+VXZzrv1OQ0KsZFhUikmCEX4A1YwYQWySlQiwGnuAIgDCnM+D1Id/W/u6tm1M/8riAXoJmQQhFY7RGtLZcW4aE=",
+          "MIIBoTCCAUegAwIBAgICBYMwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA0MTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDrM5m1siNOGM9AYbE3eSbbzDB+kSa2HWjCV/2BYJZQRrfkGXAXS57A2iYciEv+OivCGTxBXkOeCFhkQqmI63RSjczBxMB0GA1UdDgQWBBQfXVrnrOPPKF+dQEpaSIMhOXabWjAfBgNVHSMEGDAWgBQfsyTvqmI7hzrHf1HYTyxMGbCQMzAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIhAO1sx6AibJmw8QgihIxQqFTjQUo3COo/B1nFfacWfLI+AiBMS/EyD8D2jp0Rp6eI9VLASXalaUBxfmFU9ZyOjJcAfg=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "not_a_ca"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate without a basic constraints extension",
+      "note": "Fails RFC 5280 \u00a76.1.4(k). The step requires the extension in a version 3 certificate, which this is. keyCertSign is set."
+    },
+    {
+      "id": "V-XPATH-042",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBYwwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNDIwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUgtZ5/F/aUv2u++DIzrQu+Qs+FTkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIASIX6upVm/+e8+bb8LMKWAaIReGh4Yx9P0euFoblboXAiEAtxmUqynY+eztmQcejjISUvtr1/AK/b4wGRYcvEmDl78=",
+          "MIIBszCCAVqgAwIBAgICBY0wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA0MjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNENki4o/H7hC0INzUVngE6sVcKFrsAn2ZAeidErdutLPqkxrAV7ewNxYFMJmEk6QCKA48McDDPKVDvFotNVgzCjgYUwgYIwHQYDVR0OBBYEFILWefxf2lL9rvvgyM60LvkLPhU5MB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGCMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIA/TPzOUbzahvMuyY1QpWyp1lufpZ428x+uzW1wwPYXXAiA7kjU+dqmnfT4ErKST5wuuFF2ilQ0+wNm8BX3R8JvOSQ=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "key_cert_sign"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate without keyCertSign",
+      "note": "Fails RFC 5280 \u00a76.1.4(n). cA is true. The key usage extension has digitalSignature and cRLSign."
+    },
+    {
+      "id": "V-XPATH-044",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1jCCAX2gAwIBAgICBaAwCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWeDUwOS1wYXRoIHdvcmtsb2FkIDA0NDAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBQZ2LArZ4W6d2ErlWg4kTSQlgV+6TAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDRwAwRAIgPXjyoKc6vdzcUjyWHS6t88al//xv5mEcNVMh2xaSz8ECIDzsMbqmIyJJ2A1DTCIOLuz/N7jERINbpk+y78mc/gLM",
+          "MIIB0jCCAXigAwIBAgICBaEwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAhMR8wHQYDVQQDDBZ4NTA5LXBhdGggd29ya2xvYWQgMDQ0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEk1R6qYvH+Lc6qK5O/J1KC7AU1KVkeLzRU/eobSTY++nCgClVu+DR7iJMr0/evYg69zNMmLirAPkHx8DapHoTYKOBpzCBpDAdBgNVHQ4EFgQUGdiwK2eFundhK5VoOJE0kJYFfukwHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwJQYDVR0RBB4wHIYac3BpZmZlOi8vZXhhbXBsZS5vcmcvb3RoZXIwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIHcrnZiFWDarHUOoxhzyzU6o3fuVbGv1qyN1djAv1NOFAiEAsRJ5QUpcila/Q9xh+mX/FHz6EOm/s7po8TvgCiP4bak="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "not_a_ca",
+        "key_cert_sign"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "leaf issued by another workload's SVID",
+      "note": "Fails RFC 5280 \u00a76.1.4(k) and (n). The issuer is itself a leaf SVID, spiffe://example.org/other: cA is false and keyCertSign isn't set."
+    },
+    {
+      "id": "V-XPATH-050",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3TCCAYOgAwIBAgICBdwwCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTAgQjAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBQMtiPkAi0XTYFOr/FwI+P9ZnZlLzAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSAAwRQIhAMSN5/0p6YHvXBmOcQHzE+r+N1sBcMB0McZpsxh+IfqiAiADZpb7wg4EnzMGprWH9usP+OfPURnNyhJTknijmdG+jQ==",
+          "MIIBxTCCAWygAwIBAgICBd0wCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTAgQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTAgQjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJf8+d2ULYMBQsTrrMCF5hqvQFqRoo8oV33GcapPy2RJ1X5oVi+F2iMlbAVsNYI7k/Hx2LFhynHsB4yhe99KL1qjgYUwgYIwHQYDVR0OBBYEFAy2I+QCLRdNgU6v8XAj4/1mdmUvMB8GA1UdIwQYMBaAFAL5tjyUMIw16g5lwCq/VqSmYnLuMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIBSSuHMLGN4Ey5DNAQY7J3je/RSp7FHitvcREKaIkXCRAiAtHx03nkPKsbBM9mSxwYA0uAl40uxNEQgh8OEU6+S6Yg==",
+          "MIIBuTCCAV+gAwIBAgICBd4wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAnMSUwIwYDVQQDDBx4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA1MCBBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3VEeyYsuAtqJvBNhunrYQObrs9FHMfXSK9RWRv8kHqYYa1+FUYs6TWi1jr/A0CwvMpWm9zm3o4O1yDLG52b3QaOBiDCBhTAdBgNVHQ4EFgQUAvm2PJQwjDXqDmXAKr9WpKZicu4wHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgS8iNjgyzI53W7SRQ7mIyAqmaWibHRQYSEPj+DA49fnwCIQCwn8nd/LnlOa4s0pLhrRki0sYjQlqy6j4tJBClPpRE6w=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "path_length"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "path length constraint of 0 above another intermediate",
+      "note": "Fails RFC 5280 \u00a76.1.4(l). The authority issued the intermediate with the constraint, and that one issued another intermediate, which issued the leaf."
+    },
+    {
+      "id": "V-XPATH-053",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBfowCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTMwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUVKZF7nZSrh1cjda6Cr/kjHSgFPswKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIC5iZedI+2R1WBTuw4mMxs1lrRaWkQ7opT/azqk2A0scAiEAtOZlnv3JDykjcHDNVQYmn5DcLwyO4tliSR3GMfWkTVU=",
+          "MIIBwTCCAWigAwIBAgICBfswCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTMwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMCUxIzAhBgNVBAMMGng1MDktcGF0aCBpbnRlcm1lZGlhdGUgMDUzMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEstVzZXaxUMPbslfxpS7WFvtc8Bc/NZgbis9RyKMAXuHFB8scWDYb0ZvDqiitbyotMfOReYrHdK9B1D9rzpa/6OBhTCBgjAdBgNVHQ4EFgQUVKZF7nZSrh1cjda6Cr/kjHSgFPswHwYDVR0jBBgwFoAUnxcMzWV+TzNUqvT8v6wzWdGeXMgwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDRwAwRAIgIsU/SuaaIV8M/JoorhL/2DqJlXA6+WEXKvUp9sGpGz8CIAlPHblKL638jaOKmM/Dw1YGeN3LWIM67sexAb4HhrsR",
+          "MIIBuDCCAV2gAwIBAgICBfwwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA1MzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABP0stbyZeuGWhnSkOZLXujvwpjKM365CnbA3qcD/foJRxWlkTAryMtOxKVPhl3f2KxDbcyKgVEISoseOka/PRNijgYgwgYUwHQYDVR0OBBYEFJ8XDM1lfk8zVKr0/L+sM1nRnlzIMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQDFtJHSA/lHW6lFbB/LCMYxw8zgo84GVa6NcEwtoid7CQIhAJC+0a2XFVa8lsbOypI46sglNvNAoMpZJFQyp8zyXOjo"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "path length constraint of 0 above a self-issued intermediate",
+      "note": "Passes RFC 5280 \u00a76.1. The intermediate that issued the leaf has the name of the one with the constraint, which issued it, and another key, as when a CA changes its key.",
+      "ambiguity": "An implementation may be stricter than the algorithm. RFC 5280 \u00a76.1.4(l) doesn't count a self-issued intermediate, so the path is valid. An implementation that counts it limits the valid paths further, which RFC 5280 \u00a76.2 allows."
+    },
+    {
+      "id": "V-XPATH-054",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2jCCAYGgAwIBAgICBgQwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTQwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAU8q1nau+8uPFNfLkSTYVGKhO/xIAwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIBFJM8kwlR/YMU64PMHhZujM3INJl7vbKLPBgQKbQN7XAiAxevEzL2M3qoJfazElL5hn5RC99teEqmpBd9R294yKFg==",
+          "MIIBuDCCAV6gAwIBAgICBgUwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQeDUwOS1wYXRoIENBIDA1NDAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNTQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAT7dnje3EGpIIWarZHmY3pK/qTFMaM2fSnkjasUPPlzvXew85TLXdZpx4jUODuk1evAWL1lCd80I9cF6m846JVwo4GFMIGCMB0GA1UdDgQWBBTyrWdq77y48U18uRJNhUYqE7/EgDAfBgNVHSMEGDAWgBRpEgfQJgq3CCIvtetxxpptt0mTZTAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAfBgNVHREEGDAWhhRzcGlmZmU6Ly9leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNIADBFAiEA+W4J88gNrl7RuA0E6hgtHOWpuKlMUcg3pfVR+X3pjScCIDskCDRs10i5ZO07KFVJnThFsS3kt0qaqjPiZausE8iu"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBsDCCAVegAwIBAgICBgYwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQeDUwOS1wYXRoIENBIDA1NDAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGzEZMBcGA1UEAwwQeDUwOS1wYXRoIENBIDA1NDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABN4/jUEZ8BfgiWwx6DCO54kGC4dKvfSwsMmd2BrResL6Klnh2wwQ5sarlf7aTr6uH05NJgZKE5fvC6+cR91RdwCjgYgwgYUwHQYDVR0OBBYEFGkSB9AmCrcIIi+163HGmm23SZNlMB8GA1UdIwQYMBaAFGkSB9AmCrcIIi+163HGmm23SZNlMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIFY6QIACEQmfcG5wldZENiqGJPSl6ZT5vnuX4sHMP9m2AiAyvNt5ilmkR9cw99pxo5l2iTA8fCJQss9Fh2nbaa8Ecw=="
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "path length constraint of 0 in the authority, above an intermediate",
+      "note": "Passes RFC 5280 \u00a76.1. The constraint is in the authority's certificate, which isn't part of the path.",
+      "ambiguity": "The implementation chooses. RFC 5280 \u00a76.1.1 takes only a name and a public key from the authority. RFC 5280 \u00a76.2 leaves an implementation free to process or ignore anything else in the authority's certificate, such as a path length constraint."
+    },
+    {
+      "id": "V-XPATH-060",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB7zCCAZWgAwIBAgICBkAwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNjAwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBvjCBuzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAU0OPmLYrCAPgcgUCxGeMjEx9p88IwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMBIGCSsGAQQBgf1ZAQEB/wQCBQAwCgYIKoZIzj0EAwIDSAAwRQIhAO1iJtsO7PkFKavyJ+ZsjXxWqteukXByLczuNI0kPjNdAiB4hn1bj0lCfwIj2WsLOtqGjmdOaxPvQ2M+OMBGxw0I8g==",
+          "MIIBszCCAVqgAwIBAgICBkEwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA2MDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOZ5YE1V0LCQOV6GgVTLKZ+HS16Hd7mOokBIHZB5Pf+FDm/EIT2e20HrlT5HXpNGE/hXaGArtTCjY8uQcPiQrrajgYUwgYIwHQYDVR0OBBYEFNDj5i2KwgD4HIFAsRnjIxMfafPCMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIHe1/6Kiyu3HubCEO9A47lUqpEe2yW9zBmsY/5q1ow8gAiBLBW/125ejXlqwcDbCOuZ5wDJLdQKBg3UNlWKyRHeo7Q=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "critical_extension"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "leaf with an unknown critical extension",
+      "note": "Fails RFC 5280 \u00a76.1.5(f). The extension's OID, 1.3.6.1.4.1.32473.1, is in the arc that RFC 5612 reserves for examples, so no validator should recognize it."
+    },
+    {
+      "id": "V-XPATH-061",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3DCCAYGgAwIBAgICBkowCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNjEwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUCgBtEZRtBrniEML8mTCRjDSXpCEwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYCIQD+ojvF8TsFnE7QpqIn3o7pXoYjiWWC1qS744mab0c2RAIhALlcdi1H/TaEv+N0+H3MdgcWun3jlAWUDcwqHT61aqbg",
+          "MIIByTCCAW6gAwIBAgICBkswCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA2MTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABAEqgd4lkV/wOgY8njYZf3fDYl5uBCm+K1pRc9xBRsYLTsg0LNx5yVw6Zqo18zBnm+Sk9IS9MHI9IdIAYk2106SjgZkwgZYwHQYDVR0OBBYEFAoAbRGUbQa54hDC/JkwkYw0l6QhMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMBIGCSsGAQQBgf1ZAQEB/wQCBQAwCgYIKoZIzj0EAwIDSQAwRgIhAIUjRdFRVPuN3n6EAsQsBJ/7YDLwDPGIJvyMKhuOrjwbAiEA4DS7/MfldKFFVo43JStQTIfgKCWmQ1tjfx8mi7J/cok="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "critical_extension"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate with an unknown critical extension",
+      "note": "Fails RFC 5280 \u00a76.1.4(o). The extension's OID, 1.3.6.1.4.1.32473.1, is in the arc that RFC 5612 reserves for examples, so no validator should recognize it."
+    },
+    {
+      "id": "V-XPATH-070",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBqQwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNzAwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUF+bLq7pg0J7kSt2mqrBRT1KADpkwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIAW6P/rOQELVP7ZcDUdhkWkQDt6aPR9/KqTfLf1/5vcmAiEAh5hNNDwzZJBbg5GT9PKgFTYsBzlZd0d3KKghwKnRyjc=",
+          "MIIB0zCCAXmgAwIBAgICBqUwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA3MDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABGVCLCJsLgmS0mGs3Gsx86RU2hRgOD4KLvghYIRlr8N2WFgFWMH/Zj4AzSiE+64ep3WluGuUYOPmZu6ExJnNKUGjgaQwgaEwHQYDVR0OBBYEFBfmy6u6YNCe5ErdpqqwUU9SgA6ZMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMB0GA1UdHgEB/wQTMBGgDzANhgtleGFtcGxlLmNvbTAKBggqhkjOPQQDAgNIADBFAiB/Kzk/OCfqG5hOMPHvsfnKZz3Dqniim+pdjE3Dnmg7TAIhAIHB/yVsPQkBUVGtDvVj1Go5o6xNx3DQxoQ8zSFYvyPx"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "name_constraints"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "SPIFFE ID outside the permitted URI names",
+      "note": "Fails RFC 5280 \u00a76.1.3(b). The intermediate's name constraints permit only URIs with the host example.com. The leaf's has example.org. A validator that doesn't support URI name constraints must reject the path too, because the extension is critical (RFC 5280 \u00a74.2.1.10). So a pass doesn't show that the constraint was evaluated."
+    },
+    {
+      "id": "V-XPATH-071",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBq4wCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNzEwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUoChrWHPx0AgutfUb9Abgw5JXLT4wKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQD5YM//O1Jb8BufL2zEDxPCzKM8uSNMwvY1x7S1SUs7ZwIgL4i2aGvU+OryolS34iRnszjGkedGQiaWyvVFKxBjFEI=",
+          "MIIB0zCCAXmgAwIBAgICBq8wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA3MTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCSxR3xQWjHxTKeIpSN3i+1uTq3Nw08+pRi3LwgpB89lr4LEx8WVASvwljqNvDdi6cXIckmZIeuYintce0CeKT6jgaQwgaEwHQYDVR0OBBYEFKAoa1hz8dAILrX1G/QG4MOSVy0+MB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMB0GA1UdHgEB/wQTMBGhDzANhgtleGFtcGxlLm9yZzAKBggqhkjOPQQDAgNIADBFAiEA4W2lV6kc+5ev0k9kvd87vjUaUtAmmWPo/uFvJjdkvmkCIGTFrUqFUjFt1xsLFylSEZpOR76ry5tYtYt7kO9dCsuC"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "name_constraints"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "SPIFFE ID inside the excluded URI names",
+      "note": "Fails RFC 5280 \u00a76.1.3(c). The intermediate's name constraints exclude URIs with the host example.org, which the leaf's has. A validator that doesn't support URI name constraints must reject the path too, because the extension is critical (RFC 5280 \u00a74.2.1.10). So a pass doesn't show that the constraint was evaluated."
+    },
+    {
+      "id": "V-XPATH-072",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2zCCAYGgAwIBAgICBrgwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwNzIwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAUlmcb0BkjGMesmsEIEuYBnonZbi8wKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIH0Clr1x2LVNhlhoj5EXSIvPJljrCHvTf3i1gAWo7TgeAiEA9HQvortLMFPbl0KjIQeR2svkue3hxl9rq0IETUb6bVM=",
+          "MIIB0jCCAXmgAwIBAgICBrkwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA3MjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABEInU7hwFXUrbL64yXxi7Cp2qW+HPH4/tgxsA/NK6gVHrO4JObaK4jA/ci9ylT/C8m0cnR0C4Rv/KYwKXxQ9TZSjgaQwgaEwHQYDVR0OBBYEFJZnG9AZIxjHrJrBCBLmAZ6J2W4vMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMB0GA1UdHgEB/wQTMBGgDzANhgtleGFtcGxlLm9yZzAKBggqhkjOPQQDAgNHADBEAiBtKjJxsav9uiQJlmo0wce5F24r3tVe0uJ2uPXLY5F90gIgZc2X9uV12/G19nLzpRqkHKJoro53xyb5SuUIO2NtBdI="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "SPIFFE ID inside the permitted URI names",
+      "note": "Passes RFC 5280 \u00a76.1. The intermediate's name constraints permit only URIs with the host example.org, which the leaf's has.",
+      "ambiguity": "The path is valid, but no clause obliges a validator to accept it. \u00a75.1 says which validation a validator must follow, not that it must accept whatever passes, and RFC 5280 \u00a76.2 lets an implementation further limit the valid paths. \u00a74.2 also says that libraries without support for URI name constraints will reject such certificates."
+    },
+    {
+      "id": "V-XPATH-080",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB1zCCAX2gAwIBAgICBwgwCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWeDUwOS1wYXRoIG90aGVyIENBIDA4MDAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBSCrgjCy6ZFZqHUFaKWQv2+/AkXODAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSAAwRQIhAIWeDRer8rncm/tDizcR5+0itYjJFhlLI//tcHP/4j83AiBH3K0AAY7bW9Lc7ASO7AJAYxCTukTpnAWXe7lkv3tulQ==",
+          "MIIBuTCCAWCgAwIBAgICBwkwCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWeDUwOS1wYXRoIG90aGVyIENBIDA4MDAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowITEfMB0GA1UEAwwWeDUwOS1wYXRoIG90aGVyIENBIDA4MDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJkscUB9AID84uOzMROxKTp5J5P0u+hiA+IqBa4fmow20fDYiSHwwh7X4y1cFtgVSDfzQSxPUWXhaI3LwZybgzajgYUwgYIwHQYDVR0OBBYEFIKuCMLLpkVmodQVopZC/b78CRc4MB8GA1UdIwQYMBaAFIKuCMLLpkVmodQVopZC/b78CRc4MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIAK2usabJU29XfIvlG4Br4WIePwIJZ4w8PqGese+JtE4AiBLGyxkKwUy4MzonsHrRSPbWJiv+qwkscRu7uYgESqTGg=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature",
+        "issuer_name"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "chain up to the peer's own root",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(1) and (4). The issuer of the leaf is the self-signed root in chain, and authorities doesn't have it. A root that the peer sends isn't a trust anchor: RFC 5280 \u00a76.1.1(d) trusts an anchor because it was delivered out of band."
+    },
+    {
+      "id": "V-XPATH-081",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3jCCAYOgAwIBAgICBxIwCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwODEgQjAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBT3yTDyVxwF6qcf7ham3deEZsVs2TAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSQAwRgIhAIQ+bhwDpDXtzMBzYUFDP4I//sYffd+VRWXPhCEMqP5/AiEAu7Hf1YyO0Lj1Gw57kQ+uaWAZTA/u9k/kOqXpjYZpyuQ=",
+          "MIIBtjCCAVygAwIBAgICBxQwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAnMSUwIwYDVQQDDBx4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA4MSBBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5aOhFHICzCBJnsCbnuG53fnXXqgQyGrWWWMoskVWrO+vY6OiYJ3qyXIOA2N7k3PTNiNP7oRi+XFkrsDyWSnGM6OBhTCBgjAdBgNVHQ4EFgQUILTvfK6qRFHXq0XXBoW5yoAaAW8wHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIgN5BffaUsRVgB4td5k40oS4mpK9E+0i5znTRVSfvJttoCIQDUGcge0ONW6l8jPtGzNkBnJFkH6wPYZyXpx4YnQXbTiQ=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": "reject",
+      "error_category": [
+        "signature",
+        "issuer_name"
+      ],
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "missing intermediate",
+      "note": "Fails RFC 5280 \u00a76.1.3(a)(1) and (4). The intermediate that issued the leaf isn't in chain, and neither the other intermediate nor the authority issued the leaf. How a validator obtains certificates is outside the scope of RFC 5280 \u00a76.1, but this operation gives it no others."
+    },
+    {
+      "id": "V-XPATH-084",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB3TCCAYOgAwIBAgICBzAwCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwODQgQjAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowGTEXMBUGA1UEAwwOeDUwOS1wYXRoIGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRAo4GqMIGnMB0GA1UdDgQWBBS/zb3lDs2zCFXnbLakzD9IW+x+KTAfBgNVHSMEGDAWgBSMSooxdJ+bI88482Cwup1KZDGoOzAoBgNVHREEITAfhh1zcGlmZmU6Ly9leGFtcGxlLm9yZy93b3JrbG9hZDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDSAAwRQIhAK971glj6R2Slg5V1gHlyBSHWbhTYhH+8BTYuUixCbXZAiBnxSz1rJ7H7kJTzen8Kl12mXACJt0wAgc/5R22X7eUdw==",
+          "MIIBtjCCAVygAwIBAgICBzIwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAnMSUwIwYDVQQDDBx4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA4NCBBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENWJf5uKjllQ4V5hoxxD5ZmmAKyswuzzSFHucScjhhGT6EnIaS2yfqEvWtyhO65PpOInsmVh0oOMsAqZFEVZKZKOBhTCBgjAdBgNVHQ4EFgQUyMfrj+qBoI7M5PApmMdx5zOAZgswHwYDVR0jBBgwFoAUH7Mk76piO4c6x39R2E8sTBmwkDMwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHwYDVR0RBBgwFoYUc3BpZmZlOi8vZXhhbXBsZS5vcmcwCgYIKoZIzj0EAwIDSAAwRQIhAJIL7styTSamMgpNcADP44KIOC+wVCSNTLj2XD999IoDAiBpS5fE1E3M3DtutrY1BLZXVMuEHBQ8nrABGQwuhDt5kQ==",
+          "MIIBxTCCAWygAwIBAgICBzEwCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwODQgQTAgFw0yMDAxMDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowJzElMCMGA1UEAwwceDUwOS1wYXRoIGludGVybWVkaWF0ZSAwODQgQjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABN35odPV7lhaRH7F0lFfA4DuAKnPGs0ZDhgTWZpSea9LnuJ1o+7sYiFSCRUUAEUX2urUQ+uLD4MtUzZKLIU6zPSjgYUwgYIwHQYDVR0OBBYEFIxKijF0n5sjzzjzYLC6nUpkMag7MB8GA1UdIwQYMBaAFMjH64/qgaCOzOTwKZjHceczgGYLMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0cAMEQCIDZTnB7X6pqVzX0DHGCLOfGygazu8I6nYZ2xhYd5YOAWAiAVMp5FfCUdofZU2/MDD91PukENg00WEnMuvPc/R8Wpog=="
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": null,
+      "basis": "mandatory",
+      "clauses": [
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediates in reverse order",
+      "note": "Passes RFC 5280 \u00a76.1. The path is valid with the intermediates in the order of issuance. chain has the one that the authority issued before the one that issued the leaf.",
+      "ambiguity": "This is a question of interoperability that no path validation rule covers. X509-SVID doesn't say in which order a peer sends its intermediates, and how a validator obtains the sequence of certificates is outside the scope of RFC 5280 \u00a76.1."
+    },
+    {
+      "id": "V-XPATH-090",
+      "operation": "validate_svid",
+      "input": {
+        "chain": [
+          "MIIB2jCCAYGgAwIBAgICB2wwCgYIKoZIzj0EAwIwJTEjMCEGA1UEAwwaeDUwOS1wYXRoIGludGVybWVkaWF0ZSAwOTAwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBkxFzAVBgNVBAMMDng1MDktcGF0aCBsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAED8zZLiyqVPu5zVL5rwVYs6zBV+uz4O/4XnAYCIOU2zOQWmE1pnmHcWK0c3PlmNHS+0MSc+J9oXFQVDl1ejzUQKOBqjCBpzAdBgNVHQ4EFgQUv8295Q7NswhV52y2pMw/SFvsfikwHwYDVR0jBBgwFoAU2R1CeTtga48B8zvyeMyjv0ruXWwwKAYDVR0RBCEwH4Ydc3BpZmZlOi8vZXhhbXBsZS5vcmcvd29ya2xvYWQwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCIA0/noZ08ESk+40StZJTCFVRcnh0kx9/dbYRkel8fZPPAiAoKkbfq5hRuiVKVd3yyIgsc6+y47CErETNxJzR+BVWkg==",
+          "MIIBtTCCAVqgAwIBAgICB20wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMeDUwOS1wYXRoIENBMCAXDTIwMDEwMTAwMDAwMFoYDzk5OTkxMjMxMjM1OTU5WjAlMSMwIQYDVQQDDBp4NTA5LXBhdGggaW50ZXJtZWRpYXRlIDA5MDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOW8nvurtLsyvPPJZYhdhH4Ay64K8w9ROWECiMAYVSu/s705J7ydmvGySZRbaVnGeFBUshk+UBbX6/BTlykaOUWjgYUwgYIwHQYDVR0OBBYEFNkdQnk7YGuPAfM78njMo79K7l1sMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUuY29tMAoGCCqGSM49BAMCA0kAMEYCIQDNZ0F1NfcVI4pnm50N+jYbMzSWnMqIarIPrr7PLJi54QIhAIrwjb5/i3GlRds94SPo6zGydNgN1wXUGeqzlpIsht32"
+        ],
+        "private_key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28M77SJjzb29t2jHtGiJLIFQRkNXbBRyA5d+dQpA7CChRANCAAQPzNkuLKpU+7nNUvmvBVizrMFX67Pg7/hecBgIg5TbM5BaYTWmeYdxYrRzc+WY0dL7QxJz4n2hcVBUOXV6PNRA",
+        "trust_domain": "example.org",
+        "authorities": [
+          "MIIBpjCCAUugAwIBAgIBATAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx4NTA5LXBhdGggQ0EwIBcNMjAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMBcxFTATBgNVBAMMDHg1MDktcGF0aCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNKYI63asvLAs8gwfXHH7ZhNhCd6NJOKK/61kw6OfN/ehSrRnhqhYNzgD/g7RZ3fPFfe0XQkH8msXvDMt/jW5hijgYUwgYIwHQYDVR0OBBYEFB+zJO+qYjuHOsd/UdhPLEwZsJAzMB8GA1UdIwQYMBaAFB+zJO+qYjuHOsd/UdhPLEwZsJAzMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB8GA1UdEQQYMBaGFHNwaWZmZTovL2V4YW1wbGUub3JnMAoGCCqGSM49BAMCA0kAMEYCIQCWGE2NSm6JVcQgKkHp8HRXut3v+zEkFbQ4VO8P9EQxVwIhANWcj295enJZK+oISw3ZarfrkXtGMvX3ryzmwJNJwgr7"
+        ]
+      },
+      "expected": null,
+      "basis": "recommended",
+      "clauses": [
+        {
+          "section": "3.2",
+          "text": "If present, the SPIFFE ID of a signing certificate MUST NOT have a path component, and SHOULD reside in the trust domain of any leaf SVIDs it issues."
+        },
+        {
+          "section": "5.1",
+          "text": "The validation of trust in a given SVID is based on standard X.509 path validation, and MUST follow [RFC 5280][1] path validation semantics."
+        }
+      ],
+      "rule": "intermediate with a SPIFFE ID in another trust domain",
+      "note": "Passes RFC 5280 \u00a76.1. The intermediate's SPIFFE ID is spiffe://example.com, and the leaf's is spiffe://example.org/workload.",
+      "ambiguity": "\u00a73.2 only recommends that the issuer's SPIFFE ID be in the leaf's trust domain, and the recommendation is for whoever issues certificates. \u00a75.2 says that the signing authority must have been authorized to issue the leaf, but not that its SPIFFE ID shows that. A validator that checks the ID limits the valid paths further, which RFC 5280 \u00a76.2 allows."
+    }
+  ]
+}
