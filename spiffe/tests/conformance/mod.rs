@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 /// The corpus tag of the vendored manifests.
-const CORPUS: &str = "v0.5.0";
+const CORPUS: &str = "v0.6.0";
 /// Far longer than an operation needs, so that only a hang reaches it.
 const TIMEOUT: Duration = Duration::from_secs(5);
 

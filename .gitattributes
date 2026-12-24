@@ -1,4 +1,5 @@
 spiffe/tests/testdata/spiffe-conformance/bundle-selection.json -text
 spiffe/tests/testdata/spiffe-conformance/jwt-svid.json -text
 spiffe/tests/testdata/spiffe-conformance/spiffe-id.json -text
+spiffe/tests/testdata/spiffe-conformance/x509-path.json -text
 spiffe/tests/testdata/spiffe-conformance/x509-svid.json -text

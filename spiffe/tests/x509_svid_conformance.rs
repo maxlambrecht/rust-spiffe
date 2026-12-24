@@ -1,4 +1,5 @@
-//! Runs the spiffe-conformance X.509-SVID vectors against [`verify_chain`].
+//! Runs the spiffe-conformance X.509-SVID and certification path vectors against
+//! [`verify_chain`].
 //!
 //! See `testdata/spiffe-conformance/README.md` for the corpus version and its
 //! provenance. The results cover that version of the corpus only.
@@ -23,10 +24,15 @@ mod tests {
     use spiffe::svid::x509::{verify_chain, X509VerifyOptions};
     use spiffe::{TrustDomain, X509Bundle, X509BundleSet, X509SvidError};
 
-    const MANIFEST: &[u8] = include_bytes!("testdata/spiffe-conformance/x509-svid.json");
-    const MANIFEST_SHA256: &str =
+    const SVID_MANIFEST: &[u8] = include_bytes!("testdata/spiffe-conformance/x509-svid.json");
+    const SVID_MANIFEST_SHA256: &str =
         "2cd3782e562637a5bdc5bccfdbaf4cf88bd19d936e53cbc41e55f86d38c70f7e";
-    const CASES: usize = 26;
+    const SVID_CASES: usize = 26;
+
+    const PATH_MANIFEST: &[u8] = include_bytes!("testdata/spiffe-conformance/x509-path.json");
+    const PATH_MANIFEST_SHA256: &str =
+        "df1eb83d941738ca263071e3f0b681f79fb45fc0de70d53c7e0a9633036b19fe";
+    const PATH_CASES: usize = 28;
 
     fn certificates(input: &Value, key: &str) -> Vec<Vec<u8>> {
         input
@@ -82,6 +88,21 @@ mod tests {
             scored: 14,
             unscored: 12,
         };
-        run(&load(MANIFEST, MANIFEST_SHA256), CASES, &[operation]);
+        let manifest = load(SVID_MANIFEST, SVID_MANIFEST_SHA256);
+        run(&manifest, SVID_CASES, &[operation]);
+    }
+
+    #[test]
+    fn x509_path_vectors() {
+        let operation = Operation {
+            name: "validate_svid",
+            run: validate_svid,
+            // Paths with one and two intermediates.
+            setup: &["V-XPATH-001", "V-XPATH-002"],
+            scored: 20,
+            unscored: 8,
+        };
+        let manifest = load(PATH_MANIFEST, PATH_MANIFEST_SHA256);
+        run(&manifest, PATH_CASES, &[operation]);
     }
 }
