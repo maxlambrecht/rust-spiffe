@@ -229,11 +229,20 @@ pub(crate) async fn server(steps: Vec<Step>) -> Server {
 /// No OS socket is involved, so tests can run it under paused tokio time: the runtime
 /// only auto-advances the clock when no task can make progress.
 pub(crate) fn serve_duplex(steps: Vec<Step>) -> (Server, super::lifecycle_test_support::Factory) {
+    let (incoming, factory) = duplex_transport();
+    let server = serve_incoming("duplex".to_owned(), incoming, steps);
+    (server, factory)
+}
+
+/// A client factory, and the server's side of the in-process connections its clients open.
+pub(crate) fn duplex_transport() -> (
+    impl futures::Stream<Item = Result<tokio::io::DuplexStream, std::io::Error>> + Send + 'static,
+    super::lifecycle_test_support::Factory,
+) {
     let (tx, rx) = mpsc::unbounded_channel::<tokio::io::DuplexStream>();
     let incoming = futures::stream::unfold(rx, async |mut rx| {
         rx.recv().await.map(|io| (Ok::<_, std::io::Error>(io), rx))
     });
-    let server = serve_incoming("duplex".to_owned(), incoming, steps);
     let factory: super::lifecycle_test_support::Factory = Arc::new(move || {
         let tx = tx.clone();
         Box::pin(async move {
@@ -255,7 +264,7 @@ pub(crate) fn serve_duplex(steps: Vec<Step>) -> (Server, super::lifecycle_test_s
             ))
         })
     });
-    (server, factory)
+    (incoming, factory)
 }
 
 #[cfg(feature = "jwt-source")]

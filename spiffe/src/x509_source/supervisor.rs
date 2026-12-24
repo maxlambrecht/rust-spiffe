@@ -1942,7 +1942,7 @@ mod tests {
     }
 
     /// A self-signed X509-SVID leaf for `spiffe_id` and its PKCS#8 key.
-    fn generated_svid(spiffe_id: &str) -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn generated_svid(spiffe_id: &str) -> (Vec<u8>, Vec<u8>) {
         use openssl::asn1::Asn1Time;
         use openssl::ec::{EcGroup, EcKey};
         use openssl::hash::MessageDigest;
@@ -2565,3 +2565,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sequence_tests.rs"]
+mod sequence_tests;
