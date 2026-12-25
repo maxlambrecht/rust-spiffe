@@ -40,8 +40,9 @@ impl<'a> X509VerifyOptions<'a> {
     /// Creates options that allow `algorithms` for signatures on the path.
     ///
     /// With rustls, pass the `signature_verification_algorithms.all` of the `CryptoProvider` that
-    /// the TLS configuration uses; this also covers FIPS and other third-party providers. Without
-    /// rustls, the `ring` or `aws-lc-rs` features of `rustls-webpki` provide lists such as
+    /// the TLS configuration uses; this also covers FIPS and other third-party providers. For
+    /// OpenSSL, use `rustls_openssl::default_provider().signature_verification_algorithms.all`.
+    /// Without rustls, the `ring` or `aws-lc-rs` features of `rustls-webpki` provide lists such as
     /// `webpki::ALL_VERIFICATION_ALGS`.
     ///
     /// Signatures made with any other algorithm fail verification.

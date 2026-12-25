@@ -98,6 +98,7 @@ CONTEXT = {
         "deps": 'rustls = "0.23"',
     },
     ("spiffe-rustls/README.md", "Crypto provider"): {"deps": 'rustls = "0.23"'},
+    ("spiffe-rustls/README.md", "Another provider: OpenSSL"): {"args": SOURCE},
     ("spire-api/README.md", "Streaming updates"): {
         "after": "Quick start",
         "prose": ["futures-util"],
