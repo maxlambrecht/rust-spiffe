@@ -1877,6 +1877,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-openssl"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddabe409dbf2e374bae07c4b8cc90dbb890de5a47890312c46951661eb78760c"
+dependencies = [
+ "foreign-types",
+ "once_cell",
+ "openssl",
+ "openssl-sys",
+ "rustls",
+ "zeroize",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2142,6 +2156,22 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tonic-rustls",
+ "tower",
+]
+
+[[package]]
+name = "spiffe-rustls-openssl-tests"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "prost",
+ "rustls",
+ "rustls-openssl",
+ "spiffe",
+ "spiffe-rustls",
+ "tokio",
+ "tonic",
+ "tonic-prost",
  "tower",
 ]
 
