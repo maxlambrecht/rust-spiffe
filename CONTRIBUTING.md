@@ -37,7 +37,7 @@ make check
 make all
 
 # Run CI checks locally: everything CI runs except loom, fuzz-check,
-# examples and published-check
+# examples and the nightly checks
 make ci
 
 # Run integration tests (requires the SPIRE setup in "Integration Tests" below)
@@ -275,14 +275,19 @@ reduced test lanes. It leaves out `make loom`, `make fuzz-check`, `make examples
 the example pairs. It needs the [integration test setup](#integration-tests), the Rust
 1.88 toolchain, `cargo-audit` and `cargo-deny`.
 
-Every night, and when started by hand, CI also builds the newest release of each crate
-on crates.io in new projects (`make published-check`), which `make ci` leaves out. If
-that fails and crates.io was available, find out whether a dependency's release broke
-our crate and it needs a patch release.
+Every night, and when started by hand, CI also runs two checks that `make ci` leaves out.
+Both build the newest releases on crates.io in new projects:
+
+* `make published-check` builds each crate. If it fails and crates.io was available, find
+  out whether a dependency's release broke our crate and it needs a patch release.
+* `make dependents-check` builds the crates that use `spiffe` with the `spiffe` of this
+  repository. If only this one fails, a compatible `spiffe` release would break them,
+  usually because a `#[doc(hidden)]` item they use changed. Restore the item.
 
 Release checks validate package contents, and public API compatibility with
 `cargo-semver-checks`. Release checks also verify that the packaged library builds
-without development dependencies in every CI feature configuration. They run only at
+without development dependencies in every CI feature configuration, and for `spiffe`,
+that the published crates that use it build with the packaged one. They run only at
 release time, because they can fail when the registry or a tool is unavailable, without
 a source regression.
 
