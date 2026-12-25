@@ -8,6 +8,7 @@ members = [
     "spiffe-rustls-grpc-examples",
     "spiffe/fuzz",
     "spiffe-rustls/fuzz",
+    "spiffe-rustls/openssl-tests",
     "xtask",
 ]
 # Release verification unpacks published archives under target/ and builds them

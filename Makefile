@@ -51,7 +51,7 @@ NO_FEATURES_LANE := @none
   audit deny published-check dependents-check release-check release-docs-check \
   lanes \
   codegen-check secret-inventory \
-  spiffe spire-api spiffe-rustls spiffe-rustls-tokio \
+  spiffe spire-api spiffe-rustls spiffe-rustls-openssl spiffe-rustls-tokio \
   spiffe-all-lanes spiffe-jwt-provider-conflict rustls-all-lanes rustls-tokio-all-lanes \
   spiffe-ci-test spire-api-ci-test spiffe-rustls-ci-test spiffe-rustls-tokio-ci-test
 
@@ -382,6 +382,8 @@ lint: fmt-check
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_TOKIO_MANIFEST),spiffe-rustls-tokio: clippy (dev lanes),clippy,$(RUSTLS_TOKIO_DEV_FEATURES))
 	$(info ==> xtask: clippy)
 	$(CARGO) clippy $(LOCKED) --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+	$(info ==> spiffe-rustls-openssl-tests: clippy)
+	$(CARGO) clippy $(LOCKED) --manifest-path spiffe-rustls/openssl-tests/Cargo.toml --all-targets -- -D warnings
 	$(info ==> spiffe-rustls-grpc-examples: clippy)
 	$(CARGO) clippy $(LOCKED) --manifest-path spiffe-rustls-grpc-examples/Cargo.toml --all-targets -- -D warnings
 
@@ -464,12 +466,24 @@ spire-api:
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: test,test,$(SPIRE_API_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: doctests,doc,$(SPIRE_API_ALL_FEATURES))
 
-spiffe-rustls: rustls-all-lanes
+spiffe-rustls: rustls-all-lanes spiffe-rustls-openssl
 rustls-all-lanes:
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: clippy (all lanes),clippy,$(RUSTLS_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: build  (all lanes),build,$(RUSTLS_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: test   (all lanes),test,$(RUSTLS_ALL_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: doctests (all lanes),doc,$(RUSTLS_ALL_FEATURES))
+
+# Handshakes in a build without ring or aws-lc-rs. It selects one package, so that the
+# features of the other workspace members don't reach it.
+spiffe-rustls-openssl:
+	@set -euo pipefail; \
+	echo "==> spiffe-rustls: OpenSSL as the crypto provider"; \
+	tree="$$($(CARGO) tree $(LOCKED) -p spiffe-rustls-openssl-tests --target all --prefix none)"; \
+	if grep -E '^(ring|aws-lc-[a-z-]+) v' <<<"$$tree"; then \
+	  echo "Error: this build must not depend on ring or aws-lc-rs" >&2; \
+	  exit 1; \
+	fi; \
+	$(CARGO) test $(LOCKED) -p spiffe-rustls-openssl-tests
 
 spiffe-rustls-tokio: rustls-tokio-all-lanes
 rustls-tokio-all-lanes:
@@ -489,7 +503,7 @@ spire-api-ci-test:
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: test,test,$(SPIRE_API_CI_FEATURES))
 	$(call _run_feature_lanes,$(SPIRE_API_MANIFEST),spire-api: doctests,doc,$(SPIRE_API_CI_FEATURES))
 
-spiffe-rustls-ci-test:
+spiffe-rustls-ci-test: spiffe-rustls-openssl
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: test (CI lanes),test,$(RUSTLS_CI_FEATURES))
 	$(call _run_feature_lanes,$(SPIFFE_RUSTLS_MANIFEST),spiffe-rustls: doctests (CI lanes),doc,$(RUSTLS_CI_FEATURES))
 

@@ -1,0 +1,27 @@
+[package]
+name = "spiffe-rustls-openssl-tests"
+version = "0.0.0"
+edition = "2021"
+license.workspace = true
+publish = false
+description = "Handshakes of spiffe-rustls with a provider other than ring and aws-lc-rs"
+
+[lints]
+workspace = true
+
+# `make spiffe-rustls-openssl` checks that neither ring nor aws-lc-rs is in this crate's
+# dependency tree. A crate of its own keeps `rustls-openssl` out of the manifest and the
+# other test lanes of `spiffe-rustls`.
+[dependencies]
+rustls = { version = "0.23.29", default-features = false, features = ["std"] }
+# `vendored` as in the tests of `spiffe`. CI links the system's OpenSSL instead.
+rustls-openssl = { version = "0.4.2", features = ["vendored"] }
+spiffe = { path = "../../spiffe", features = ["x509-source"] }
+spiffe-rustls = { path = "..", default-features = false }
+# These serve a local Workload API.
+futures = { version = "0.3", default-features = false }
+prost = "0.14"
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "net", "time", "sync"] }
+tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
+tonic-prost = "0.14"
+tower = { version = "0.5", features = ["util"] }

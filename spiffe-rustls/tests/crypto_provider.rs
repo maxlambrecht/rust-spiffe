@@ -20,8 +20,12 @@ fn ring_provider() -> rustls::crypto::CryptoProvider {
 }
 
 #[cfg(test)]
+#[path = "support/loopback.rs"]
+mod loopback;
+
+#[cfg(test)]
 mod provider {
-    use futures::{stream, StreamExt as _};
+    use crate::loopback;
     use rustls::crypto::{CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom};
     use rustls::pki_types::PrivateKeyDer;
     use spiffe::X509Source;
@@ -29,66 +33,11 @@ mod provider {
         authorizer, client_cert_resolver, client_cert_verifier, mtls_client, mtls_server,
         server_cert_resolver, server_cert_verifier, tls_server, Error,
     };
-    use std::{convert::Infallible, future::ready, sync::Arc, time::Duration};
-    use tokio::{net::TcpListener, task::JoinHandle};
+    use std::sync::Arc;
+    use tokio::task::JoinHandle;
 
-    #[expect(
-        clippy::allow_attributes,
-        reason = "dead_code fires here on stable but not on the 1.88 MSRV"
-    )]
-    #[allow(dead_code, reason = "the shared wire module also defines JWT messages")]
-    mod wire {
-        include!("support/workload_wire.rs");
-    }
-    use wire::{X509svid, X509svidRequest, X509svidResponse};
-
-    const LEAF: &[u8] = include_bytes!("fixtures/withdrawal/a.der");
-    const KEY: &[u8] = include_bytes!("fixtures/withdrawal/a.pkcs8");
-    const CA: &[u8] = include_bytes!("fixtures/withdrawal/a-ca.der");
-
-    /// Serves one X.509-SVID response and keeps the stream open.
     async fn source() -> (X509Source, JoinHandle<()>) {
-        let response = X509svidResponse {
-            svids: vec![X509svid {
-                spiffe_id: "spiffe://example.org/service".into(),
-                x509_svid: LEAF.into(),
-                x509_svid_key: KEY.into(),
-                bundle: CA.into(),
-                hint: String::new(),
-            }],
-            ..Default::default()
-        };
-        let service = tower::service_fn(
-            move |request: tonic::codegen::http::Request<tonic::body::Body>| {
-                let response = response.clone();
-                async move {
-                    let fetch = tower::service_fn(move |_: tonic::Request<X509svidRequest>| {
-                        let replies = stream::iter([Ok(response.clone())]).chain(stream::pending());
-                        ready(Ok::<_, tonic::Status>(tonic::Response::new(replies)))
-                    });
-                    let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-                    Ok::<_, Infallible>(grpc.server_streaming(fetch, request).await)
-                }
-            },
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            tonic::transport::Server::builder()
-                .serve_with_incoming(
-                    service,
-                    tonic::transport::server::TcpIncoming::from(listener),
-                )
-                .await
-                .unwrap();
-        });
-        let source = tokio::time::timeout(
-            Duration::from_secs(5),
-            X509Source::builder().endpoint(endpoint).build(),
-        )
-        .await
-        .expect("source initialization")
-        .unwrap();
+        let (source, _updates, server) = loopback::source(loopback::SERVICE).await;
         (source, server)
     }
 
@@ -213,7 +162,7 @@ mod provider {
                 server.crypto_provider().cipher_suites,
                 backend.cipher_suites
             );
-            support::handshake(Arc::new(client), Arc::new(server)).unwrap();
+            loopback::handshake(Arc::new(client), Arc::new(server)).unwrap();
         }
         #[cfg(not(any(
             all(feature = "ring", not(feature = "aws-lc-rs")),
@@ -384,16 +333,16 @@ mod provider {
                 Arc::new(config)
             };
 
-            support::handshake(client(&full), server(&full)).expect("control handshake");
-            support::handshake(client(&reduced), server(&full))
+            loopback::handshake(client(&full), server(&full)).expect("control handshake");
+            loopback::handshake(client(&reduced), server(&full))
                 .expect_err("client verifier must use the explicit provider's algorithms");
-            support::handshake(client(&full), server(&reduced))
+            loopback::handshake(client(&full), server(&reduced))
                 .expect_err("server verifier must use the explicit provider's algorithms");
 
             let chain_reduced = ed25519_chain_only();
-            support::handshake(client(&chain_reduced), server(&full))
+            loopback::handshake(client(&chain_reduced), server(&full))
                 .expect_err("client verifier must check the chain with the explicit provider");
-            support::handshake(client(&full), server(&chain_reduced))
+            loopback::handshake(client(&full), server(&chain_reduced))
                 .expect_err("server verifier must check the chain with the explicit provider");
 
             source.shutdown().await.unwrap();
@@ -425,9 +374,9 @@ mod provider {
                 Arc::new(config)
             };
 
-            support::handshake(client(&ring), server(&aws_lc))
+            loopback::handshake(client(&ring), server(&aws_lc))
                 .expect("ring client, aws-lc-rs server");
-            support::handshake(client(&aws_lc), server(&ring))
+            loopback::handshake(client(&aws_lc), server(&ring))
                 .expect("aws-lc-rs client, ring server");
 
             source.shutdown().await.unwrap();
@@ -467,45 +416,6 @@ mod provider {
             }
             source.shutdown().await.unwrap();
             server.abort();
-        }
-    }
-
-    #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
-    mod support {
-        use std::io::Cursor;
-        use std::sync::Arc;
-
-        /// Runs an in-memory handshake to completion or to the first error.
-        #[expect(
-            clippy::unwrap_in_result,
-            clippy::panic_in_result_fn,
-            reason = "in-memory test I/O and the fixed name are infallible; TLS errors are returned"
-        )]
-        pub(super) fn handshake(
-            client: Arc<rustls::ClientConfig>,
-            server: Arc<rustls::ServerConfig>,
-        ) -> Result<(), rustls::Error> {
-            let mut client =
-                rustls::ClientConnection::new(client, "example.org".try_into().unwrap())?;
-            let mut server = rustls::ServerConnection::new(server)?;
-            for _ in 0..32 {
-                let mut bytes = Vec::new();
-                client.write_tls(&mut bytes).unwrap();
-                if !bytes.is_empty() {
-                    server.read_tls(&mut Cursor::new(bytes)).unwrap();
-                    server.process_new_packets()?;
-                }
-                let mut bytes = Vec::new();
-                server.write_tls(&mut bytes).unwrap();
-                if !bytes.is_empty() {
-                    client.read_tls(&mut Cursor::new(bytes)).unwrap();
-                    client.process_new_packets()?;
-                }
-                if !client.is_handshaking() && !server.is_handshaking() {
-                    return Ok(());
-                }
-            }
-            panic!("handshake made no progress");
         }
     }
 }
