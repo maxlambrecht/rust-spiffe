@@ -1,9 +1,10 @@
-//! Core SPIFFE identity types, Workload API sources, and experimental Broker API bindings.
+//! [SPIFFE Workload API] client and types for SPIFFE IDs, X.509-SVIDs, JWT-SVIDs, and trust
+//! bundles.
 //!
-//! The crate fetches a workload's X.509-SVIDs, JWT-SVIDs and trust bundles from a
-//! [SPIFFE Workload API] endpoint, such as a SPIRE agent, and keeps X.509-SVIDs and bundles
-//! current as they rotate. The identity types ([`SpiffeId`], [`TrustDomain`], [`X509Svid`],
-//! [`JwtSvid`] and the bundles) also work without the Workload API.
+//! The crate fetches a workload's SVIDs and bundles from a Workload API endpoint, such as a
+//! SPIRE agent, and keeps X.509-SVIDs and bundles current as they rotate. The types
+//! ([`SpiffeId`], [`TrustDomain`], [`X509Svid`], [`JwtSvid`] and the bundles) also work
+//! without the Workload API.
 //!
 //! It does not do TLS: [`spiffe-rustls`] builds rustls configurations from an
 //! [`X509Source`].

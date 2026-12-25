@@ -1,11 +1,11 @@
-//! SPIFFE-based mutual TLS integration for rustls.
+//! Mutual TLS with SPIFFE identities and peer authorization for rustls.
 //!
 //! The crate builds [`rustls::ClientConfig`] and [`rustls::ServerConfig`] values from a
-//! [`spiffe::X509Source`]. A configuration presents the workload's X.509-SVID, verifies the
-//! peer's chain against the bundle of the peer's trust domain, and accepts the peer only if
-//! an [`Authorizer`] you supply accepts its SPIFFE ID. Each new handshake uses the source's
-//! current SVID and bundles, so rotation needs no restart. Cryptography and the TLS
-//! protocol are left to [`rustls`].
+//! [`spiffe::X509Source`]. For mutual TLS, a configuration presents the workload's
+//! X.509-SVID, verifies the peer's chain against the bundle of the peer's trust domain, and
+//! accepts the peer only if an [`Authorizer`] you supply accepts its SPIFFE ID. Each new
+//! handshake uses the source's current SVID and bundles, so rotation needs no restart.
+//! Cryptography and the TLS protocol are left to [`rustls`].
 //!
 //! # Quick start
 //!

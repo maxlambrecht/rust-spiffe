@@ -4,16 +4,16 @@
 [![spiffe-rustls on docs.rs](https://docs.rs/spiffe-rustls/badge.svg)](https://docs.rs/spiffe-rustls)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88+-orange.svg)](https://www.rust-lang.org)
 
-[SPIFFE](https://spiffe.io)-based mutual TLS integration for rustls.
+Mutual TLS with [SPIFFE](https://spiffe.io) identities and peer authorization for [rustls](https://crates.io/crates/rustls).
 
 Upgrading from 0.11? See the [0.12 migration guide](../docs/migration-spiffe-rustls-0.12.md).
 
 The crate builds `rustls::ClientConfig` and `rustls::ServerConfig` values from a
-[`spiffe::X509Source`](https://crates.io/crates/spiffe). A configuration presents the
-workload's X.509-SVID (SPIFFE Verifiable Identity Document), verifies the peer's chain against
-the bundle of the peer's trust domain, and accepts the peer only if an authorizer you supply
-accepts its SPIFFE ID. Each new handshake uses the source's current SVID and bundles, so
-rotation needs no restart.
+[`spiffe::X509Source`](https://crates.io/crates/spiffe). For mutual TLS, a configuration
+presents the workload's X.509-SVID (SPIFFE Verifiable Identity Document), verifies the peer's
+chain against the bundle of the peer's trust domain, and accepts the peer only if an authorizer
+you supply accepts its SPIFFE ID. Each new handshake uses the source's current SVID and
+bundles, so rotation needs no restart.
 
 It does no I/O and has no HTTP or gRPC layer: the configurations work with any stack on
 rustls 0.23. [`spiffe-rustls-tokio`](https://crates.io/crates/spiffe-rustls-tokio) adds an

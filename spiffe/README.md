@@ -4,15 +4,14 @@
 [![spiffe on docs.rs](https://docs.rs/spiffe/badge.svg)](https://docs.rs/spiffe)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88+-orange.svg)](https://www.rust-lang.org)
 
-Core [SPIFFE](https://spiffe.io) identity types, Workload API sources, and experimental Broker API bindings.
+[SPIFFE](https://spiffe.io) [Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md) client and types for SPIFFE IDs, X.509-SVIDs, JWT-SVIDs, and trust bundles.
 
 Upgrading from 0.19? See the [0.20 migration guide](../docs/migration-spiffe-0.20.md).
 
-The crate fetches a workload's X.509-SVIDs, JWT-SVIDs and trust bundles from a SPIFFE
-[Workload API](https://github.com/spiffe/spiffe/blob/14c9d4ff5094a8a6bd1613136bba3d4e46a799f7/standards/SPIFFE_Workload_API.md) endpoint,
-such as a [SPIRE](https://github.com/spiffe/spire) agent, and keeps X.509-SVIDs and bundles
-current as they rotate. It also has the types for SPIFFE IDs, trust domains, SVIDs (SPIFFE
-Verifiable Identity Documents) and bundles, which work without the Workload API.
+The crate fetches a workload's SVIDs (SPIFFE Verifiable Identity Documents) and bundles from a
+Workload API endpoint, such as a [SPIRE](https://github.com/spiffe/spire) agent, and keeps
+X.509-SVIDs and bundles current as they rotate. The types, including `TrustDomain`, also work
+without the Workload API.
 
 It does not do TLS. For mutual TLS (mTLS) with rustls use
 [`spiffe-rustls`](https://crates.io/crates/spiffe-rustls), which builds on this crate's
