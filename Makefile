@@ -48,7 +48,7 @@ NO_FEATURES_LANE := @none
   coverage \
   msrv \
   examples \
-  audit deny published-check release-check release-docs-check \
+  audit deny published-check dependents-check release-check release-docs-check \
   lanes \
   codegen-check secret-inventory \
   spiffe spire-api spiffe-rustls spiffe-rustls-tokio \
@@ -77,7 +77,7 @@ help:
 	@echo "  make examples       Build examples (and run the gRPC example test)"
 	@echo ""
 	@echo "CI targets:"
-	@echo "  make ci             Everything CI runs except loom, fuzz-check, examples and published-check (all lanes)"
+	@echo "  make ci             Everything CI runs except loom, fuzz-check, examples and the nightly checks (all lanes)"
 	@echo ""
 	@echo "Per-crate (full lane sweeps):"
 	@echo "  make spiffe"
@@ -97,6 +97,7 @@ help:
 	@echo "  make msrv                MSRV policy checks (representative lanes)"
 	@echo "  make audit | deny        Dependency checks"
 	@echo "  make published-check     Build the newest release of each crate in new projects"
+	@echo "  make dependents-check    The same for the crates that use spiffe, with the one in SPIFFE_DIR"
 	@echo "  make release-check CRATE=<name>"
 	@echo "  make release-docs-check CRATE=<name>  Release doc link and version checks"
 	@echo "  make fuzz                Fuzz targets (see make/fuzz.mk)"
@@ -640,37 +641,66 @@ deny:
 	@command -v cargo-deny >/dev/null 2>&1 || { echo "Error: cargo-deny not found. Install with: cargo install cargo-deny"; exit 1; }
 	$(CARGO) deny $(LOCKED) check
 
-# Builds the newest release of each crate on crates.io as a new project gets it:
+# Both targets build the newest releases on crates.io as a new project gets them:
 # without our lockfile and development dependencies, and with the newest dependencies.
-# CI runs it every night and not on pull requests, because it depends on crates.io.
+# CI runs them every night and not on pull requests, because they depend on crates.io.
+#
+# dependents-check replaces `spiffe` with the one in SPIFFE_DIR. Published crates use
+# #[doc(hidden)] items of `spiffe`, which cargo-semver-checks ignores.
 #
 # Each project is the arguments of its `cargo add`, which writes the newest release as
 # the minimum. With "*", Cargo would take an older release of ours without saying so
 # when the newest can't be resolved. Each crate also has a project of its own, because
 # another one could enable a feature that it forgot to ask for. `cargo fetch` keeps
 # failures of crates.io apart from failed builds.
-published-check:
-	$(info ==> Published crates in new projects)
+#
+# Cargo only warns when it doesn't use a patch. That is right when the published crate
+# doesn't accept the candidate's version, such as the next breaking one. Asking for that
+# version makes Cargo say so; any other answer is a failure.
+SPIFFE_DIR := spiffe
+DEPENDENT_PROJECTS := \
+  'spiffe-rustls' \
+  'spiffe-rustls --no-default-features --features ring' \
+  'spiffe-rustls-tokio' \
+  'spire-api'
+
+published-check: candidate :=
+published-check: projects := \
+  'spiffe --features x509-source' \
+  'spiffe --features x509-source,jwt-source,jwt-verify-rust-crypto' \
+  'spiffe --features x509-source,jwt-source,jwt-verify-aws-lc-rs' \
+  'spiffe --features x509-verify' \
+  $(DEPENDENT_PROJECTS)
+dependents-check: candidate := $(SPIFFE_DIR)
+dependents-check: projects := $(DEPENDENT_PROJECTS)
+
+published-check dependents-check:
+	@echo "==> Published crates in new projects$(if $(candidate), with spiffe from $(candidate))"
 	@set -euo pipefail; \
+	patch=; \
+	if [ -n "$(candidate)" ]; then \
+	  path="$$(cd "$(candidate)" && pwd)"; \
+	  patch="[patch.crates-io]"$$'\n'"spiffe = { path = \"$$path\" }"; \
+	fi; \
 	dir="$$(mktemp -d)"; cd "$$dir"; dir="$$PWD"; trap 'rm -rf "$$dir"' EXIT; \
 	export CARGO_TARGET_DIR="$$dir/target" CARGO_NET_OFFLINE=false; \
 	n=0; failed=; \
-	for project in \
-	  'spiffe --features x509-source' \
-	  'spiffe --features x509-source,jwt-source,jwt-verify-rust-crypto' \
-	  'spiffe --features x509-source,jwt-source,jwt-verify-aws-lc-rs' \
-	  'spiffe --features x509-verify' \
-	  'spiffe-rustls' \
-	  'spiffe-rustls --no-default-features --features ring' \
-	  'spiffe-rustls-tokio' \
-	  'spire-api'; \
-	do \
+	for project in $(projects); do \
 	  echo "---- cargo add $$project"; \
 	  n=$$((n + 1)); \
 	  if ! { mkdir -p "$$dir/$$n/src" && cd "$$dir/$$n" && touch src/lib.rs && \
-	    printf '[package]\nname = "consumer"\nedition = "2024"\n[workspace]\n' > Cargo.toml && \
+	    printf '[package]\nname = "consumer"\nedition = "2024"\n[workspace]\n%s\n' "$$patch" > Cargo.toml && \
 	    $(CARGO) add --quiet --ignore-rust-version $$project && grep '^spi' Cargo.toml && $(CARGO) fetch --quiet; }; then \
 	    failed="$$failed"$$'\n'"  can't set up, resolve or download: $$project"; \
+	  elif [ -n "$$patch" ] && [[ "$$($(CARGO) pkgid spiffe)" != path+* ]]; then \
+	    version="$$(sed -n '/^\[\[patch\.unused/,$$ s/^version = "\(.*\)"/\1/p' Cargo.lock)"; \
+	    if ! out="$$($(CARGO) update spiffe --precise "$$version" 2>&1)" && \
+	      grep -qxF "candidate versions found which didn't match: $$version" <<< "$$out"; then \
+	      echo "Not built: this release doesn't accept spiffe $$version"; \
+	    else \
+	      printf '%s\n' "$$out" >&2; \
+	      failed="$$failed"$$'\n'"  doesn't use the candidate spiffe $$version: $$project"; \
+	    fi; \
 	  elif ! $(CARGO) build --quiet --offline; then \
 	    failed="$$failed"$$'\n'"  doesn't build: $$project"; \
 	  fi; \
@@ -817,6 +847,7 @@ release-check: lock-check release-docs-check
 	$(call _run_feature_lanes,$(RELEASE_VERIFY_DIR)/$(CRATE)/Cargo.toml,$(CRATE): extracted-package tests,test,$(RELEASE_FEATURES_$(CRATE)))
 	$(call _run_feature_lanes,$(RELEASE_VERIFY_DIR)/$(CRATE)/Cargo.toml,$(CRATE): extracted-package doctests,doc,$(RELEASE_FEATURES_$(CRATE)))
 	$(call _run_feature_lanes,$(RELEASE_VERIFY_DIR)/$(CRATE)/Cargo.toml,$(CRATE): extracted-package feature lanes,check,$(RELEASE_CHECK_LANES_$(CRATE)))
+	$(if $(filter spiffe,$(CRATE)),$(MAKE) dependents-check SPIFFE_DIR=$(RELEASE_VERIFY_DIR)/spiffe)
 	@$(call _require_clean_tree,release checks modified the working tree)
 	$(MAKE) deny
 

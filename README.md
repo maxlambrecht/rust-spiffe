@@ -110,7 +110,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). File bugs and feature requests in
 ```bash
 make check              # format, lint and build
 make all                # the above, plus tests, doctests and examples
-make ci                 # everything CI runs except loom, fuzz-check, examples and published-check
+make ci                 # everything CI runs except loom, fuzz-check, examples and the nightly checks
 make integration-tests  # needs a running SPIRE server and agent
 ```
 
