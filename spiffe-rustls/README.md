@@ -313,6 +313,50 @@ rustls::crypto::aws_lc_rs::default_provider()
     .expect("no process-default crypto provider is installed yet");
 ```
 
+### Another provider: OpenSSL
+
+[`rustls-openssl`](https://crates.io/crates/rustls-openssl) is a rustls provider that uses OpenSSL.
+It needs the headers and library of an installed OpenSSL, unless you enable its `vendored` feature.
+Version 0.4.2 was tested with `spiffe-rustls` 0.12.1 in mTLS handshakes on macOS with OpenSSL 3.6.1.
+Other platforms, other OpenSSL versions and FIPS mode weren't tested.
+
+```toml
+[dependencies]
+rustls-openssl = "0.4.2"
+spiffe = { version = "0.20", features = ["x509-source"] }
+spiffe-rustls = { version = "0.12", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+With a `source` as in the [Quick start](#quick-start):
+
+```rust
+use spiffe_rustls::{authorizer, mtls_client};
+use std::sync::Arc;
+
+let client_config = mtls_client(source.clone(), authorizer::exact(["spiffe://example.org/api"])?)
+    .crypto_provider(Arc::new(rustls_openssl::default_provider()))
+    .build()?;
+```
+
+With this or any other provider:
+
+- **JWT-SVIDs** don't use it. [Validate them](../spiffe/README.md#validate-a-token-you-receive)
+  through the agent, with your own verifier (experimental), or with a `jwt-verify-*` backend of
+  `spiffe`, which uses RustCrypto or aws-lc-rs.
+- **Your other dependencies** can still compile in ring or aws-lc-rs. With default features,
+  `tokio-rustls` adds aws-lc-rs and `tonic-rustls` 0.3 adds ring. `cargo tree -i aws-lc-rs` and
+  `cargo tree -i ring` show where they come from.
+- **RSA keys** under 2048 bits can be accepted: `spiffe-rustls` sets no minimum, and
+  `rustls-openssl` accepted 1024-bit keys that aws-lc-rs refuses. See the
+  [security model](../docs/security-model.md#verifying-a-peers-chain).
+- **FIPS mode** isn't turned on by choosing a provider. Follow the provider's instructions, such as
+  [those of `rustls-openssl`](https://docs.rs/rustls-openssl/0.4.2/rustls_openssl/fips/index.html),
+  and check that `fips()` returns `true` on each `ClientConfig` and `ServerConfig` you build. That
+  covers TLS only, and relies on what the provider reports. With `rustls-openssl`, turn FIPS mode on
+  in OpenSSL's configuration, or before anything uses OpenSSL. Otherwise `fips()`
+  [can report it inaccurately](https://github.com/tofay/rustls-openssl/issues/54).
+
 ## Feature flags
 
 `aws-lc-rs` (default) and `ring` select the [crypto provider](#crypto-provider). `logging` and

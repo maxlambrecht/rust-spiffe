@@ -110,6 +110,10 @@ other. They apply the leaf rules above, and these rules to the rest of the path:
   that are reported instead of a path length failure.
 - An authority's extended key usage is not checked. go-spiffe verifies with any
   extended key usage.
+- These crates set no minimum RSA key size. The crypto provider, or the algorithms passed to
+  `verify_chain`, decide which issuer keys are accepted: in a test with OpenSSL 3.6.1,
+  `rustls-openssl` 0.4.2 accepted 1024-bit keys, which aws-lc-rs refuses. In TLS the provider
+  also decides for the leaf's key; `verify_chain` doesn't check that key's size.
 
 The threat behind the authority rules is a bundle that keeps an authority past its
 retirement, such as a static bundle file or a source holding its last snapshot through a

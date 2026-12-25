@@ -17,6 +17,8 @@ low-noise contribution process.
   `make fuzz`)
 - A C compiler (to build `aws-lc-rs`) and Perl (to build the OpenSSL that `spiffe`'s
   tests use)
+- OpenSSL's headers (for `make doc-examples` and `make ci`): `openssl@3` from Homebrew on
+  macOS, or `libssl-dev` and `pkg-config` on Debian and Ubuntu
 - Linux x86_64, for the [integration tests](#integration-tests) only
 
 ### Getting Started
