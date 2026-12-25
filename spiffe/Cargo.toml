@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/spiffe"
 readme = "README.md"
-description = "Core SPIFFE identity types, Workload API sources, and experimental Broker API bindings"
+description = "SPIFFE Workload API client and types for SPIFFE IDs, X.509-SVIDs, JWT-SVIDs, and trust bundles"
 categories = ["authentication", "network-programming"]
 keywords = ["spiffe", "spire", "identity", "x509", "jwt"]
 # The tests that use the vendored conformance vectors stay out of the published crate.
