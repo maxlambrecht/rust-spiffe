@@ -1,27 +1,22 @@
 name: 'Setup Environment'
-description: 'Install Protoc and Rust toolchain'
+description: 'Install the Rust toolchain, and protoc on request'
 inputs:
-  github_token:
-    description: 'GitHub Token for authentication'
-    required: true
+  protoc:
+    description: 'Set to true to install protoc, which spiffe-rustls-grpc-examples needs to build'
+    default: 'false'
 
 runs:
   using: 'composite'
   steps:
     - name: Install Protoc
+      if: inputs.protoc == 'true'
       uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
       with:
         version: "25.3"
-        repo-token: ${{ inputs.github_token }}
-
-    - name: Setup Rust nightly toolchain
-      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-      with:
-        toolchain: nightly
-        components: rustfmt
+        repo-token: ${{ github.token }}
 
     - name: Setup Rust stable toolchain
       uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
       with:
         toolchain: stable
-        components: clippy
+        components: rustfmt, clippy

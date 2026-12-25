@@ -38,13 +38,6 @@ jobs:
 
       - name: Install toolchain
         uses: ./.github/actions/setup-env
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Cache project
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-on-failure: true
 
       - name: rustfmt (check)
         run: make fmt-check
@@ -64,7 +57,7 @@ jobs:
       - name: Install toolchain
         uses: ./.github/actions/setup-env
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          protoc: true
 
       - name: Read the pinned clippy version from the Makefile
         run: make -s clippy-env >> "$GITHUB_ENV"
@@ -104,8 +97,6 @@ jobs:
 
       - name: Install toolchain
         uses: ./.github/actions/setup-env
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Cache project
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -229,8 +220,6 @@ jobs:
 
       - name: Install toolchain
         uses: ./.github/actions/setup-env
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Cache project
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -257,7 +246,7 @@ jobs:
       - name: Install toolchain
         uses: ./.github/actions/setup-env
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          protoc: true
 
       - name: Cache project
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -282,7 +271,7 @@ jobs:
       - name: Install toolchain
         uses: ./.github/actions/setup-env
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          protoc: true
 
       - name: Cache project
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -311,7 +300,7 @@ jobs:
       - name: Install toolchain
         uses: ./.github/actions/setup-env
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          protoc: true
 
       - name: Cache project
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
