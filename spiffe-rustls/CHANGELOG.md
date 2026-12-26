@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Fix a rare handshake failure, typically in a verifier's first handshake. If a bundle update removed or replaced every trust domain the verifier allowed while it listed its signature schemes, a `rustls` peer failed with `NoSignatureSchemes`, and this side saw only a `DecodeError` alert. The peer is now checked against the updated bundles.
+
 ## [0.12.1] - 2026-12-23
 
 ### Fixed
