@@ -10,6 +10,10 @@
 
 - `JwtSvid::parse_and_validate` and `parse_and_validate_with_verifier` now reject tokens whose claims aren't valid UTF-8. Previously, they accepted invalid UTF-8 in claims that they don't read. The error is `JwtSvidError::InvalidJson`, unless an earlier check fails first, for example with `InvalidNotBefore`.
 
+### Documentation
+
+- Correct the [`X509VerifyOptions`](https://docs.rs/spiffe/latest/spiffe/svid/x509/struct.X509VerifyOptions.html) example, which set `.time(SystemTime::now())`. That time is fixed, so options that you keep go on accepting certificates that expire later. If you copied it, remove the call: by default, each `verify_chain` call reads the clock.
+
 ## [0.20.1] - 2026-12-23
 
 ### Fixed

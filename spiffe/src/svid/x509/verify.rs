@@ -19,13 +19,10 @@ use webpki::{ExtendedKeyUsageValidator, KeyPurposeIdIter};
 ///
 /// ```
 /// use spiffe::svid::x509::{X509KeyPurpose, X509VerifyOptions};
-/// use std::time::SystemTime;
 ///
 /// # fn example(algorithms: &[&dyn rustls_pki_types::SignatureVerificationAlgorithm]) {
 /// // With rustls: `provider.signature_verification_algorithms.all`.
-/// let options = X509VerifyOptions::new(algorithms)
-///     .key_purpose(X509KeyPurpose::ServerAuth)
-///     .time(SystemTime::now());
+/// let options = X509VerifyOptions::new(algorithms).key_purpose(X509KeyPurpose::ServerAuth);
 /// # let _ = options;
 /// # }
 /// ```
@@ -54,9 +51,17 @@ impl<'a> X509VerifyOptions<'a> {
         }
     }
 
-    /// Sets the time at which certificate validity periods are checked.
+    /// Sets a fixed time at which to check certificate validity periods.
     ///
-    /// Defaults to [`SystemTime::now`], read once per [`verify_chain`] call.
+    /// By default, each [`verify_chain`] call reads [`SystemTime::now`] once. A time set here
+    /// applies to every call with these options: if you set the current time and keep them, they
+    /// go on accepting certificates that have expired since. Set it only to verify at a chosen
+    /// moment, for example in a test, for a stored chain, or at the handshake time that rustls
+    /// passes to a verifier.
+    ///
+    /// The time applies to the validity periods of the leaf, the intermediates and the bundle
+    /// authority. It doesn't select the bundle of that moment: `verify_chain` uses the one that
+    /// the bundle source returns during the call. Revocation is never checked.
     #[must_use]
     pub const fn time(mut self, time: SystemTime) -> Self {
         self.time = Some(time);
@@ -322,6 +327,20 @@ where
     C: AsRef<[u8]>,
     S: BundleSource<Item = X509Bundle> + ?Sized,
 {
+    verify_chain_with_clock(chain, bundle_source, options, SystemTime::now)
+}
+
+/// [`verify_chain`], with `clock` read only if `options` has no time.
+pub(super) fn verify_chain_with_clock<C, S>(
+    chain: &[C],
+    bundle_source: &S,
+    options: &X509VerifyOptions<'_>,
+    clock: impl FnOnce() -> SystemTime,
+) -> Result<VerifiedX509Svid, X509SvidError>
+where
+    C: AsRef<[u8]>,
+    S: BundleSource<Item = X509Bundle> + ?Sized,
+{
     let Some((leaf_der, presented)) = chain.split_first() else {
         return Err(X509SvidError::EmptyChain);
     };
@@ -331,7 +350,7 @@ where
         }
         .into());
     }
-    let time = unix_time(options.time.unwrap_or_else(SystemTime::now))?;
+    let time = unix_time(options.time.unwrap_or_else(clock))?;
 
     let leaf = Certificate::try_from(leaf_der.as_ref())?;
     let (spiffe_id, _expiry, _spki) = validate_leaf_certificate(&leaf)?;

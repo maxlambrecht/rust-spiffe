@@ -1,8 +1,10 @@
 //! Acceptance and rejection tests for [`verify_chain`].
 //!
 //! Fixtures and their properties are described in
-//! `tests/testdata/x509_verify/README.md`. Every test verifies at 2030-01-01 UTC.
+//! `tests/testdata/x509_verify/README.md`. Tests verify at 2030-01-01 UTC unless they set
+//! another time.
 
+use super::verify::verify_chain_with_clock;
 use super::{
     verify_chain, VerifiedX509Svid, X509KeyPurpose, X509SvidError, X509VerificationErrorKind,
     X509VerifyOptions,
@@ -454,6 +456,31 @@ fn validity_ends_after_not_after() {
 
     check(not_after).unwrap();
     assert_chain_error(check(not_after + 1), X509VerificationErrorKind::Expired);
+}
+
+#[test]
+fn kept_options_follow_the_clock_unless_a_time_is_set() {
+    // leaf-expired is valid until 2029-01-01 00:00:00 UTC.
+    let not_after = 1_861_920_000;
+    let check = |options: &X509VerifyOptions<'_>, now| {
+        verify_chain_with_clock(
+            &chain(&["leaf-expired", "intermediate-a"]),
+            &bundles(),
+            options,
+            || at(now),
+        )
+    };
+
+    let default = X509VerifyOptions::new(webpki::ALL_VERIFICATION_ALGS);
+    check(&default, not_after).unwrap();
+    assert_chain_error(
+        check(&default, not_after + 1),
+        X509VerificationErrorKind::Expired,
+    );
+
+    let fixed = default.time(at(not_after));
+    check(&fixed, not_after).unwrap();
+    check(&fixed, not_after + 1).unwrap();
 }
 
 #[test]

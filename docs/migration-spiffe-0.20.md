@@ -567,9 +567,9 @@ need them. This route needs an `X509Source`.
 **Route B: `spiffe::svid::x509::verify_chain` inside your own verifier.** With the
 `x509-verify` feature, call it from `verify_server_cert` or `verify_client_cert`. Pass the
 chain as the end-entity certificate followed by the intermediates rustls gives you, any
-`BundleSource<Item = X509Bundle>`, and `X509VerifyOptions` holding your provider's signature
-algorithms, the handshake time (rustls passes a `UnixTime`; the options take a
-`SystemTime`) and the key purpose: `X509KeyPurpose::ServerAuth` when verifying a server,
+`BundleSource<Item = X509Bundle>`, and `X509VerifyOptions` built for each handshake, with your
+provider's signature algorithms, the handshake time (rustls passes a `UnixTime`; the options
+take a `SystemTime`) and the key purpose: `X509KeyPurpose::ServerAuth` when verifying a server,
 `ClientAuth` when verifying a client. The default, `Any`, accepts any extended key usage,
 which the `spiffe-rustls` verifiers don't. Then authorize the returned SPIFFE ID. It
 enforces the X509-SVID leaf profile, so a listener that also accepts non-SVID certificates
