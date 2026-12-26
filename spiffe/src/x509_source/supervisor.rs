@@ -1,7 +1,7 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
 use super::errors::{MetricsErrorKind, X509SourceError, X509UpdateRejection};
 use super::limits::validate_context;
-use super::metrics::MetricsRecorder;
+use super::metrics::ContainedRecorder;
 use crate::observability::error_chain;
 use crate::prelude::{debug, info, warn};
 use crate::workload_api::client::X509ContextUpdateError;
@@ -28,7 +28,7 @@ pub(super) async fn try_create_client(
     client: ClientSetup<'_, ClientFactory>,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
 ) -> Result<WorkloadApiClient, WorkloadApiError> {
     match (client.make_client)().await {
         Ok(c) => Ok(c),
@@ -67,7 +67,7 @@ pub(super) async fn try_connect_stream(
     client: &WorkloadApiClient,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     phase: StreamPhase,
     source: Option<&Inner>,
 ) -> Result<
@@ -157,7 +157,7 @@ pub(super) async fn initial_sync_with_retry(
     cancel: &CancellationToken,
     reconnect: ReconnectConfig,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     last_error: &mut Option<X509SourceError>,
 ) -> Result<(Arc<X509Context>, Arc<X509Svid>), X509SourceError> {
     let mut backoff = reconnect.min_backoff;
@@ -223,7 +223,7 @@ async fn try_sync_once(
     client: ClientSetup<'_, ClientFactory>,
     picker: Option<&dyn SvidPicker>,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
 ) -> Result<(Arc<X509Context>, Arc<X509Svid>), X509SourceError> {
@@ -571,6 +571,7 @@ mod tests {
     use super::*;
     use crate::workload_api::pb::workload::{X509svid, X509svidRequest, X509svidResponse};
     use crate::workload_api::startup_test_support::{server, watchdog, Step};
+    use crate::x509_source::MetricsRecorder;
     use crate::{TrustDomain, X509Bundle, X509BundleSet, X509Source};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tonic::codegen::http;

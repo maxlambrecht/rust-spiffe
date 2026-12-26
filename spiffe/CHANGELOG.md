@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A panic in a `MetricsRecorder` no longer closes an `X509Source` or `JwtSource`, or reaches the caller of `build()` or `shutdown()`. Previously, reads failed with `Closed` once the panic had closed the source. The source now logs the first panic as a warning and keeps calling the recorder. With `panic = "abort"`, the process still ends.
+
 ### Fixed
 
 - `JwtSvid::parse_and_validate` and `parse_and_validate_with_verifier` now reject tokens whose claims aren't valid UTF-8. Previously, they accepted invalid UTF-8 in claims that they don't read. The error is `JwtSvidError::InvalidJson`, unless an earlier check fails first, for example with `InvalidNotBefore`.

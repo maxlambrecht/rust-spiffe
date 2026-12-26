@@ -396,25 +396,11 @@ fn a_metrics_recorder_can_close_the_source() {
     }
 }
 
-struct PanicOnUpdate;
-
-impl MetricsRecorder for PanicOnUpdate {
-    fn record_update(&self) {
-        panic!("controlled metrics failure");
-    }
-    fn record_reconnect(&self) {}
-    fn record_error(&self, _kind: MetricsErrorKind) {}
-}
-
 /// The supervisor's task panics after it stored an update, or is aborted after it did.
 #[tokio::test]
 async fn a_supervisor_that_panics_or_is_aborted_closes_after_its_last_update() {
     for panics in [true, false] {
-        let source = if panics {
-            new_source(Some(Arc::new(PanicOnUpdate)))
-        } else {
-            new_source(None)
-        };
+        let source = new_source(None);
         let inner = Arc::clone(&source.inner);
         let mut updates = source.updated();
         let mut waiting = source.updated();
@@ -424,6 +410,7 @@ async fn a_supervisor_that_panics_or_is_aborted_closes_after_its_last_update() {
         let task = tokio::spawn(async move {
             let _guard = guard;
             ROTATE(&task_inner);
+            assert!(!panics, "controlled supervisor failure");
             let _sent = stored_tx.send(());
             std::future::pending::<()>().await;
         });

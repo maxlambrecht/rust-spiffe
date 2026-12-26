@@ -1,7 +1,7 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
 use super::errors::{JwtSourceError, JwtUpdateRejection, MetricsErrorKind};
 use super::limits::validate_bundle_set;
-use super::metrics::MetricsRecorder;
+use super::metrics::ContainedRecorder;
 use super::source::{ApplyUpdateResult, Inner};
 use super::types::ClientFactory;
 use crate::bundle::jwt::JwtBundleSet;
@@ -27,7 +27,7 @@ pub(super) async fn try_create_client(
     client: ClientSetup<'_, ClientFactory>,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
 ) -> Result<WorkloadApiClient, WorkloadApiError> {
     match (client.make_client)().await {
         Ok(c) => Ok(c),
@@ -66,7 +66,7 @@ pub(super) async fn try_connect_stream(
     client: &WorkloadApiClient,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     phase: StreamPhase,
     source: Option<&Inner>,
 ) -> Result<
@@ -155,7 +155,7 @@ pub(super) async fn initial_sync_with_retry(
     cancel: &CancellationToken,
     reconnect: ReconnectConfig,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     last_error: &mut Option<JwtSourceError>,
 ) -> Result<Arc<JwtBundleSet>, JwtSourceError> {
     let mut backoff = reconnect.min_backoff;
@@ -220,7 +220,7 @@ pub(super) async fn initial_sync_with_retry(
 async fn try_sync_once(
     client: ClientSetup<'_, ClientFactory>,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     backoff: Duration,
     error_tracker: &mut ErrorTracker,
 ) -> Result<Arc<JwtBundleSet>, JwtSourceError> {
@@ -560,6 +560,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jwt_source::MetricsRecorder;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn invalid_argument_error() -> WorkloadApiError {
