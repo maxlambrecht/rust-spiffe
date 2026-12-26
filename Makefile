@@ -50,7 +50,7 @@ NO_FEATURES_LANE := @none
   examples \
   audit deny published-check dependents-check release-check release-docs-check \
   lanes \
-  codegen-check secret-inventory \
+  codegen-check secret-inventory xtask-test \
   spiffe spire-api spiffe-rustls spiffe-rustls-openssl spiffe-rustls-tokio \
   spiffe-all-lanes spiffe-jwt-provider-conflict rustls-all-lanes rustls-tokio-all-lanes \
   spiffe-ci-test spire-api-ci-test spiffe-rustls-ci-test spiffe-rustls-tokio-ci-test
@@ -105,6 +105,7 @@ help:
 	@echo "  make lanes               Print lane definitions"
 	@echo "  make codegen-check       Verify generated protobuf code is current"
 	@echo "  make secret-inventory    Verify proto secret classification"
+	@echo "  make xtask-test          Test xtask: the release, codegen and secret checks"
 
 clean:
 	$(CARGO) clean
@@ -139,6 +140,11 @@ codegen-check: lock-check
 # committed code. CI runs both.
 secret-inventory: lock-check
 	$(CARGO) run $(LOCKED) -p xtask -- verify secrets
+
+# The tests of xtask, which holds the two checks above and the release preflight.
+# CI runs them in the codegen job, which has already built xtask's dependencies.
+xtask-test: lock-check
+	$(CARGO) test $(LOCKED) -p xtask
 
 # -----------------------------------------------------------------------------
 # Feature lanes
@@ -432,7 +438,7 @@ doc-links:
 # -----------------------------------------------------------------------------
 # Local validation targets
 # -----------------------------------------------------------------------------
-ci: fmt-check lint doc-check doc-links doc-examples secret-inventory codegen-check spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
+ci: fmt-check lint doc-check doc-links doc-examples secret-inventory codegen-check xtask-test spiffe spire-api spiffe-rustls spiffe-rustls-tokio integration-tests msrv audit deny
 
 # -----------------------------------------------------------------------------
 # Per-crate targets (full lane sweeps)

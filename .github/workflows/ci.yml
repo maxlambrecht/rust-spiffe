@@ -191,8 +191,8 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Verify secret classification and generated code
-        run: make secret-inventory codegen-check
+      - name: Verify secret classification and generated code, and test xtask
+        run: make secret-inventory codegen-check xtask-test
 
   test:
     name: Unit Tests (${{ matrix.crate }})
