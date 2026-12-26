@@ -267,6 +267,8 @@ CI checks pull requests, including:
   `make doc-examples`)
 * Unit and integration tests, and building the examples (`make examples`). The
   integration job also runs a TCP and a gRPC example pair against SPIRE
+* Tests of `xtask`, which holds the release preflight, the generated-code checks and
+  the secret inventory (`make xtask-test`)
 * MSRV checks (`make msrv`)
 * Loom protocol models (`make loom` on Rust 1.88)
 * Dependency vulnerability scanning of every committed lockfile (`cargo-audit`)
@@ -295,7 +297,8 @@ a source regression.
 
 CI runs `make secret-inventory codegen-check`; run both after changing a
 `.proto` file, the `spire-api-sdk` submodule, `xtask` or a generator
-dependency. Both need the submodule. The generated code also depends on
+dependency. Both need the submodule. After changing `xtask`, also run
+`make xtask-test`. The generated code also depends on
 `rustfmt`, so the CI job pins a Rust toolchain. If your `rustfmt` produces
 different output, run the checks and generation with `RUSTUP_TOOLCHAIN` set to
 the version named in the `codegen` job of `.github/workflows/ci.yml`.
