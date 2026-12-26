@@ -10,6 +10,7 @@ duplicates.
 Usage (from anywhere): python3 spiffe/fuzz/seed_corpus.py
 """
 
+import base64
 import hashlib
 import json
 import struct
@@ -218,6 +219,58 @@ def jwt_response_seeds():
     return seeds
 
 
+# --- fuzz_jwt_verify: header, claims and JWK, one per line ---
+
+
+def token_parts(token):
+    """The decoded header and claims, or None if there aren't three segments."""
+    segments = token.split(".")
+    if len(segments) != 3:
+        return None
+    return [base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)) for s in segments[:2]]
+
+
+def jwt_verify_seeds():
+    vectors = json.loads(read(SPIFFE_TESTDATA / "spiffe-conformance" / "jwt-svid.json"))
+    tokens = [(c["input"]["token"], c["input"]["jwt_authorities"]["keys"][0]) for c in vectors["cases"]]
+    tokens += [(entry["token"], entry["jwk"]) for entry in jwt_policy()]
+    seeds = []
+    for token, jwk in tokens:
+        parts = token_parts(token)
+        if parts is not None:
+            seeds.append(b"\n".join(parts + [json.dumps(jwk).encode()]))
+
+    # An empty line stands for the target's valid default.
+    sub, aud, exp = '"sub":"spiffe://example.org/workload"', '"aud":["reports"]', '"exp":253402300799'
+    now = 1893456000  # NOW_SECS in the target.
+    for claims in (
+        [sub, '"aud":["billing","reports"]', exp],
+        [sub, '"aud":["reports-archive","report"]', exp],
+        [sub, aud, f'"exp":{now}'],
+        [sub, aud, exp, f'"nbf":{now}'],
+        [sub, aud, exp, f'"nbf":{now}.5'],
+        [sub, aud, exp, f'"nbf":{now}.000000000'],
+        [sub, aud, exp, f'"nbf":{now}.000000001'],
+        [sub, aud, exp, '"nbf":1700000000.0000000000'],
+        [sub, aud, exp, '"nbf":1700000000.0000000001'],
+        [sub, aud, exp, '"nbf":1.893456e9'],
+        [sub, aud, exp, '"iss":"a"', '"name":"b"'],
+        [sub, sub, aud, exp],
+        [sub, aud, exp, exp],
+        [sub, aud, exp, '"iss":"a"', '"iss":"a"'],
+    ):
+        seeds.append(b"\n{" + ",".join(claims).encode() + b"}")
+    default_jwk = tokens[0][1]
+    for extra in (
+        {"use": "sig", "alg": "ES256", "key_ops": ["verify"]},
+        {"use": "jwt-svid", "key_ops": ["sign", "verify"]},
+        {"key_ops": ["verify", "encrypt"]},
+        {"use": "x509-svid"},
+    ):
+        seeds.append(b"\n\n" + json.dumps({**default_jwk, **extra}).encode())
+    return list(dict.fromkeys(seeds))
+
+
 # --- the original targets ---
 
 
@@ -249,6 +302,7 @@ def main():
     write_corpus(spiffe_corpus / "fuzz_workload_api_jwt_response", jwt_response_seeds())
     write_corpus(spiffe_corpus / "fuzz_x509_svid_parse", x509_svid_parse_seeds())
     write_corpus(spiffe_corpus / "fuzz_jwt_and_jwks_parse", jwt_parse_seeds())
+    write_corpus(spiffe_corpus / "fuzz_jwt_verify", jwt_verify_seeds())
     write_corpus(spiffe_corpus / "fuzz_spiffe_id_parse", id_seeds())
     write_corpus(spiffe_corpus / "fuzz_trust_domain_parse", id_seeds())
     write_corpus(REPO / "spiffe-rustls" / "fuzz" / "corpus" / "fuzz_rustls_verifiers", rustls_verifier_seeds())

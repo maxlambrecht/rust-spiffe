@@ -5,6 +5,8 @@ use libfuzzer_sys::fuzz_target;
 use spiffe::TrustDomain;
 // The fuzz crate's dependencies are shared by every target.
 use base64ct as _;
+use serde as _;
+use serde_json as _;
 use webpki as _;
 
 fuzz_target!(|data: &[u8]| {

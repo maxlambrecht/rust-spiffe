@@ -1044,6 +1044,34 @@ impl JwtSvid {
         )
     }
 
+    /// [`Self::parse_and_validate_with_verifier`] at `now`, for the `fuzzing` module.
+    #[cfg(all(
+        fuzzing,
+        feature = "jwt-verify",
+        feature = "x509-source",
+        feature = "workload-api-jwt"
+    ))]
+    pub(crate) fn parse_and_validate_with_verifier_at<B, T>(
+        token: &str,
+        bundle_source: &B,
+        expected_audience: &[T],
+        verifier: &dyn JwtSignatureVerifier,
+        now: SystemTime,
+    ) -> Result<Self, JwtSvidError>
+    where
+        B: BundleSource<Item = JwtBundle>,
+        B::Error: std::error::Error + Send + Sync + 'static,
+        T: AsRef<str> + fmt::Debug,
+    {
+        Self::parse_and_validate_verified(
+            token,
+            bundle_source,
+            expected_audience,
+            || now,
+            Some(verifier),
+        )
+    }
+
     #[cfg_attr(
         not(any(feature = "jwt-verify-rust-crypto", feature = "jwt-verify-aws-lc-rs")),
         doc = crate::doc_links::docs_rs_link!("`JwtSvidError::AmbiguousCryptoProvider`", "enum.JwtSvidError.html#variant.AmbiguousCryptoProvider")

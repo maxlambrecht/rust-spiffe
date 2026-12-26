@@ -8,6 +8,8 @@ use libfuzzer_sys::fuzz_target;
 use spiffe::fuzzing::{x509_bundles_response, x509_svid_response};
 // The fuzz crate's dependencies are shared by every target.
 use base64ct as _;
+use serde as _;
+use serde_json as _;
 use webpki as _;
 
 /// Asserts two parser results agree: both fail, or both succeed with equal
