@@ -1,12 +1,11 @@
-//! Changes of the source during a handshake: after the certificate callback accepted
-//! the peer, and before the signature callback runs.
+//! Changes of the source during a handshake: while the verifier lists its signature
+//! schemes, or between the certificate and signature callbacks.
 //!
-//! The wrapper verifier changes the source on rustls's own call stack, and nothing here
-//! awaits, so the watcher task never runs: each signature callback has to notice the
-//! new revision itself.
+//! The source changes on rustls's own call stack, and nothing here awaits, so the watcher
+//! task never runs: each callback has to notice the new revision itself.
 
 use super::*;
-use crate::verifier::{SpiffeClientCertVerifier, SpiffeServerCertVerifier};
+use crate::verifier::{MaterialProvider, SpiffeClientCertVerifier, SpiffeServerCertVerifier};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -38,7 +37,7 @@ const POLICIES: [TerminalSourcePolicy; 2] = [
 ];
 
 /// The trust domain of the peer, relative to the source's SVID.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Peer {
     Local,
     Foreign,
@@ -74,29 +73,29 @@ impl Peer {
         )
     }
 
-    /// The bundles once this peer's is withdrawn. `Local` models an SVID delivered with an
-    /// empty bundle, for which `X509Source` holds a bundle without authorities. `Foreign`
-    /// models a complete update that omits the federated bundle, not one that delivers it
-    /// empty.
+    /// The bundles once this peer's is withdrawn.
     fn withdrawn_bundles(self) -> X509BundleSet {
-        let mut bundles = X509BundleSet::new();
-        match self {
-            Self::Local => {
-                bundles.add_bundle(spiffe::X509Bundle::new(self.trust_domain()));
-                bundles.add_bundle(Self::Foreign.bundle());
-            }
-            Self::Foreign => bundles.add_bundle(Self::Local.bundle()),
-        }
-        bundles
+        bundles_of(match self {
+            Self::Local => &[Self::Foreign],
+            Self::Foreign => &[Self::Local],
+        })
     }
 }
 
-fn all_bundles() -> X509BundleSet {
+/// The bundles of `peers`. Without `Local`, this models an SVID delivered with an empty
+/// bundle, for which `X509Source` holds a bundle without authorities. Without `Foreign`, it
+/// models a complete update that omits the federated bundle, not one that delivers it empty.
+fn bundles_of(peers: &[Peer]) -> X509BundleSet {
     let mut bundles = X509BundleSet::new();
-    for peer in PEERS {
+    bundles.add_bundle(spiffe::X509Bundle::new(Peer::Local.trust_domain()));
+    for peer in peers {
         bundles.add_bundle(peer.bundle());
     }
     bundles
+}
+
+fn all_bundles() -> X509BundleSet {
+    bundles_of(&PEERS)
 }
 
 fn publish(source: &FakeSource, bundles: X509BundleSet) {
@@ -104,12 +103,41 @@ fn publish(source: &FakeSource, bundles: X509BundleSet) {
     source.notify_update();
 }
 
-/// What happens to the source between the two callbacks.
+/// What happens to the source during the handshake.
 #[derive(Debug, Default)]
 struct Change {
     /// Published as a new revision, also when the bundles are the current ones.
     publish: Option<X509BundleSet>,
     close: bool,
+}
+
+impl Change {
+    fn apply(self, source: &FakeSource) {
+        if let Some(bundles) = self.publish {
+            publish(source, bundles);
+        }
+        if self.close {
+            source.close_updates();
+        }
+    }
+}
+
+/// Reads through the watcher, and applies the armed change right after the next read.
+struct ChangingMaterial {
+    watcher: MaterialWatcher,
+    source: Arc<FakeSource>,
+    armed: Mutex<Option<Change>>,
+}
+
+impl MaterialProvider for ChangingMaterial {
+    #[expect(clippy::unwrap_in_result, reason = "test locks are not poisoned")]
+    fn current_material(&self) -> Result<Arc<MaterialSnapshot>> {
+        let current = self.watcher.current();
+        if let Some(change) = self.armed.lock().unwrap().take() {
+            change.apply(&self.source);
+        }
+        current
+    }
 }
 
 /// Delegates to the SPIFFE verifier, records each callback, and applies the armed change
@@ -129,13 +157,7 @@ impl<V> ChangingVerifier<V> {
 
     fn certificate_accepted(&self) {
         self.record("certificate");
-        let change = std::mem::take(&mut *self.armed.lock().unwrap());
-        if let Some(bundles) = change.publish {
-            publish(&self.source, bundles);
-        }
-        if change.close {
-            self.source.close_updates();
-        }
+        std::mem::take(&mut *self.armed.lock().unwrap()).apply(&self.source);
     }
 }
 
@@ -230,7 +252,7 @@ impl ClientCertVerifier for ChangingVerifier<SpiffeClientCertVerifier> {
 /// A SPIFFE verifier and a plain rustls peer. Only the verifier reads the source.
 struct Fixture<V> {
     source: Arc<FakeSource>,
-    _watcher: MaterialWatcher,
+    material: Arc<ChangingMaterial>,
     verifier: Arc<ChangingVerifier<V>>,
     client: Arc<rustls::ClientConfig>,
     server: Arc<rustls::ServerConfig>,
@@ -239,8 +261,12 @@ struct Fixture<V> {
 
 fn watched_verifier<V>(
     policy: TerminalSourcePolicy,
-    verifier: impl FnOnce(Arc<MaterialWatcher>) -> V,
-) -> (Arc<FakeSource>, MaterialWatcher, Arc<ChangingVerifier<V>>) {
+    verifier: impl FnOnce(Arc<ChangingMaterial>) -> V,
+) -> (
+    Arc<FakeSource>,
+    Arc<ChangingMaterial>,
+    Arc<ChangingVerifier<V>>,
+) {
     ensure_provider();
     let svid = spiffe::X509Svid::parse_from_der(LOCAL_LEAF, LOCAL_KEY).unwrap();
     let source = Arc::new(FakeSource::new(Some(Arc::new(svid)), None));
@@ -251,13 +277,18 @@ fn watched_verifier<V>(
         crate::crypto::test_provider(),
     )
     .unwrap();
+    let material = Arc::new(ChangingMaterial {
+        watcher,
+        source: Arc::clone(&source),
+        armed: Mutex::new(None),
+    });
     let verifier = Arc::new(ChangingVerifier {
-        inner: verifier(Arc::new(watcher.clone())),
+        inner: verifier(Arc::clone(&material)),
         source: Arc::clone(&source),
         armed: Mutex::new(Change::default()),
         callbacks: Mutex::new(Vec::new()),
     });
-    (source, watcher, verifier)
+    (source, material, verifier)
 }
 
 fn verifying_client(
@@ -265,9 +296,9 @@ fn verifying_client(
     peer: Peer,
     version: &'static SupportedProtocolVersion,
 ) -> Fixture<SpiffeServerCertVerifier> {
-    let (source, watcher, verifier) = watched_verifier(policy, |watcher| {
+    let (source, material, verifier) = watched_verifier(policy, |material| {
         SpiffeServerCertVerifier::for_test(
-            watcher,
+            material,
             crate::authorizer::any(),
             crate::TrustDomainPolicy::default(),
         )
@@ -288,7 +319,7 @@ fn verifying_client(
         .unwrap();
     Fixture {
         source,
-        _watcher: watcher,
+        material,
         verifier,
         client: Arc::new(client),
         server: Arc::new(server),
@@ -301,9 +332,9 @@ fn verifying_server(
     peer: Peer,
     version: &'static SupportedProtocolVersion,
 ) -> Fixture<SpiffeClientCertVerifier> {
-    let (source, watcher, verifier) = watched_verifier(policy, |watcher| {
+    let (source, material, verifier) = watched_verifier(policy, |material| {
         SpiffeClientCertVerifier::for_test(
-            watcher,
+            material,
             crate::authorizer::any(),
             crate::TrustDomainPolicy::default(),
         )
@@ -327,7 +358,7 @@ fn verifying_server(
         .unwrap();
     Fixture {
         source,
-        _watcher: watcher,
+        material,
         verifier,
         client: Arc::new(client),
         server: Arc::new(server),
@@ -449,4 +480,106 @@ async fn client_withdrawn_before_its_tls12_signature_is_rejected() {
 #[tokio::test]
 async fn client_withdrawn_before_its_tls13_signature_is_rejected() {
     check(|policy, peer| verifying_server(policy, peer, &rustls::version::TLS13));
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Accepted,
+    NoBundle,
+    SourceClosed,
+    Failed(rustls::Error),
+}
+
+impl Outcome {
+    fn of(result: std::result::Result<(), rustls::Error>, peer: Peer) -> Self {
+        let error = match result {
+            Ok(()) => return Self::Accepted,
+            Err(error) => error,
+        };
+        let (rustls::Error::InvalidCertificate(CertificateError::Other(other))
+        | rustls::Error::Other(other)) = &error
+        else {
+            return Self::Failed(error);
+        };
+        match other.0.downcast_ref() {
+            Some(Error::NoBundle(td)) if *td == peer.trust_domain() => Self::NoBundle,
+            Some(Error::SourceClosed) => Self::SourceClosed,
+            _ => Self::Failed(error),
+        }
+    }
+}
+
+/// Changes the source right after a new verifier reads the material to list its signature
+/// schemes. The material that the later callbacks read decides the outcome.
+fn check_while_listing_schemes<V>(setup: impl Fn(TerminalSourcePolicy, Peer) -> Fixture<V>) {
+    use Outcome::{Accepted, NoBundle, SourceClosed};
+    use Peer::{Foreign, Local};
+
+    let run = |policy, old, change, peer| {
+        let tls = setup(policy, peer);
+        publish(&tls.source, bundles_of(old));
+        *tls.material.armed.lock().unwrap() = Some(change);
+        let result = handshake(Arc::clone(&tls.client), Arc::clone(&tls.server));
+        assert!(tls.material.armed.lock().unwrap().is_none());
+        Outcome::of(result, peer)
+    };
+
+    let transitions: [(&[Peer], &[Peer], Peer, Outcome); 7] = [
+        (&[Local], &[Foreign], Foreign, Accepted),
+        (&[Local], &[Foreign], Local, NoBundle),
+        (&[Local], &[], Local, NoBundle),
+        (&[], &[Local], Local, Accepted),
+        (&[Local], &PEERS, Foreign, Accepted),
+        (&PEERS, &[Local], Foreign, NoBundle),
+        (&PEERS, &[Local], Local, Accepted),
+    ];
+    let (actual, expected): (Vec<_>, Vec<_>) = transitions
+        .into_iter()
+        .map(|(old, new, peer, expected)| {
+            let change = Change {
+                publish: Some(bundles_of(new)),
+                close: false,
+            };
+            let actual = run(TerminalSourcePolicy::FailClosed, old, change, peer);
+            ((old, new, peer, actual), (old, new, peer, expected))
+        })
+        .unzip();
+    assert_eq!(actual, expected);
+
+    let closed = POLICIES.map(|policy| {
+        let change = Change {
+            publish: None,
+            close: true,
+        };
+        run(policy, &PEERS, change, Local)
+    });
+    assert_eq!(closed, [SourceClosed, Accepted]);
+}
+
+#[tokio::test]
+async fn client_source_changes_while_listing_tls12_schemes() {
+    check_while_listing_schemes(|policy, peer| {
+        verifying_client(policy, peer, &rustls::version::TLS12)
+    });
+}
+
+#[tokio::test]
+async fn client_source_changes_while_listing_tls13_schemes() {
+    check_while_listing_schemes(|policy, peer| {
+        verifying_client(policy, peer, &rustls::version::TLS13)
+    });
+}
+
+#[tokio::test]
+async fn server_source_changes_while_listing_tls12_schemes() {
+    check_while_listing_schemes(|policy, peer| {
+        verifying_server(policy, peer, &rustls::version::TLS12)
+    });
+}
+
+#[tokio::test]
+async fn server_source_changes_while_listing_tls13_schemes() {
+    check_while_listing_schemes(|policy, peer| {
+        verifying_server(policy, peer, &rustls::version::TLS13)
+    });
 }

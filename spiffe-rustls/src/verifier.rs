@@ -6,7 +6,7 @@ use crate::error::{
 };
 use crate::material::{MaterialSnapshot, TrustAnchors, ValidAnchors};
 use crate::policy::TrustDomainPolicy;
-use crate::prelude::{debug, error};
+use crate::prelude::error;
 use crate::resolve::MaterialWatcher;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -542,7 +542,6 @@ struct ServerVerifierCacheValue {
     verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
     anchors: Arc<TrustAnchors>,
     supported_algs: rustls::crypto::WebPkiSupportedAlgorithms,
-    schemes: Vec<SignatureScheme>,
 }
 
 enum ServerBuildState {
@@ -610,7 +609,6 @@ struct ServerVerifierCache {
 struct ClientVerifierCacheValue {
     verifier: Arc<dyn rustls::server::danger::ClientCertVerifier>,
     anchors: Arc<TrustAnchors>,
-    schemes: Vec<SignatureScheme>,
 }
 
 enum ClientBuildState {
@@ -662,12 +660,6 @@ impl Drop for ClientBuildGuard<'_> {
     }
 }
 
-/// A cached client verifier and the trust anchors it was built from.
-struct ClientVerifier {
-    verifier: Arc<dyn rustls::server::danger::ClientCertVerifier>,
-    anchors: Arc<TrustAnchors>,
-}
-
 #[derive(Clone)]
 struct ClientVerifierCache {
     key: VerifierCacheKey,
@@ -692,14 +684,12 @@ fn build_server_cache_value(
     crypto: &Arc<CryptoProvider>,
 ) -> Result<ServerVerifierCacheValue> {
     let verifier = build_server_verifier(Arc::clone(anchors.all()), crypto)?;
-    let schemes = verifier.supported_verify_schemes();
     let supported_algs = crypto.signature_verification_algorithms;
 
     Ok(ServerVerifierCacheValue {
         verifier,
         anchors,
         supported_algs,
-        schemes,
     })
 }
 
@@ -991,36 +981,6 @@ impl SpiffeServerCertVerifier {
             }
         }
     }
-
-    fn supported_schemes_cached(&self, trust_domain: &spiffe::TrustDomain) -> Vec<SignatureScheme> {
-        let cell = match lock_mutex(&self.cache) {
-            Ok(guard) => guard
-                .iter()
-                .find(|e| e.key.1 == *trust_domain)
-                .map(|e| Arc::clone(&e.cell)),
-            Err(_e) => {
-                error!("server verifier cache mutex poisoned; returning empty schemes (handshake will fail)");
-                return Vec::new();
-            }
-        };
-
-        if let Some(cell) = cell {
-            if let Ok(guard) = lock_mutex(&cell.state) {
-                if let ServerBuildState::Ready(v) = &*guard {
-                    return v.schemes.clone();
-                }
-            }
-        }
-
-        match self.get_or_build_inner(trust_domain) {
-            Ok(v) => v.schemes,
-            Err(e) => {
-                debug!(
-                "failed to build server verifier for trust domain {trust_domain}: {e}; returning empty schemes (handshake will fail)");
-                Vec::new()
-            }
-        }
-    }
 }
 
 /// Verifies a peer chain to the bundle authorities valid at `now`; see
@@ -1129,17 +1089,12 @@ impl rustls::client::danger::ServerCertVerifier for SpiffeServerCertVerifier {
         let Ok(snap) = self.provider.current_material() else {
             return Vec::new();
         };
-        if snap.roots_by_td.is_empty() {
-            return schemes_without_roots(&self.crypto);
-        }
-
         advertised_verify_schemes(
             "server verifier",
-            snap.generation,
+            &self.crypto,
             &self.last_logged_gen,
             &snap,
             &self.policy,
-            |td| self.supported_schemes_cached(td),
         )
     }
 }
@@ -1209,7 +1164,10 @@ impl SpiffeClientCertVerifier {
 
     /// Gets or builds a verifier for the given trust domain, with the trust
     /// anchors it was built from.
-    fn get_or_build_inner(&self, trust_domain: &spiffe::TrustDomain) -> Result<ClientVerifier> {
+    fn get_or_build_inner(
+        &self,
+        trust_domain: &spiffe::TrustDomain,
+    ) -> Result<ClientVerifierCacheValue> {
         let snap = self.provider.current_material()?;
         let r#gen = snap.generation;
 
@@ -1252,12 +1210,7 @@ impl SpiffeClientCertVerifier {
             })?;
 
             match &*guard {
-                ClientBuildState::Ready(v) => {
-                    return Ok(ClientVerifier {
-                        verifier: Arc::clone(&v.verifier),
-                        anchors: Arc::clone(&v.anchors),
-                    });
-                }
+                ClientBuildState::Ready(v) => return Ok(v.clone()),
 
                 ClientBuildState::Empty => {
                     *guard = ClientBuildState::Building;
@@ -1268,26 +1221,20 @@ impl SpiffeClientCertVerifier {
                     let mut build_guard = ClientBuildGuard::new(&cell);
 
                     let verifier = build_client_verifier(Arc::clone(roots.all()), &self.crypto)?;
-
-                    let schemes = verifier.supported_verify_schemes();
                     let value = ClientVerifierCacheValue {
                         verifier,
                         anchors: roots,
-                        schemes,
                     };
 
                     let mut g = lock_mutex(&cell.state).map_err(|()| {
                         Error::Internal(InternalError::lock_poisoned("client verifier cache"))
                     })?;
-                    let built = ClientVerifier {
-                        verifier: Arc::clone(&value.verifier),
-                        anchors: Arc::clone(&value.anchors),
-                    };
+                    let cached = value.clone();
                     *g = ClientBuildState::Ready(value);
                     drop(g);
                     build_guard.disarm();
                     cell.cv.notify_all();
-                    return Ok(built);
+                    return Ok(cached);
                 }
 
                 ClientBuildState::Building => {
@@ -1296,36 +1243,6 @@ impl SpiffeClientCertVerifier {
                     })?;
                     drop(g);
                 }
-            }
-        }
-    }
-
-    fn supported_schemes_cached(&self, trust_domain: &spiffe::TrustDomain) -> Vec<SignatureScheme> {
-        let cell = match lock_mutex(&self.cache) {
-            Ok(guard) => guard
-                .iter()
-                .find(|e| e.key.1 == *trust_domain)
-                .map(|e| Arc::clone(&e.cell)),
-            Err(_e) => {
-                error!("client verifier cache mutex poisoned; returning empty schemes (handshake will fail)");
-                return Vec::new();
-            }
-        };
-
-        if let Some(cell) = cell {
-            if let Ok(guard) = lock_mutex(&cell.state) {
-                if let ClientBuildState::Ready(v) = &*guard {
-                    return v.schemes.clone();
-                }
-            }
-        }
-
-        match self.get_or_build_inner(trust_domain) {
-            Ok(v) => v.verifier.supported_verify_schemes(),
-            Err(e) => {
-                debug!(
-                "failed to build client verifier for trust domain {trust_domain}: {e}; returning empty schemes (handshake will fail)");
-                Vec::new()
             }
         }
     }
@@ -1421,80 +1338,45 @@ impl rustls::server::danger::ClientCertVerifier for SpiffeClientCertVerifier {
         let Ok(snap) = self.provider.current_material() else {
             return Vec::new();
         };
-        if snap.roots_by_td.is_empty() {
-            return schemes_without_roots(&self.crypto);
-        }
-
         advertised_verify_schemes(
             "client verifier",
-            snap.generation,
+            &self.crypto,
             &self.last_logged_gen,
             &snap,
             &self.policy,
-            |td| self.supported_schemes_cached(td),
         )
     }
 }
 
-/// Signature schemes to advertise when no trust domain has roots.
+/// The signature schemes to advertise during the TLS handshake: the provider's, which every
+/// verifier built with it supports, whatever its roots.
 ///
-/// That happens only after `X509Source` drops its local bundle (an SVID with an empty
-/// `bundle`). Every per-trust-domain verifier would advertise the provider's schemes, so
-/// advertise those: the handshake then reaches certificate verification, which rejects the
-/// peer with `NoBundle`, the same as when another trust domain still has roots.
-fn schemes_without_roots(crypto: &CryptoProvider) -> Vec<SignatureScheme> {
-    crypto.signature_verification_algorithms.supported_schemes()
-}
-
-/// Computes the signature schemes to advertise during the TLS handshake: those that every
-/// trust domain the policy allows supports, leaving out trust domains whose verifier can't be
-/// built.
+/// That includes a snapshot without roots, which happens only after `X509Source` drops its
+/// local bundle (an SVID with an empty `bundle`): certificate verification then rejects the
+/// peer with `NoBundle`.
 ///
 /// If the policy excludes every trust domain in the snapshot, the list is empty. That fails
 /// closed, but the handshake may fail before certificate verification can report
 /// `TrustDomainNotAllowed`.
 fn advertised_verify_schemes(
     label: &str,
-    r#gen: u64,
+    crypto: &CryptoProvider,
     last_logged_gen: &Mutex<Option<u64>>,
     snap: &MaterialSnapshot,
     policy: &TrustDomainPolicy,
-    mut per_td_schemes: impl FnMut(&spiffe::TrustDomain) -> Vec<SignatureScheme>,
 ) -> Vec<SignatureScheme> {
-    let mut scheme_sets: Vec<Vec<SignatureScheme>> = Vec::new();
-    let mut allowed_count = 0usize;
-
-    for td in snap.roots_by_td.keys() {
-        if !policy.allows_for(td, &snap.local_trust_domain) {
-            continue;
-        }
-
-        allowed_count += 1;
-        let schemes = per_td_schemes(td);
-        if !schemes.is_empty() {
-            scheme_sets.push(schemes);
-        }
-    }
-
-    if let Some(first) = scheme_sets.first() {
-        return first
-            .iter()
-            .filter(|scheme| scheme_sets.iter().skip(1).all(|set| set.contains(scheme)))
-            .copied()
-            .collect();
-    }
-
-    if allowed_count > 0 {
-        return Vec::new();
+    let allowed = |td| policy.allows_for(td, &snap.local_trust_domain);
+    if snap.roots_by_td.is_empty() || snap.roots_by_td.keys().any(allowed) {
+        return crypto.signature_verification_algorithms.supported_schemes();
     }
 
     // The policy excluded every trust domain.
     let should_log = match lock_mutex(last_logged_gen) {
         Ok(mut guard) => {
-            if guard.as_ref() == Some(&r#gen) {
+            if guard.as_ref() == Some(&snap.generation) {
                 false
             } else {
-                *guard = Some(r#gen);
+                *guard = Some(snap.generation);
                 true
             }
         }
@@ -2580,92 +2462,39 @@ mod tests {
     }
 
     #[test]
-    fn supported_verify_schemes_intersection_is_subset_of_each_td() {
+    fn supported_verify_schemes_are_the_providers_and_build_no_verifier() {
         ensure_provider();
 
-        let mut roots_by_td = BTreeMap::new();
-        let td1 = TrustDomain::new("example.org").expect("valid trust domain");
-        let td2 = TrustDomain::new("other.org").expect("valid trust domain");
-        roots_by_td.insert(td1.clone(), roots_with_ca());
-        roots_by_td.insert(td2.clone(), roots_with_ca());
-
+        let allowed = TrustDomain::new("other.org").expect("valid trust domain");
         let provider = Arc::new(StaticMaterial(Arc::new(MaterialSnapshot {
             generation: 1,
             certified_key: certified_key_from_fixtures(),
             local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
-            roots_by_td,
+            roots_by_td: BTreeMap::from([
+                (TrustDomain::new("example.org").unwrap(), roots_with_ca()),
+                (allowed.clone(), roots_with_ca()),
+            ]),
         })));
+        let policy = TrustDomainPolicy::only(allowed.clone());
+        let schemes = crate::crypto::test_provider()
+            .signature_verification_algorithms
+            .supported_schemes();
 
-        let verifier = SpiffeServerCertVerifier::for_test(
-            provider,
+        let server = SpiffeServerCertVerifier::for_test(
+            Arc::<StaticMaterial>::clone(&provider),
             |_peer: &SpiffeId| true,
-            TrustDomainPolicy::any_in_bundle_set(),
+            policy.clone(),
         );
+        assert_eq!(server.supported_verify_schemes(), schemes);
+        assert!(lock_mutex(&server.cache).unwrap().is_empty());
+        let built = server.get_or_build_inner(&allowed).unwrap().verifier;
+        assert_eq!(built.supported_verify_schemes(), schemes);
 
-        let schemes_td1 = verifier.supported_schemes_cached(&td1);
-        let schemes_td2 = verifier.supported_schemes_cached(&td2);
-
-        let intersection = verifier.supported_verify_schemes();
-        assert_ne!(intersection, []);
-
-        for scheme in &intersection {
-            assert!(
-                schemes_td1.contains(scheme),
-                "intersection scheme not in td1"
-            );
-            assert!(
-                schemes_td2.contains(scheme),
-                "intersection scheme not in td2"
-            );
-        }
-    }
-
-    #[test]
-    fn advertised_verify_schemes_allow_list_uses_only_allowed_trust_domains() {
-        ensure_provider();
-
-        let td1 = TrustDomain::new("example.org").expect("valid trust domain");
-        let td2 = TrustDomain::new("other.org").expect("valid trust domain");
-
-        let mut roots_by_td = BTreeMap::new();
-        roots_by_td.insert(td1.clone(), roots_with_ca());
-        roots_by_td.insert(td2, roots_with_ca());
-
-        let snap = MaterialSnapshot {
-            generation: 1,
-            certified_key: certified_key_from_fixtures(),
-            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
-            roots_by_td,
-        };
-
-        let policy = TrustDomainPolicy::allow_list([td1.clone()]).unwrap();
-        let last_logged_gen = Mutex::new(None);
-
-        let schemes = advertised_verify_schemes(
-            "test verifier",
-            snap.generation,
-            &last_logged_gen,
-            &snap,
-            &policy,
-            |td| {
-                if td == &td1 {
-                    vec![
-                        SignatureScheme::ECDSA_NISTP256_SHA256,
-                        SignatureScheme::RSA_PSS_SHA256,
-                    ]
-                } else {
-                    vec![SignatureScheme::ED25519]
-                }
-            },
-        );
-
-        assert_eq!(
-            schemes,
-            vec![
-                SignatureScheme::ECDSA_NISTP256_SHA256,
-                SignatureScheme::RSA_PSS_SHA256
-            ]
-        );
+        let client = SpiffeClientCertVerifier::for_test(provider, |_peer: &SpiffeId| true, policy);
+        assert_eq!(client.supported_verify_schemes(), schemes);
+        assert!(lock_mutex(&client.cache).unwrap().is_empty());
+        let built = client.get_or_build_inner(&allowed).unwrap().verifier;
+        assert_eq!(built.supported_verify_schemes(), schemes);
     }
 
     #[test]
@@ -2822,60 +2651,6 @@ mod tests {
         assert_eq!(id1, id2);
     }
 
-    #[test]
-    fn verifier_cache_does_not_panic_across_generations() {
-        // The cache key includes the generation.
-
-        #[derive(Clone)]
-        struct MutableMaterial(Arc<Mutex<Arc<MaterialSnapshot>>>);
-        impl MaterialProvider for MutableMaterial {
-            fn current_material(&self) -> Result<Arc<MaterialSnapshot>> {
-                let material = lock_mutex(&self.0)
-                    .map_err(|()| Error::Internal(InternalError::lock_poisoned("test")))?;
-                Ok(Arc::clone(&material))
-            }
-        }
-
-        ensure_provider();
-
-        let mut roots_by_td = BTreeMap::new();
-        let td = TrustDomain::new("example.org").unwrap();
-        roots_by_td.insert(td, roots_with_ca());
-
-        let snap1 = Arc::new(MaterialSnapshot {
-            generation: 1,
-            certified_key: certified_key_from_fixtures(),
-            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
-            roots_by_td: roots_by_td.clone(),
-        });
-
-        let snap2 = Arc::new(MaterialSnapshot {
-            generation: 2,
-            certified_key: certified_key_from_fixtures(),
-            local_trust_domain: TrustDomain::new("example.org").expect("valid trust domain"),
-            roots_by_td,
-        });
-
-        let provider = Arc::new(MutableMaterial(Arc::new(Mutex::new(snap1))));
-
-        let verifier = {
-            let provider = Arc::clone(&provider);
-            SpiffeServerCertVerifier::for_test(
-                provider,
-                |_peer: &SpiffeId| true,
-                TrustDomainPolicy::any_in_bundle_set(),
-            )
-        };
-
-        let s1 = verifier.supported_verify_schemes();
-        assert_ne!(s1, []);
-
-        *lock_mutex(&provider.0).unwrap() = snap2;
-
-        let s2 = verifier.supported_verify_schemes();
-        assert_ne!(s2, []);
-    }
-
     /// [`MaterialProvider`] whose snapshot can be swapped after construction.
     #[derive(Clone)]
     struct MutableMaterial(Arc<Mutex<Arc<MaterialSnapshot>>>);
@@ -2931,10 +2706,9 @@ mod tests {
         // Same cache key, now with a usable root store.
         *lock_mutex(&provider.0).unwrap() = snapshot_with_roots(1, &td, roots_with_ca());
 
-        let value = verifier
+        verifier
             .get_or_build_inner(&td)
             .expect("build must succeed once the root store is valid");
-        assert_ne!(value.schemes, []);
         let cell = Arc::clone(&lock_mutex(&verifier.cache).unwrap().front().unwrap().cell);
         assert!(matches!(
             &*lock_mutex(&cell.state).unwrap(),
@@ -3066,9 +2840,8 @@ mod tests {
 
         *lock_mutex(&provider.0).unwrap() = snapshot_with_roots(1, &td, roots_with_ca());
 
-        let value = verifier
+        verifier
             .get_or_build_inner(&td)
             .expect("build must succeed once the root store is valid");
-        assert_ne!(value.schemes, []);
     }
 }
