@@ -30,6 +30,21 @@ pub(super) fn parse_header(json: &[u8]) -> Result<Header, JwtSvidError> {
     })
 }
 
+/// Rejects a claims set that is not valid UTF-8 (RFC 7519 §7.2).
+///
+/// `serde_json` checks only the strings it returns, not those in a claim it skips.
+pub(super) fn require_utf8(claims_json: &[u8]) -> Result<(), JwtSvidError> {
+    match std::str::from_utf8(claims_json) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let (valid, _) = claims_json.split_at(error.valid_up_to());
+            Err(JwtSvidError::InvalidJson(JwtSvidJsonError::syntax_after(
+                valid,
+            )))
+        }
+    }
+}
+
 pub(super) fn validate_audience(expected: &[&str], actual: &[String]) -> Result<(), JwtSvidError> {
     if actual
         .iter()

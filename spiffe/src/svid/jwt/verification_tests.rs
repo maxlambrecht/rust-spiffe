@@ -62,7 +62,11 @@ impl Fixture {
     }
 
     fn sign(&self, alg: JwtAlg, header: &str, payload: &str) -> String {
-        let input = format!("{}.{}", b64(header.as_bytes()), b64(payload.as_bytes()));
+        self.sign_bytes(alg, header.as_bytes(), payload.as_bytes())
+    }
+
+    fn sign_bytes(&self, alg: JwtAlg, header: &[u8], payload: &[u8]) -> String {
+        let input = format!("{}.{}", b64(header), b64(payload));
         let digest = match alg {
             JwtAlg::ES256 | JwtAlg::RS256 | JwtAlg::PS256 => MessageDigest::sha256(),
             JwtAlg::ES384 | JwtAlg::RS384 | JwtAlg::PS384 => MessageDigest::sha384(),
@@ -1282,6 +1286,155 @@ fn jwt_offline_verification_rejects_json_arrays() {
     let token = fixture.sign(JwtAlg::ES256, HEADER, &claims);
     let error = fixture.validate(&token, 0).unwrap_err();
     assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
+}
+
+/// Replaces the `@` in `template` with `bytes`.
+fn splice(template: &str, bytes: &[u8]) -> Vec<u8> {
+    let (before, after) = template.split_once('@').unwrap();
+    [before.as_bytes(), bytes, after.as_bytes()].concat()
+}
+
+const INVALID_UTF8: [(&str, &[u8]); 5] = [
+    ("invalid byte", &[0xff]),
+    ("truncated sequence", &[0xc3]),
+    ("overlong encoding", &[0xc0, 0xaf]),
+    ("encoded surrogate", &[0xed, 0xa0, 0x80]),
+    ("above U+10FFFF", &[0xf4, 0x90, 0x80, 0x80]),
+];
+
+// RFC 7519 §7.2: the claim set must be valid UTF-8, also in a claim that nothing reads.
+#[test]
+fn jwt_offline_verification_rejects_invalid_utf8_claims() {
+    let fixture = Fixture::es256();
+    let base = r#""sub":"spiffe://example.org/service","aud":"audience","exp":2000000600"#;
+    let mut accepted = Vec::new();
+    for (place, extra) in [
+        ("value", r#""x":"a@b""#),
+        ("nested value", r#""x":{"y":["a@b"]}"#),
+        ("member name", r#""a@b":1"#),
+        ("nested member name", r#""x":[{"a@b":1}]"#),
+        ("iss", r#""iss":"a@b""#),
+    ] {
+        let claims = format!("{{{base},{extra}}}");
+        for valid in ["\u{e9}", "\u{65e5}\u{672c}", "\u{10ffff}"] {
+            let token = fixture.sign_bytes(
+                JwtAlg::ES256,
+                HEADER.as_bytes(),
+                &splice(&claims, valid.as_bytes()),
+            );
+            fixture
+                .validate(&token, 0)
+                .unwrap_or_else(|e| panic!("{place}, {valid:?}: {e}"));
+        }
+        for (what, bytes) in INVALID_UTF8 {
+            let token =
+                fixture.sign_bytes(JwtAlg::ES256, HEADER.as_bytes(), &splice(&claims, bytes));
+            let (builtin, through_verifier) = fixture.validate_both(&token, 0);
+            for (path, result) in [("built-in", builtin), ("verifier", through_verifier)] {
+                match result {
+                    Err(JwtSvidError::InvalidJson(error)) => {
+                        assert_eq!(error.kind(), JwtSvidJsonErrorKind::Syntax);
+                    }
+                    Err(error) => panic!("{path}, {place}, {what}: {error:?}"),
+                    Ok(_) => accepted.push(format!("{path}: {what} in {place}")),
+                }
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "accepted:\n{}", accepted.join("\n"));
+}
+
+// The error locates the invalid byte in the decoded claims.
+#[test]
+fn jwt_invalid_utf8_error_locates_the_byte() {
+    let fixture = Fixture::es256();
+    let base = r#""sub":"spiffe://example.org/service","aud":"audience","exp":2000000600"#;
+    let one_line = format!("{{{base},\"x\":\"");
+    for (before, line, column) in [
+        (one_line.clone(), 1, one_line.len() + 1),
+        (format!("{{{base},\n\n  \"x\":\"\u{e9}"), 3, 10),
+    ] {
+        let claims = splice(&format!("{before}@\"}}"), &[0xff]);
+        let token = fixture.sign_bytes(JwtAlg::ES256, HEADER.as_bytes(), &claims);
+        let Err(JwtSvidError::InvalidJson(error)) = fixture.validate(&token, 0) else {
+            panic!("expected InvalidJson");
+        };
+        assert_eq!((error.line(), error.column()), (line, column));
+    }
+}
+
+// The check runs before the bundle lookup and the signature check. A token that fails an earlier
+// check keeps that error.
+#[test]
+fn jwt_invalid_utf8_claims_error_precedence() {
+    let fixture = Fixture::es256();
+    let claims = |sub: &str, aud: &str, extra: &str| {
+        let template = format!(r#"{{"sub":"{sub}","aud":"{aud}","exp":2000000600,{extra}}}"#);
+        splice(&template, &[0xff])
+    };
+    let id = "spiffe://example.org/service";
+
+    let other_domain = claims("spiffe://other.org/service", "audience", r#""x":"@""#);
+    for token in [
+        fixture.sign_bytes(JwtAlg::ES256, HEADER.as_bytes(), &other_domain),
+        fixture.sign_bytes(
+            JwtAlg::ES256,
+            HEADER.as_bytes(),
+            &claims(id, "other", r#""x":"@""#),
+        ),
+        Fixture::es256().sign_bytes(
+            JwtAlg::ES256,
+            HEADER.as_bytes(),
+            &claims(id, "audience", r#""x":"@""#),
+        ),
+    ] {
+        let error = fixture.validate(&token, 0).unwrap_err();
+        assert!(matches!(error, JwtSvidError::InvalidJson(_)), "{error:?}");
+    }
+
+    let token = fixture.sign_bytes(
+        JwtAlg::ES256,
+        HEADER.as_bytes(),
+        &claims(id, "audience", r#""nbf":"@""#),
+    );
+    let error = fixture.validate(&token, 0).unwrap_err();
+    assert!(matches!(error, JwtSvidError::InvalidNotBefore), "{error:?}");
+
+    let token = fixture.sign_bytes(
+        JwtAlg::ES256,
+        br#"{"alg":"ES512","kid":"k1"}"#,
+        &claims(id, "audience", r#""x":"@""#),
+    );
+    let error = fixture.validate(&token, 0).unwrap_err();
+    assert!(
+        matches!(error, JwtSvidError::BackendUnsupportedAlgorithm(_)),
+        "{error:?}"
+    );
+}
+
+// RFC 7515 §5.2 requires the same of the JOSE header.
+#[test]
+fn jwt_offline_verification_rejects_invalid_utf8_header() {
+    let fixture = Fixture::es256();
+    for template in [
+        r#"{"alg":"ES256@","kid":"k1"}"#,
+        r#"{"alg":"ES256","kid":"k1@"}"#,
+        r#"{"alg":"ES256","kid":"k1","typ":"JWT@"}"#,
+        r#"{"alg":"ES256","kid":"k1","x@":1}"#,
+        r#"{"alg":"ES256","kid":"k1","x":"@"}"#,
+        r#"{"alg":"ES256","kid":"k1","x":{"@":1}}"#,
+    ] {
+        for (what, bytes) in INVALID_UTF8 {
+            let header = splice(template, bytes);
+            let claims = payload(N + 600, None);
+            let token = fixture.sign_bytes(JwtAlg::ES256, &header, claims.as_bytes());
+            let error = fixture.validate(&token, 0).unwrap_err();
+            assert!(
+                matches!(error, JwtSvidError::InvalidJoseHeader(_)),
+                "{what} in {template}: {error:?}"
+            );
+        }
+    }
 }
 
 // A source that returns the example.org bundle for every lookup, as a source with

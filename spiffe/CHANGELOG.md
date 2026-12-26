@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `JwtSvid::parse_and_validate` and `parse_and_validate_with_verifier` now reject tokens whose claims aren't valid UTF-8. Previously, they accepted invalid UTF-8 in claims that they don't read. The error is `JwtSvidError::InvalidJson`, unless an earlier check fails first, for example with `InvalidNotBefore`.
+
 ## [0.20.1] - 2026-12-23
 
 ### Fixed
