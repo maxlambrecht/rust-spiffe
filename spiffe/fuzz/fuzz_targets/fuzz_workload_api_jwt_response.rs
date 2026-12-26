@@ -14,6 +14,8 @@ use spiffe::fuzzing::{
 use spiffe::SpiffeId;
 use std::time::{Duration, UNIX_EPOCH};
 // The fuzz crate's dependencies are shared by every target.
+use serde as _;
+use serde_json as _;
 use webpki as _;
 
 /// 2030-01-01T00:00:00Z.

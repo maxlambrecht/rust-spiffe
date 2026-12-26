@@ -1,9 +1,9 @@
 //! Entry points for the fuzz targets in `spiffe/fuzz/`.
 //!
 //! Compiled only with `--cfg fuzzing`, which `cargo fuzz` sets, so nothing here
-//! is part of the public API. Each function decodes bytes as the Workload API
-//! message the agent sends and runs the parser the client applies to it. They
-//! return `None` when prost rejects the bytes.
+//! is part of the public API. The functions that take `bytes` decode them as the
+//! Workload API message the agent sends and run the parser the client applies to
+//! it. They return `None` when prost rejects the bytes.
 
 use crate::workload_api::pb::workload::{
     JwtBundlesResponse, JwtsvidResponse, ValidateJwtsvidResponse, X509BundlesResponse,
@@ -146,4 +146,26 @@ pub fn validated_jwt_token(
         Ok(svid)
     };
     Some(check())
+}
+
+/// `JwtSvid::parse_and_validate_with_verifier` at `now` instead of the current
+/// time.
+#[cfg(feature = "jwt-verify")]
+pub fn verified_jwt_svid<B>(
+    token: &str,
+    bundle_source: &B,
+    expected_audience: &[&str],
+    verifier: &dyn crate::svid::jwt::JwtSignatureVerifier,
+    now: std::time::SystemTime,
+) -> Result<JwtSvid, crate::JwtSvidError>
+where
+    B: crate::BundleSource<Item = crate::JwtBundle>,
+{
+    JwtSvid::parse_and_validate_with_verifier_at(
+        token,
+        bundle_source,
+        expected_audience,
+        verifier,
+        now,
+    )
 }

@@ -5,6 +5,8 @@ use libfuzzer_sys::fuzz_target;
 use spiffe::X509Svid;
 // The fuzz crate's dependencies are shared by every target.
 use base64ct as _;
+use serde as _;
+use serde_json as _;
 use webpki as _;
 
 const VALID_CHAIN: &[u8] = include_bytes!("../../tests/testdata/svid/x509/1-svid-chain.der");

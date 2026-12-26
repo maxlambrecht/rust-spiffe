@@ -14,9 +14,11 @@ workspace = true
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
 libfuzzer-sys = "0.4"
+serde = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # `x509-source` and `workload-api-jwt` enable the Workload API parser hooks
 # (`spiffe::fuzzing`, compiled only under `cargo fuzz`).
-spiffe = { path = "..", features = ["x509", "jwt", "x509-verify", "x509-source", "workload-api-jwt"] }
+spiffe = { path = "..", features = ["x509", "jwt", "x509-verify", "x509-source", "workload-api-jwt", "jwt-verify"] }
 # Signature algorithms for `verify_chain`.
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "ring"] }
 
@@ -59,5 +61,11 @@ doc = false
 [[bin]]
 name = "fuzz_workload_api_jwt_response"
 path = "fuzz_targets/fuzz_workload_api_jwt_response.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_jwt_verify"
+path = "fuzz_targets/fuzz_jwt_verify.rs"
 test = false
 doc = false

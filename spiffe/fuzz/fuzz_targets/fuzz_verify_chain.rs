@@ -16,6 +16,8 @@ use spiffe::{
 use std::time::{Duration, UNIX_EPOCH};
 // The fuzz crate's dependencies are shared by every target.
 use base64ct as _;
+use serde as _;
+use serde_json as _;
 
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {

@@ -2100,6 +2100,8 @@ dependencies = [
  "base64ct",
  "libfuzzer-sys",
  "rustls-webpki",
+ "serde",
+ "serde_json",
  "spiffe",
 ]
 

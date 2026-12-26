@@ -6,6 +6,7 @@ FUZZ_TARGETS := \
 	spiffe/fuzz:fuzz_trust_domain_parse:2048 \
 	spiffe/fuzz:fuzz_x509_svid_parse:4096 \
 	spiffe/fuzz:fuzz_jwt_and_jwks_parse:4096 \
+	spiffe/fuzz:fuzz_jwt_verify:4096 \
 	spiffe/fuzz:fuzz_verify_chain:8192 \
 	spiffe/fuzz:fuzz_workload_api_x509_response:8192 \
 	spiffe/fuzz:fuzz_workload_api_jwt_response:4096 \

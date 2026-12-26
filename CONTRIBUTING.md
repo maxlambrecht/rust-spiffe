@@ -146,10 +146,10 @@ same commit, `SPEC_COMMIT` in `doc-checks/links.py`.
 Fuzz targets live in two `cargo-fuzz` crates that are not published:
 
 - `spiffe/fuzz/`: SPIFFE ID and trust domain parsing, X509-SVID parsing,
-  JWT-SVID and JWKS parsing, `verify_chain` on fuzzed peer chains and bundle
-  authorities, and the Workload API response parsers (X.509-SVID, X.509 bundle,
-  JWT-SVID, JWT bundle and JWT validation responses, decoded from fuzzed
-  protobuf bytes).
+  JWT-SVID and JWKS parsing, offline JWT-SVID verification (except the
+  signature), `verify_chain` on fuzzed peer chains and bundle authorities, and
+  the Workload API response parsers (X.509-SVID, X.509 bundle, JWT-SVID, JWT
+  bundle and JWT validation responses, decoded from fuzzed protobuf bytes).
 - `spiffe-rustls/fuzz/`: the server and client certificate verifiers on fuzzed
   peer chains, cross-checked against `verify_chain`.
 
