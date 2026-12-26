@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- The backoff delays of `X509Source` and `JwtSource`, during startup and afterwards, no longer fall below the minimum set with `reconnect_backoff`. Previously, they could if the minimum was above 90% of the maximum, or, after the agent issued no identity, above 9 seconds. The default range wasn't affected. With equal bounds, delays no longer have jitter. With a minimum above 9 seconds, a source can take longer to notice a newly registered workload.
 - `JwtSvid::parse_and_validate` and `parse_and_validate_with_verifier` now reject tokens whose claims aren't valid UTF-8. Previously, they accepted invalid UTF-8 in claims that they don't read. The error is `JwtSvidError::InvalidJson`, unless an earlier check fails first, for example with `InvalidNotBefore`.
 
 ### Documentation
