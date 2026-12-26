@@ -1,6 +1,6 @@
 use super::builder::ResourceLimits;
 use super::errors::{JwtSourceError, LimitKind, MetricsErrorKind};
-use super::metrics::MetricsRecorder;
+use super::metrics::ContainedRecorder;
 use crate::bundle::jwt::JwtBundleSet;
 
 pub(super) fn validate_limits(
@@ -42,7 +42,7 @@ pub(super) fn validate_limits(
 fn validate_limits_and_record_metric(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
 ) -> Result<(), JwtSourceError> {
     if let Err(e) = validate_limits(bundle_set, limits) {
         if let JwtSourceError::ResourceLimitExceeded { kind, .. } = &e {
@@ -70,7 +70,7 @@ pub(super) const fn metric_kind_for_limit(kind: LimitKind) -> MetricsErrorKind {
 pub(super) fn validate_bundle_set(
     bundle_set: &JwtBundleSet,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
 ) -> Result<(), JwtSourceError> {
     if bundle_set.is_empty() {
         return Err(JwtSourceError::Source(

@@ -1,6 +1,6 @@
 use super::builder::ResourceLimits;
 use super::errors::{LimitKind, MetricsErrorKind, X509SourceError};
-use super::metrics::MetricsRecorder;
+use super::metrics::ContainedRecorder;
 use crate::workload_api::x509_context::X509Context;
 use crate::x509_source::types::SvidPicker;
 use crate::X509Svid;
@@ -58,7 +58,7 @@ pub(super) fn validate_limits(
 fn validate_limits_and_record_metric(
     ctx: &X509Context,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
 ) -> Result<(), X509SourceError> {
     if let Err(e) = validate_limits(ctx, limits) {
         if let X509SourceError::ResourceLimitExceeded { kind, .. } = &e {
@@ -107,7 +107,7 @@ pub(super) fn validate_context(
     ctx: &X509Context,
     picker: Option<&dyn SvidPicker>,
     limits: ResourceLimits,
-    metrics: Option<&dyn MetricsRecorder>,
+    metrics: Option<&ContainedRecorder>,
     warn: bool,
 ) -> Result<Arc<X509Svid>, X509SourceError> {
     validate_limits_and_record_metric(ctx, limits, metrics)?;
@@ -166,6 +166,7 @@ fn selected_svid_is_not_expired(svid: &X509Svid) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::x509_source::MetricsRecorder;
     use crate::X509BundleSet;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -203,9 +204,10 @@ mod tests {
                 .expect("expired fixture should parse as an X509-SVID"),
         );
         let ctx = X509Context::new([svid], Arc::new(X509BundleSet::new()));
-        let metrics = TestMetricsRecorder::new();
+        let metrics = Arc::new(TestMetricsRecorder::new());
+        let recorder = ContainedRecorder::new(Arc::<TestMetricsRecorder>::clone(&metrics));
 
-        let result = validate_context(&ctx, None, ResourceLimits::default(), Some(&metrics), true);
+        let result = validate_context(&ctx, None, ResourceLimits::default(), Some(&recorder), true);
 
         assert!(matches!(result, Err(X509SourceError::NoSuitableSvid)));
         assert_eq!(metrics.count(MetricsErrorKind::NoSuitableSvid), 1);

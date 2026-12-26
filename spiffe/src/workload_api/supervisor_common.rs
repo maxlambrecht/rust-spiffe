@@ -8,6 +8,7 @@ use crate::workload_api::source_publication::Lifecycle;
 use futures::future::{Map, Shared};
 use futures::FutureExt as _;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -105,6 +106,51 @@ impl SupervisorTask {
     /// runs in its mapper or while a lifecycle lock is held.
     pub(crate) fn report_failure_once(&self, outcome: JoinOutcome) -> bool {
         outcome != JoinOutcome::Finished && !self.failure_reported.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// Contains the panics of one source's `MetricsRecorder`, so that the application's
+/// instrumentation can't end the supervisor, `build()` or `shutdown()`.
+///
+/// With `panic = "abort"` there is nothing to catch: the process ends.
+#[derive(Debug)]
+pub(crate) struct RecorderPanics {
+    source: &'static str,
+    logged: AtomicBool,
+}
+
+impl RecorderPanics {
+    pub(crate) const fn new(source: &'static str) -> Self {
+        Self {
+            source,
+            logged: AtomicBool::new(false),
+        }
+    }
+
+    /// Runs `callback`, which only calls the recorder's `method`. Logs the first panic.
+    pub(crate) fn contain(&self, method: &str, callback: impl FnOnce()) {
+        // `AssertUnwindSafe` holds because the callback reaches only the recorder, and the
+        // source runs it with no lock held and no update half applied. A panic can leave only
+        // the recorder's own state inconsistent, which is for the recorder to handle.
+        let Err(payload) = catch_unwind(AssertUnwindSafe(callback)) else {
+            return;
+        };
+        // The payload is the application's value too, and dropping it can panic again.
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+            #[expect(
+                clippy::mem_forget,
+                reason = "A payload that panicked while dropping another one is leaked, not \
+                          dropped, because that could go on forever"
+            )]
+            std::mem::forget(payload);
+        }
+        if !self.logged.swap(true, Ordering::Relaxed) {
+            warn!(
+                "MetricsRecorder panicked in {method}: source={}; the source ignores this panic \
+                 and later ones, and logs only this one",
+                self.source
+            );
+        }
     }
 }
 

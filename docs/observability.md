@@ -68,6 +68,7 @@ Log lines don't contain private keys, tokens, or status messages sent by the age
 | `warn` | `... identity ... is unavailable per local clock`, `updated context selects no SVID` | `X509Source` applied an update whose selected SVID is expired or missing; `svid()` fails until a better update. Check for clock skew |
 | `warn` | `Initial ... rejected; will retry`, `Initial sync: ...; will retry` | A startup attempt failed; `build()` keeps trying |
 | `warn` | `Initial sync: ... not retrying` | Startup failed for good: `INVALID_ARGUMENT` or `UNIMPLEMENTED` from the agent |
+| `warn` | `MetricsRecorder panicked` | A method of your recorder panicked; the panic message, which Rust prints to stderr by default, has the cause. The source carries on. Logged once per source |
 | `warn` | `Shutdown grace expired` | `shutdown()` hit its timeout, requested an abort of the background task and waited for it to finish |
 
 A failure that repeats, during startup or later, is logged at `warn` the first three times
@@ -128,8 +129,12 @@ let source = X509Source::builder()
 
 The methods run on the caller's task during `build()`, which records the startup attempts, on
 the source's background task afterwards, and on the task that shuts the source down when it
-records `supervisor_join_failed`. They must not block or panic: a panic on the background task
-ends it, and the source stops updating.
+records `supervisor_join_failed`. They must not block: that delays the task they run on, and so
+credential updates.
+
+A panic in a recorder doesn't stop the source or reach the caller of `build()` or `shutdown()`.
+The source logs the first one, ignores the rest, and keeps calling the recorder. Avoid panics
+anyway: they can lose metrics, and with `panic = "abort"` the process still ends.
 
 - `record_update()`: new material was applied. Re-deliveries of unchanged material are not
   counted.

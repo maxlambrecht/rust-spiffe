@@ -325,8 +325,7 @@ impl MetricsRecorder for LifecycleMetrics {
 }
 
 #[tokio::test]
-async fn diagnostic_panic_cannot_consume_persisted_completion() {
-    use futures::FutureExt as _;
+async fn diagnostic_panic_neither_reaches_the_caller_nor_consumes_persisted_completion() {
     let metrics = Arc::new(LifecycleMetrics {
         errors: std::sync::atomic::AtomicUsize::new(0),
         reconnects: std::sync::atomic::AtomicUsize::new(0),
@@ -337,13 +336,7 @@ async fn diagnostic_panic_cannot_consume_persisted_completion() {
     let task = observer(&source);
     task.abort();
     finished(&task).await;
-    let result = std::panic::AssertUnwindSafe(source.shutdown())
-        .catch_unwind()
-        .await;
-    assert!(
-        result.is_err(),
-        "the diagnostic deliberately violates the callback contract"
-    );
+    source.shutdown().await.unwrap();
     assert!(task.is_finished());
     source.shutdown_with_timeout(Duration::ZERO).await.unwrap();
     assert_eq!(

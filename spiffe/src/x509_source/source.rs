@@ -1,7 +1,7 @@
 use super::builder::{ReconnectConfig, ResourceLimits};
 use super::errors::{MetricsErrorKind, X509SourceError, X509UpdateRejection};
 use super::limits::{log_unusable_identity, metric_kind_for_limit, select_svid, validate_limits};
-use super::metrics::MetricsRecorder;
+use super::metrics::{ContainedRecorder, MetricsRecorder};
 use super::supervisor::initial_sync_with_retry;
 use crate::bundle::BundleSource;
 use crate::cert::Certificate;
@@ -307,7 +307,7 @@ pub(super) struct Inner {
     // Supervisor configuration and dependencies.
     reconnect: ReconnectConfig,
     client: ClientConfig<ClientFactory>,
-    metrics: Option<Arc<dyn MetricsRecorder>>,
+    metrics: Option<ContainedRecorder>,
 
     // Lifecycle / shutdown.
     supervisor_running: AtomicBool,
@@ -321,8 +321,8 @@ impl Inner {
     pub(super) const fn reconnect(&self) -> ReconnectConfig {
         self.reconnect
     }
-    pub(super) fn metrics(&self) -> Option<&dyn MetricsRecorder> {
-        self.metrics.as_deref()
+    pub(super) const fn metrics(&self) -> Option<&ContainedRecorder> {
+        self.metrics.as_ref()
     }
     pub(super) fn client_setup(&self) -> ClientSetup<'_, ClientFactory> {
         self.client.setup()
@@ -470,8 +470,8 @@ impl X509Source {
     /// call, so handle the error of [`Self::svid`] instead of checking first. It can briefly
     /// be `false` right after construction, until the background task is first polled.
     ///
-    /// If a [`MetricsRecorder`] or picker callback panics, the background task ends and the
-    /// source closes. Build a new source to resume updates.
+    /// If the picker panics, the background task ends and the source closes. Build a new source
+    /// to resume updates.
     ///
     /// # Examples
     ///
@@ -730,6 +730,7 @@ impl X509Source {
     ) -> Result<Self, X509SourceError> {
         assert_time_driver();
         let reconnect = super::builder::normalize_reconnect(reconnect);
+        let metrics = metrics.map(ContainedRecorder::new);
 
         let lifecycle = Arc::new(Lifecycle::default());
         let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
@@ -742,7 +743,7 @@ impl X509Source {
                 lifecycle.token(),
                 reconnect,
                 limits,
-                metrics.as_deref(),
+                metrics.as_ref(),
                 &mut last_error,
             ),
             lifecycle.token(),
@@ -810,6 +811,7 @@ impl X509Source {
         svid_picker: Option<Box<dyn SvidPicker>>,
     ) -> Self {
         let reconnect = super::builder::normalize_reconnect(reconnect);
+        let metrics = metrics.map(ContainedRecorder::new);
 
         let lifecycle = Arc::new(Lifecycle::default());
         let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
@@ -945,13 +947,13 @@ fn unix_timestamp_now() -> Option<i64> {
 
 impl Inner {
     pub(super) fn record_error(&self, kind: MetricsErrorKind) {
-        if let Some(metrics) = self.metrics.as_deref() {
+        if let Some(metrics) = &self.metrics {
             metrics.record_error(kind);
         }
     }
 
     pub(super) fn record_update(&self) {
-        if let Some(metrics) = self.metrics.as_deref() {
+        if let Some(metrics) = &self.metrics {
             metrics.record_update();
         }
     }
@@ -2486,11 +2488,9 @@ mod tests {
         );
         metrics.set_updates(source.updated());
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            source.inner.apply_update(test_x509_context())
-        }));
+        let result = source.inner.apply_update(test_x509_context());
 
-        result.expect_err("metrics recorder should panic after notification");
+        assert_eq!(result.unwrap(), ApplyUpdateResult::Applied);
         assert_eq!(metrics.update_sequences(), vec![Some(1)]);
         assert_eq!(source.updated().last(), 1);
         assert_eq!(source.x509_context().unwrap().svids().len(), 1);
@@ -2666,11 +2666,12 @@ mod tests {
 
         let ctx = X509Context::new([svid], Arc::new(bundle_set));
 
+        let recorder = ContainedRecorder::new(Arc::<TestMetricsRecorder>::clone(&metrics));
         let result = validate_context(
             &ctx,
             None, // No picker
             limits,
-            Some(metrics.as_ref()),
+            Some(&recorder),
             true,
         );
 
@@ -3698,9 +3699,12 @@ mod startup_tests {
     };
     use crate::workload_api::lifecycle_test_support::Factory;
     const RPC: &str = "FetchX509SVID";
+    const SOURCE: &str = "X509Source";
+    type SourceBuilder = crate::x509_source::X509SourceBuilder;
     include!("../workload_api/source_startup_tests.rs");
     include!("../workload_api/source_env_endpoint_tests.rs");
     include!("../workload_api/source_observability_tests.rs");
+    include!("../workload_api/source_recorder_panic_tests.rs");
 
     /// Rejects every initial context at validation: one bundle is over the limit.
     fn reject_initial_material(builder: crate::X509SourceBuilder) -> crate::X509SourceBuilder {
@@ -3733,5 +3737,45 @@ mod startup_tests {
             matches!(cause, SourceError::NoSuitableSvid),
             "unexpected cause: {cause:?}"
         );
+    }
+
+    /// Only this source records an unusable SVID.
+    #[tokio::test(start_paused = true)]
+    async fn an_unusable_initial_identity_survives_a_panicking_recorder() {
+        use MetricsErrorKind::{InitialSyncFailed, NoSuitableSvid};
+
+        assert_build_survives(&[NoSuitableSvid, InitialSyncFailed], || {
+            scripted(0, vec![Step::Valid])
+                .picker(RejectAll)
+                .reconnect_backoff(Duration::from_secs(10), Duration::from_secs(10))
+                .initial_sync_timeout(Duration::from_secs(1))
+        })
+        .await;
+    }
+
+    /// Selects an SVID once, for the initial synchronization, and panics afterwards.
+    #[derive(Debug, Default)]
+    struct PanickingPicker(AtomicUsize);
+    impl crate::x509_source::SvidPicker for PanickingPicker {
+        fn pick_svid(&self, _svids: &[Arc<crate::X509Svid>]) -> Option<usize> {
+            assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 0, "controlled");
+            Some(0)
+        }
+    }
+
+    /// Unlike the recorder, the picker decides which SVID is presented.
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_picker_still_closes_the_source() {
+        let source = Box::pin(
+            scripted(0, vec![Step::Valid, Step::NoIdentity, Step::Valid])
+                .picker(PanickingPicker::default())
+                .build(),
+        )
+        .await
+        .unwrap();
+        let mut updates = source.updated();
+        let closed = watchdog(updates.wait_for(|_| false)).await;
+        assert!(matches!(closed, Err(SourceError::Closed)), "{closed:?}");
+        assert!(!source.is_healthy());
     }
 }

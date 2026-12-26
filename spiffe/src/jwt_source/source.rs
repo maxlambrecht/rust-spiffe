@@ -1,7 +1,7 @@
 use super::builder::{JwtSourceBuilder, ReconnectConfig, ResourceLimits};
 use super::errors::{JwtSourceError, JwtUpdateRejection, MetricsErrorKind};
 use super::limits::{metric_kind_for_limit, validate_limits};
-use super::metrics::MetricsRecorder;
+use super::metrics::{ContainedRecorder, MetricsRecorder};
 use super::supervisor::initial_sync_with_retry;
 use super::types::ClientFactory;
 use crate::bundle::BundleSource;
@@ -280,7 +280,7 @@ pub(super) struct Inner {
     // Supervisor configuration and dependencies.
     reconnect: ReconnectConfig,
     client: ClientConfig<ClientFactory>,
-    metrics: Option<Arc<dyn MetricsRecorder>>,
+    metrics: Option<Arc<ContainedRecorder>>,
 
     // Lifecycle / shutdown.
     supervisor_running: AtomicBool,
@@ -294,7 +294,7 @@ impl Inner {
     pub(super) const fn reconnect(&self) -> ReconnectConfig {
         self.reconnect
     }
-    pub(super) fn metrics(&self) -> Option<&dyn MetricsRecorder> {
+    pub(super) fn metrics(&self) -> Option<&ContainedRecorder> {
         self.metrics.as_deref()
     }
     pub(super) fn client_setup(&self) -> ClientSetup<'_, ClientFactory> {
@@ -523,9 +523,6 @@ impl JwtSource {
     /// Use this for monitoring, not for synchronization: the source can change before the next
     /// call, so handle the error of [`Self::bundle_set`] instead of checking first. It can
     /// briefly be `false` right after construction, until the background task is first polled.
-    ///
-    /// If a [`MetricsRecorder`] callback panics, the background task ends and the source
-    /// closes. Build a new source to resume updates.
     ///
     /// # Examples
     ///
@@ -927,7 +924,7 @@ struct BuildParts {
     client: ClientConfig<ClientFactory>,
     reconnect: ReconnectConfig,
     limits: ResourceLimits,
-    metrics: Option<Arc<dyn MetricsRecorder>>,
+    metrics: Option<Arc<ContainedRecorder>>,
     shutdown_timeout: Option<Duration>,
     lifecycle: Arc<Lifecycle>,
     shutdown_guard: Arc<SourceOwner>,
@@ -1019,6 +1016,7 @@ impl JwtSource {
     ) -> Result<Self, JwtSourceError> {
         assert_time_driver();
         let reconnect = super::builder::normalize_reconnect(reconnect);
+        let metrics = metrics.map(|metrics| Arc::new(ContainedRecorder::new(metrics)));
 
         let lifecycle = Arc::new(Lifecycle::default());
         let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
@@ -1095,6 +1093,7 @@ impl JwtSource {
         make_client: ClientFactory,
     ) -> Self {
         let reconnect = super::builder::normalize_reconnect(reconnect);
+        let metrics = metrics.map(|metrics| Arc::new(ContainedRecorder::new(metrics)));
 
         let lifecycle = Arc::new(Lifecycle::default());
         let shutdown_guard = Arc::new(SourceOwner::new(Arc::clone(&lifecycle)));
@@ -2424,11 +2423,9 @@ mod tests {
         );
         metrics.set_updates(source.updated());
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            source.inner.apply_update(create_test_bundle_set())
-        }));
+        let result = source.inner.apply_update(create_test_bundle_set());
 
-        result.expect_err("metrics recorder should panic after notification");
+        assert_eq!(result.unwrap(), ApplyUpdateResult::Applied);
         assert_eq!(metrics.update_sequences(), vec![Some(1)]);
         assert_eq!(source.updated().last(), 1);
         assert_eq!(source.bundle_set().unwrap().iter().count(), 1);
@@ -2517,7 +2514,8 @@ mod tests {
         let mut bundle_set = JwtBundleSet::new();
         bundle_set.add_bundle(bundle);
 
-        let result = validate_bundle_set(&bundle_set, limits, Some(metrics.as_ref()));
+        let recorder = ContainedRecorder::new(Arc::<TestMetricsRecorder>::clone(&metrics));
+        let result = validate_bundle_set(&bundle_set, limits, Some(&recorder));
 
         assert!(matches!(
             result,
@@ -3169,9 +3167,12 @@ mod startup_tests {
     };
     use crate::workload_api::lifecycle_test_support::Factory;
     const RPC: &str = "FetchJWTBundles";
+    const SOURCE: &str = "JwtSource";
+    type SourceBuilder = crate::jwt_source::JwtSourceBuilder;
     include!("../workload_api/source_startup_tests.rs");
     include!("../workload_api/source_env_endpoint_tests.rs");
     include!("../workload_api/source_observability_tests.rs");
+    include!("../workload_api/source_recorder_panic_tests.rs");
 
     /// Rejects every initial bundle set at validation: one bundle is over the limit.
     fn reject_initial_material(
