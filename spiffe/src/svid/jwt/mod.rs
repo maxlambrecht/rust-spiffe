@@ -269,6 +269,18 @@ impl JwtSvidJsonError {
         }
     }
 
+    /// A syntax error at the byte that follows `valid`.
+    #[cfg(feature = "jwt-verify")]
+    fn syntax_after(valid: &[u8]) -> Self {
+        let mut lines = valid.rsplit(|byte| *byte == b'\n');
+        let column = lines.next().map_or(0, <[u8]>::len) + 1;
+        Self {
+            kind: JwtSvidJsonErrorKind::Syntax,
+            line: lines.count() + 1,
+            column,
+        }
+    }
+
     /// Returns the kind of JSON error.
     pub const fn kind(&self) -> JwtSvidJsonErrorKind {
         self.kind
@@ -923,6 +935,10 @@ impl JwtSvid {
     /// rejects both. Optional claims are kept for [`Self::claims`], and a malformed one is reported
     /// by its accessor, not here. `iss` is not validated, but a duplicate `iss` is
     /// [`JwtSvidError::InvalidJson`], like a duplicate `sub` or `exp`.
+    ///
+    /// Invalid UTF-8 in the value of a claim other than `sub`, `aud` and `exp` is also accepted.
+    /// Every [`Claims`] accessor except those three then returns
+    /// [`JwtClaimError::UnreadableClaimSet`]. Offline verification rejects such a token.
     pub fn parse_insecure(token: &str) -> Result<Self, JwtSvidError> {
         Self::parse_insecure_with_claims(token).map(|(svid, _)| svid)
     }
@@ -956,6 +972,7 @@ impl JwtSvid {
     /// - **JOSE header**: only `alg`, `kid` (required) and `typ` (optional) are allowed, without
     ///   duplicates. A present `typ` must be the string `JWT` or `JOSE`, not null.
     /// - **Algorithm**: a [`JwtAlg`] other than `ES512`, which the verifier must also support.
+    /// - **Claims set**: a JSON object of valid UTF-8, including the claims that aren't validated.
     /// - **Required claims**: `sub`, `aud` and `exp` must be present and valid. `exp` must be an
     ///   integer number of seconds.
     /// - **Audience (`aud`)**: at least one value must exactly match an `expected_audience` value,
@@ -1159,12 +1176,13 @@ impl JwtSvid {
     {
         let (untrusted, claims_json) = Self::parse_with_header(token, verification::parse_header)?;
         let not_before = temporal::parse_not_before(&claims_json)?;
-        drop(claims_json);
 
         // Before the bundle lookup, so the result does not depend on bundle state.
         if untrusted.alg == JwtAlg::ES512 {
             return Err(JwtSvidError::BackendUnsupportedAlgorithm(untrusted.alg));
         }
+        verification::require_utf8(&claims_json)?;
+        drop(claims_json);
 
         let jwt_authority = Self::find_jwt_authority(
             bundle_source,
