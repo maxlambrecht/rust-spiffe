@@ -342,6 +342,13 @@ impl X509SourceBuilder {
 
     /// Sets the range of the exponential backoff between connection attempts.
     ///
+    /// Every delay is within this range. The first one at startup, or after a stable stream ends,
+    /// is `min_backoff`, without jitter. If both bounds are equal, no delay has jitter, so
+    /// workloads that lose the agent together keep retrying together.
+    ///
+    /// While the agent keeps refusing the stream because no identity is issued, delays are at
+    /// most 10 s from the second refusal on, or about 11% above `min_backoff` if that is higher.
+    ///
     /// If `min_backoff > max_backoff`, the values are swapped. Values below 1 ms are raised to
     /// 1 ms.
     ///

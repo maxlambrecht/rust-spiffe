@@ -3161,6 +3161,12 @@ mod lifecycle_tests {
 }
 
 #[cfg(test)]
+mod backoff_tests {
+    use super::JwtSource as Source;
+    include!("../workload_api/source_backoff_tests.rs");
+}
+
+#[cfg(test)]
 mod startup_tests {
     use super::{
         JwtSource as Source, JwtSourceError as SourceError, MetricsErrorKind, MetricsRecorder,

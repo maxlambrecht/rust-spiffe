@@ -48,6 +48,8 @@ A few details the table leaves out:
   `JwtSource`. `UnsupportedRpc` covers `Unimplemented` from it at any point before the
   first accepted response, and keeps the original `WorkloadApiError::Transport` as its
   cause. `Unimplemented` from a client factory isn't about that RPC, so it's retried.
+- Every backoff delay in the table is within the range set with `reconnect_backoff(min, max)`,
+  200 ms to 10 s by default.
 - The endpoint uses the `Endpoint::parse` grammar: an absolute Unix socket URI or a TCP
   IP-address and port URI, without user info, query or fragment. TCP is plaintext; see
   the [security model](security-model.md#assumptions-and-non-goals). It's parsed once in

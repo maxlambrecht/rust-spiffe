@@ -204,13 +204,17 @@ pub(super) async fn initial_sync_with_retry(
                 }
                 if no_identity {
                     // An expected transient state, so it backs off more slowly.
-                    backoff = next_backoff_for_no_identity(backoff, reconnect.max_backoff);
+                    backoff = next_backoff_for_no_identity(
+                        backoff,
+                        reconnect.min_backoff,
+                        reconnect.max_backoff,
+                    );
                     debug!(
                         "Initial sync: no identity issued, using backoff_ms={}",
                         backoff.as_millis()
                     );
                 } else {
-                    backoff = next_backoff(backoff, reconnect.max_backoff);
+                    backoff = next_backoff(backoff, reconnect.min_backoff, reconnect.max_backoff);
                 }
             }
         }
@@ -350,7 +354,8 @@ impl Inner {
         let supervisor_id = fastrand::u64(..);
         info!("Starting update supervisor: id={}", supervisor_id);
 
-        let mut backoff = self.reconnect().min_backoff;
+        let reconnect = self.reconnect();
+        let mut backoff = reconnect.min_backoff;
         let mut log = SupervisorLog::new(supervisor_id);
 
         loop {
@@ -376,7 +381,7 @@ impl Inner {
                 {
                     return;
                 }
-                backoff = next_backoff(backoff, self.reconnect().max_backoff);
+                backoff = next_backoff(backoff, reconnect.min_backoff, reconnect.max_backoff);
                 continue;
             };
 
@@ -409,7 +414,7 @@ impl Inner {
                     // held bundles and then fails keeps backing off.
                     log.stream_closed(result.stable);
                     if result.stable {
-                        backoff = self.reconnect().min_backoff;
+                        backoff = reconnect.min_backoff;
                     }
 
                     if self
@@ -419,22 +424,27 @@ impl Inner {
                         return;
                     }
                     if !result.stable {
-                        backoff = next_backoff(backoff, self.reconnect().max_backoff);
+                        backoff =
+                            next_backoff(backoff, reconnect.min_backoff, reconnect.max_backoff);
                     }
                 }
                 Err(stream_err) => {
                     match stream_err {
                         WorkloadApiError::NoIdentityIssued => {
                             // An expected transient state, so it backs off more slowly.
-                            backoff =
-                                next_backoff_for_no_identity(backoff, self.reconnect().max_backoff);
+                            backoff = next_backoff_for_no_identity(
+                                backoff,
+                                reconnect.min_backoff,
+                                reconnect.max_backoff,
+                            );
                             debug!(
                                 "No identity issued: using backoff_ms={}",
                                 backoff.as_millis()
                             );
                         }
                         _ => {
-                            backoff = next_backoff(backoff, self.reconnect().max_backoff);
+                            backoff =
+                                next_backoff(backoff, reconnect.min_backoff, reconnect.max_backoff);
                         }
                     }
 

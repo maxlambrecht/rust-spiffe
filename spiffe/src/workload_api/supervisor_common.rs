@@ -679,12 +679,12 @@ pub(crate) const MIN_RECONNECT_BACKOFF: Duration = Duration::from_millis(MIN_REC
 const MIN_RECONNECT_BACKOFF_MS: u64 = 1;
 
 /// Doubles `current` up to `max`, less a random jitter of up to 10%, so a fleet that starts
-/// together doesn't reconnect in step.
+/// together doesn't reconnect in step. The result is never below `min`.
 ///
 /// Durations are computed in whole milliseconds. `current` and `max` below
 /// [`MIN_RECONNECT_BACKOFF`] are raised to it, so a sub-millisecond or zero configuration
 /// still grows instead of retrying with no delay.
-pub(crate) fn next_backoff(current: Duration, max: Duration) -> Duration {
+pub(crate) fn next_backoff(current: Duration, min: Duration, max: Duration) -> Duration {
     let cur = u64::try_from(current.as_millis())
         .unwrap_or(u64::MAX)
         .max(MIN_RECONNECT_BACKOFF_MS);
@@ -703,21 +703,26 @@ pub(crate) fn next_backoff(current: Duration, max: Duration) -> Duration {
 
     // Subtract the jitter first, so the result varies also when `base` is `max`.
     let jitter_base = base.saturating_sub(jitter);
-    Duration::from_millis(jitter_base.saturating_add(add))
+    // `min` comes last: the jitter and the rounding to milliseconds can go below it.
+    Duration::from_millis(jitter_base.saturating_add(add)).max(min)
 }
 
 /// Slower backoff while no identity is issued, an expected transient state.
 ///
-/// It counts from at least 1 s, up to the lesser of `max` and 10 s.
-pub(crate) fn next_backoff_for_no_identity(current: Duration, max: Duration) -> Duration {
-    const MIN_BACKOFF_MS: u64 = 1000; // 1 second
-    const DEFAULT_MAX_BACKOFF_MS: u64 = 10000; // 10 seconds
+/// It counts from at least 1 s, up to 10 s or a ninth above `min`, whichever is higher, but
+/// never above `max`.
+pub(crate) fn next_backoff_for_no_identity(
+    current: Duration,
+    min: Duration,
+    max: Duration,
+) -> Duration {
+    const START: Duration = Duration::from_secs(1);
+    const LIMIT: Duration = Duration::from_secs(10);
 
-    let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
-    let effective_max = max_ms.min(DEFAULT_MAX_BACKOFF_MS);
-
-    let current_with_min = current.max(Duration::from_millis(MIN_BACKOFF_MS));
-    next_backoff(current_with_min, Duration::from_millis(effective_max))
+    // Less the 10% of jitter, a ninth above `min` is `min` again: with a high `min`, the delays
+    // spread evenly above it.
+    let limit = LIMIT.max(min.saturating_add(min / 9));
+    next_backoff(current.max(START), min, max.min(limit))
 }
 
 #[cfg(test)]
@@ -873,7 +878,7 @@ mod tests {
         let lo = max.saturating_sub(max / 10);
 
         for _ in 0..100 {
-            let result = next_backoff(max, max);
+            let result = next_backoff(max, MIN_RECONNECT_BACKOFF, max);
             assert!(
                 result >= lo && result <= max,
                 "expected backoff in [{lo:?}, {max:?}], got {result:?}"
@@ -882,7 +887,7 @@ mod tests {
 
         let mut results = std::collections::HashSet::new();
         for _ in 0..100 {
-            results.insert(next_backoff(max, max).as_millis());
+            results.insert(next_backoff(max, MIN_RECONNECT_BACKOFF, max).as_millis());
         }
         assert!(
             results.len() > 1,
@@ -894,13 +899,13 @@ mod tests {
     fn next_backoff_floors_sub_millisecond_and_zero_current() {
         let max = Duration::from_secs(10);
         for start in [Duration::ZERO, Duration::from_micros(500)] {
-            let mut backoff = next_backoff(start, max);
+            let mut backoff = next_backoff(start, MIN_RECONNECT_BACKOFF, max);
             assert!(
                 backoff >= MIN_RECONNECT_BACKOFF,
                 "start {start:?}: expected at least 1 ms, got {backoff:?}"
             );
             for _ in 0..5 {
-                let next = next_backoff(backoff, max);
+                let next = next_backoff(backoff, MIN_RECONNECT_BACKOFF, max);
                 assert!(
                     next > backoff,
                     "start {start:?}: backoff did not grow: {backoff:?} -> {next:?}"
@@ -914,9 +919,12 @@ mod tests {
     #[test]
     fn next_backoff_floors_sub_millisecond_max() {
         for max in [Duration::ZERO, Duration::from_micros(500)] {
-            assert_eq!(next_backoff(Duration::ZERO, max), MIN_RECONNECT_BACKOFF);
             assert_eq!(
-                next_backoff(Duration::from_secs(5), max),
+                next_backoff(Duration::ZERO, MIN_RECONNECT_BACKOFF, max),
+                MIN_RECONNECT_BACKOFF
+            );
+            assert_eq!(
+                next_backoff(Duration::from_secs(5), MIN_RECONNECT_BACKOFF, max),
                 MIN_RECONNECT_BACKOFF
             );
         }
@@ -925,8 +933,11 @@ mod tests {
     #[test]
     fn no_identity_backoff_starts_at_minimum_1s() {
         // At least 1 s, doubled to 2 s, less up to 10% jitter.
-        let result =
-            next_backoff_for_no_identity(Duration::from_millis(100), Duration::from_secs(30));
+        let result = next_backoff_for_no_identity(
+            Duration::from_millis(100),
+            MIN_RECONNECT_BACKOFF,
+            Duration::from_secs(30),
+        );
         assert!(
             result >= Duration::from_millis(1800),
             "expected >= 1800ms (2s - 10% jitter), got {}ms",
@@ -936,7 +947,11 @@ mod tests {
 
     #[test]
     fn no_identity_backoff_respects_default_10s_cap() {
-        let result = next_backoff_for_no_identity(Duration::from_secs(8), Duration::from_secs(60));
+        let result = next_backoff_for_no_identity(
+            Duration::from_secs(8),
+            MIN_RECONNECT_BACKOFF,
+            Duration::from_secs(60),
+        );
         assert!(
             result <= Duration::from_secs(11),
             "expected <= 11s (10s + jitter), got {}ms",
@@ -946,7 +961,11 @@ mod tests {
 
     #[test]
     fn no_identity_backoff_respects_user_max_below_default() {
-        let result = next_backoff_for_no_identity(Duration::from_secs(2), Duration::from_secs(3));
+        let result = next_backoff_for_no_identity(
+            Duration::from_secs(2),
+            MIN_RECONNECT_BACKOFF,
+            Duration::from_secs(3),
+        );
         assert!(
             result <= Duration::from_millis(3300),
             "expected <= 3.3s (3s + jitter), got {}ms",
@@ -956,8 +975,13 @@ mod tests {
 
     #[test]
     fn no_identity_backoff_grows_exponentially() {
-        let first = next_backoff_for_no_identity(Duration::from_secs(1), Duration::from_secs(30));
-        let second = next_backoff_for_no_identity(first, Duration::from_secs(30));
+        let first = next_backoff_for_no_identity(
+            Duration::from_secs(1),
+            MIN_RECONNECT_BACKOFF,
+            Duration::from_secs(30),
+        );
+        let second =
+            next_backoff_for_no_identity(first, MIN_RECONNECT_BACKOFF, Duration::from_secs(30));
 
         assert!(
             second > first,
