@@ -24,9 +24,8 @@ mod integration_tests_jwt_source {
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
-    use tokio::sync::Mutex;
 
     fn spiffe_id_1() -> SpiffeId {
         SpiffeId::new("spiffe://example.org/myservice").unwrap()
@@ -44,7 +43,7 @@ mod integration_tests_jwt_source {
     struct TestMetricsRecorder {
         updates: AtomicU64,
         reconnects: AtomicU64,
-        errors: Arc<Mutex<HashMap<MetricsErrorKind, u64>>>,
+        errors: Mutex<HashMap<MetricsErrorKind, u64>>,
         update_notify: Arc<tokio::sync::Notify>,
     }
 
@@ -59,8 +58,7 @@ mod integration_tests_jwt_source {
         }
 
         fn record_error(&self, kind: MetricsErrorKind) {
-            let mut errors = self.errors.blocking_lock();
-            *errors.entry(kind).or_insert(0) += 1;
+            *self.errors.lock().unwrap().entry(kind).or_insert(0) += 1;
         }
     }
 
@@ -69,13 +67,17 @@ mod integration_tests_jwt_source {
             Self {
                 updates: AtomicU64::new(0),
                 reconnects: AtomicU64::new(0),
-                errors: Arc::new(Mutex::new(HashMap::new())),
+                errors: Mutex::new(HashMap::new()),
                 update_notify: Arc::new(tokio::sync::Notify::new()),
             }
         }
 
         fn update_count(&self) -> u64 {
             self.updates.load(Ordering::Relaxed)
+        }
+
+        fn error_count(&self, kind: MetricsErrorKind) -> u64 {
+            *self.errors.lock().unwrap().get(&kind).unwrap_or(&0)
         }
 
         fn update_notify(&self) -> Arc<tokio::sync::Notify> {
@@ -313,6 +315,34 @@ mod integration_tests_jwt_source {
             "unchanged material re-delivered on reconnect must not record an update"
         );
         assert_eq!(metrics.update_count(), 0);
+    }
+
+    /// Needs no agent: the client factory always fails. The clock is paused and the backoff has
+    /// no room for jitter, so the attempts are at 0 s and 1 s.
+    #[tokio::test(start_paused = true)]
+    async fn test_metrics_recorder_counts_errors() {
+        let metrics = Arc::new(TestMetricsRecorder::new());
+
+        let result = JwtSourceBuilder::new()
+            .client_factory(Arc::new(|| {
+                Box::pin(async { Err(WorkloadApiError::EmptyResponse) })
+            }))
+            .reconnect_backoff(Duration::from_secs(1), Duration::from_secs(1))
+            .initial_sync_timeout(Duration::from_millis(1500))
+            .metrics(Arc::<TestMetricsRecorder>::clone(&metrics))
+            .build()
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(spiffe::jwt_source::JwtSourceError::InitialSyncTimeout { .. })
+            ),
+            "unexpected result: {result:?}"
+        );
+        // Each failed attempt records its specific kind and the umbrella kind.
+        assert_eq!(metrics.error_count(MetricsErrorKind::ClientCreation), 2);
+        assert_eq!(metrics.error_count(MetricsErrorKind::InitialSyncFailed), 2);
     }
 
     #[tokio::test]
