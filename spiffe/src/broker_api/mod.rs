@@ -363,14 +363,16 @@ mod tests {
         );
     }
 
+    // The header tests spell out `broker.spiffe.io: true`, the header that the Broker Endpoint
+    // requires, so that a change to the constants above fails them.
     #[test]
     fn security_header_always_inserted() {
         let request = SecurityHeader::new()
             .call(tonic::Request::new(()))
             .expect("interceptor should succeed");
         assert_eq!(
-            request.metadata().get(BROKER_HEADER_KEY).expect("present"),
-            BROKER_HEADER_VALUE,
+            request.metadata().get("broker.spiffe.io").expect("present"),
+            "true",
         );
     }
 
@@ -387,8 +389,8 @@ mod tests {
             .call(tonic::Request::new(()))
             .expect("interceptor should succeed");
         assert_eq!(
-            request.metadata().get(BROKER_HEADER_KEY).expect("present"),
-            BROKER_HEADER_VALUE,
+            request.metadata().get("broker.spiffe.io").expect("present"),
+            "true",
         );
         assert_eq!(
             request.metadata().get("authorization").expect("present"),
@@ -399,9 +401,9 @@ mod tests {
     #[test]
     fn security_header_preserved_when_custom_interceptor_overwrites_it() {
         let interceptor: InterceptorFn = Arc::new(|req| {
-            req.metadata_mut().remove(BROKER_HEADER_KEY);
+            req.metadata_mut().remove("broker.spiffe.io");
             req.metadata_mut().insert(
-                MetadataKey::from_static(BROKER_HEADER_KEY),
+                MetadataKey::from_static("broker.spiffe.io"),
                 MetadataValue::from_static("false"),
             );
             Ok(())
@@ -410,8 +412,8 @@ mod tests {
             .call(tonic::Request::new(()))
             .expect("interceptor should succeed");
         assert_eq!(
-            request.metadata().get(BROKER_HEADER_KEY).expect("present"),
-            BROKER_HEADER_VALUE,
+            request.metadata().get("broker.spiffe.io").expect("present"),
+            "true",
         );
     }
 
@@ -450,7 +452,8 @@ mod tests {
                 request: Request<SubscribeToX509svidRequest>,
             ) -> Result<Response<BoxStream<SubscribeToX509svidResponse>>, Status> {
                 // The Broker Endpoint requires `InvalidArgument` for a missing header (section 6).
-                if request.metadata().get(BROKER_HEADER_KEY) != Some(&*PARSED_HEADER_VALUE) {
+                let header = request.metadata().get("broker.spiffe.io");
+                if header.is_none_or(|value| value != "true") {
                     return Err(Status::invalid_argument("no security header"));
                 }
                 if request.into_inner().reference != Some(WorkloadReference::from(pod())) {
