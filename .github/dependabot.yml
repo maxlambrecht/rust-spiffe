@@ -36,3 +36,24 @@ updates:
         update-types: [minor, patch]
       major:
         update-types: [major]
+
+  - package-ecosystem: cargo
+    # The Loom models are outside the workspace, with their own Cargo.lock.
+    directory: /loom-tests
+    allow:
+      - dependency-type: all
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, rust]
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # 0.8.12 needs Rust 1.95 and the MSRV is 1.88 (loom-tests/README.md).
+      - dependency-name: generator
+        versions: [">= 0.8.12"]
+    groups:
+      minor-patch:
+        update-types: [minor, patch]
+      major:
+        update-types: [major]

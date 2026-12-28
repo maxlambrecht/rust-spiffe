@@ -237,11 +237,13 @@ RUSTLS_TOKIO_ALL_FEATURES := \
   $(DEFAULT_LANE)
 
 # CI lanes: a representative subset that covers every feature boundary, without the
-# sets that another lane's features already include. Tests and doctests only: clippy
-# runs in the lint job.
+# sets that another lane's features already include. `transport` has a lane although
+# others include it: only this one builds endpoint parsing without tonic. Tests and
+# doctests only: clippy runs in the lint job.
 SPIFFE_CI_FEATURES := \
   x509 \
   x509-verify \
+  transport \
   broker-api \
   broker-api-server \
   jwt \
@@ -520,6 +522,7 @@ spiffe-rustls-tokio-ci-test:
 # -----------------------------------------------------------------------------
 # Integration tests (SPIRE)
 # -----------------------------------------------------------------------------
+# spiffe-rustls-tokio has no command here because none of its tests need SPIRE.
 integration-tests:
 	$(info ==> Run integration tests (ignored))
 	$(call _assert_spiffe_workload_api_test_discovery)
@@ -528,7 +531,6 @@ integration-tests:
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_MANIFEST) --no-default-features --features $(SPIFFE_WORKLOAD_API_INTEGRATION_FEATURES) -- --ignored; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) -- --ignored; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_MANIFEST) --no-default-features --features ring -- --ignored; \
-	$(CARGO) test $(LOCKED) --manifest-path $(SPIFFE_RUSTLS_TOKIO_MANIFEST) -- --ignored; \
 	$(CARGO) test $(LOCKED) --manifest-path $(SPIRE_API_MANIFEST) -- --ignored
 
 # -----------------------------------------------------------------------------

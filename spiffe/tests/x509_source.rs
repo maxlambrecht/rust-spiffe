@@ -89,6 +89,10 @@ mod integration_tests_x509_source {
             *self.errors.lock().unwrap().get(&kind).unwrap_or(&0)
         }
 
+        fn errors(&self) -> HashMap<MetricsErrorKind, u64> {
+            self.errors.lock().unwrap().clone()
+        }
+
         fn update_notify(&self) -> Arc<tokio::sync::Notify> {
             Arc::clone(&self.update_notify)
         }
@@ -362,6 +366,12 @@ mod integration_tests_x509_source {
             "unchanged material re-delivered on reconnect must not record an update"
         );
         assert_eq!(metrics.update_count(), 0);
+        assert!(source.is_healthy());
+        assert_eq!(
+            metrics.errors(),
+            HashMap::new(),
+            "a healthy source must not record an error"
+        );
     }
 
     /// Needs no agent: the client factory always fails. The clock is paused and the backoff has
